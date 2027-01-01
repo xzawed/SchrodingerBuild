@@ -51,8 +51,6 @@ const ENGINE_LIKE_GAP_MS = 20;
 const GIT_SUBDIR = 'git-checkout';
 const GIT_FILES = 100;
 const GIT_TOGGLES = 10;
-const GIT_READ_SUBDIR = 'git-read';
-const GIT_READ_MS = 15000;
 const LATENCY_SAMPLES = 20;
 const LATENCY_MAX_MS = 1000;
 
@@ -78,7 +76,7 @@ function oneLine(s, max = 300) {
   return t.length > max ? `${t.slice(0, max)}...` : t;
 }
 
-// The functions below are also injected into container-side scripts via toString(),
+// Of the functions below, those CONTAINER_PRELUDE names are also injected into container-side scripts via toString(),
 // so they may only use fs, path, crypto, the constants above and each other.
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -99,6 +97,7 @@ function newRenameStats() {
   return { renames: 0, failures: { EACCES: 0, EBUSY: 0, EPERM: 0 }, retriedRenames: 0, maxRetries: 0, gaveUp: 0, otherErrors: [] };
 }
 
+// The host only: nothing in the container writes the clone (M7 design 5.4).
 async function atomicReplace(dir, name, buf, stats) {
   const tmp = path.join(dir, '.sbtmp-' + crypto.randomBytes(8).toString('hex'));
   fs.writeFileSync(tmp, buf);
@@ -146,12 +145,10 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const readline = require('readline');
-const SIZE = ${SIZE}, DIGEST = ${DIGEST}, RETRIES = ${RETRIES}, RETRY_MS = ${RETRY_MS};
+const SIZE = ${SIZE}, DIGEST = ${DIGEST};
 ${sleep}
 ${makeContent}
 ${verifyContent}
-${newRenameStats}
-${atomicReplace}
 ${newReadStats}
 ${readAndVerify}
 function onLine(handler) { readline.createInterface({ input: process.stdin }).on('line', handler); }
@@ -300,15 +297,22 @@ async function waitGone(id, fromMs, limitSec = 45) {
 
 /**
  * Seconds from the container's start, or from `from` (epoch seconds, the container's clock), to its end as the daemon
- * recorded it; null when it does not end or the daemon does not tell. Works for a container that removed itself.
+ * recorded it; null when it does not end or the daemon does not tell. Works for a container that removed itself. The
+ * start is read from the container while it is there: the daemon keeps only its last few hundred events, and other
+ * containers can push the start out before the end. On a busy PC it sometimes answers with no event at all, so the end is
+ * asked for up to five times.
  */
 async function endedAfter(id, from) {
+  const startedAt = from ?? Date.parse(docker(['inspect', '-f', '{{.State.StartedAt}}', id]).out) / 1000;
   if ((await waitGone(id, performance.now())) === null) return null;
-  const now = docker(['info', '--format', '{{.SystemTime}}']).out;
-  const r = docker(['events', '--since', '0', '--until', now, '--filter', `container=${id}`, '--filter', 'event=start', '--filter', 'event=die', '--format', '{{.Action}} {{.TimeNano}}']);
-  const at = (action) => Number(new RegExp(`^${action} (\\d+)$`, 'm').exec(r.out)?.[1] ?? NaN) / 1e9;
-  const sec = at('die') - (from ?? at('start'));
-  return Number.isFinite(sec) ? sec : null;
+  for (let i = 0; i < 5; i++) {
+    const now = docker(['info', '--format', '{{.SystemTime}}']).out;
+    const r = docker(['events', '--since', '0', '--until', now, '--filter', `container=${id}`, '--filter', 'event=die', '--format', '{{.TimeNano}}']);
+    const sec = Number(/^\d+$/m.exec(r.out)?.[0] ?? NaN) / 1e9 - startedAt;
+    if (Number.isFinite(sec)) return sec;
+    await sleep(500);
+  }
+  return null;
 }
 
 /**
@@ -321,7 +325,7 @@ function touchAlive(id) {
 }
 
 function goneDetail(sec, minSec) {
-  return sec === null ? 'no end seen in 45s' : `ended after ${sec.toFixed(1)}s (window ${minSec}-${GONE_MAX_SEC}s, daemon's clock)`;
+  return sec === null ? 'no end seen in 45s, or no record of it' : `ended after ${sec.toFixed(1)}s (window ${minSec}-${GONE_MAX_SEC}s, daemon's clock)`;
 }
 
 const goneOk = (sec, minSec) => sec !== null && sec >= minSec && sec <= GONE_MAX_SEC;
@@ -576,7 +580,7 @@ async function checkWatchRemovesForwarding(lang) {
 }
 
 // Item 10 (Grok review of PR #150): liveness is checked on the watch's first round, as the 5 s loop did before.
-// With a 0 s timeout and no alive file the container ends at once; a first check after 25 rounds takes about 5 s.
+// With a 0 s timeout and no alive file the container ends at once; a watch that first waits its 5 s takes longer than the limit below.
 async function checkWatchChecksAtStart(lang) {
   const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: '0' });
   const sec = await waitGone(id, performance.now(), 20);
@@ -689,6 +693,28 @@ async function checkFixedEnvironment(lang) {
   }
 }
 
+// Item 14: the watch checks liveness every 5 s of the clock, however long its rounds take. A `grep` found first on the
+// fixed PATH (a tmpfs, the root is read-only) makes each round more than 2 s long: 25 of them would take over 50 s. Not
+// a planted `sleep`: the shell remembers where it found the first one; `grep` runs in a subshell and is looked up anew.
+const CLOCK_ITEM = '14 watch checks liveness by the clock';
+const SLOW_GREP_PLANT = "printf '#!/bin/sh\\nsleep 2\\nexit 1\\n' > /usr/local/sbin/grep && chmod +x /usr/local/sbin/grep && echo ok";
+
+async function checkWatchClock(lang) {
+  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC }, ['--tmpfs', '/usr/local/sbin:rw,exec,size=1m']);
+  try {
+    const plant = docker(['exec', id, '/bin/sh', '-c', SLOW_GREP_PLANT]);
+    const sec = await endedAfter(id);
+    record(
+      lang,
+      CLOCK_ITEM,
+      plant.out === 'ok' && goneOk(sec, NO_ALIVE_MIN_SEC),
+      `timeout=${WATCH_TIMEOUT_SEC}s, no alive file, slow grep planted ${plant.out || plant.code}: ${goneDetail(sec, NO_ALIVE_MIN_SEC)}`,
+    );
+  } finally {
+    removeContainer(id);
+  }
+}
+
 // Item 13 (agent host block design 4): the watch ends VS Code's agent host by the start of its environment entry, and
 // writes a status line at the start and every 5 s: whether it has ever seen a channel folder. Three containers:
 // - main: the stand-in agent host ignores TERM, INT and HUP, so only SIGKILL ends it. One process has the same text
@@ -701,6 +727,9 @@ async function checkFixedEnvironment(lang) {
 const AGENT_HOST_ITEM = '13 watch ends the agent host';
 const AGENT_HOST_ENTRY = 'VSCODE_ESM_ENTRYPOINT=vs/platform/agentHost/node/agentHostMain';
 const STUBBORN = (pidFile) => `echo $$ > ${pidFile}; trap '' TERM INT HUP; while :; do sleep 1; done`;
+// The same process gets the entry only after it wrote its ID: on a busy PC the watch can be faster than the shell. Run it
+// without the entry in its environment.
+const STUBBORN_AGENT_HOST = `echo $$ > /tmp/agent.pid; trap '' TERM INT HUP; exec env ${AGENT_HOST_ENTRY} /bin/sh -c 'while :; do sleep 1; done'`;
 const FAILING_GREP_PLANT = [
   "printf '#!/bin/sh\\necho x >> /tmp/grep-used\\necho /proc/4194303/environ\\nexit 2\\n' > /usr/local/sbin/grep",
   'chmod +x /usr/local/sbin/grep',
@@ -738,8 +767,8 @@ async function checkWatchEndsAgentHost(lang) {
     const inherited = start(Object.fromEntries([AGENT_HOST_ENTRY.split('=')]));
     const failingPlant = docker(['exec', failing, '/bin/sh', '-c', FAILING_GREP_PLANT]);
     const planted = [
-      docker(['exec', '-d', '-e', AGENT_HOST_ENTRY, main, '/bin/sh', '-c', STUBBORN('/tmp/agent.pid')]),
-      docker(['exec', '-d', inherited, '/bin/sh', '-c', STUBBORN('/tmp/agent.pid')]),
+      docker(['exec', '-d', main, '/bin/sh', '-c', STUBBORN_AGENT_HOST]),
+      docker(['exec', '-d', '-e', 'VSCODE_ESM_ENTRYPOINT=', inherited, '/bin/sh', '-c', STUBBORN_AGENT_HOST]),
       docker(['exec', '-d', '-e', `OTHER=${AGENT_HOST_ENTRY}`, main, '/bin/sh', '-c', STUBBORN('/tmp/other.pid')]),
       docker(['exec', '-d', '-e', 'VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess', main, '/bin/sh', '-c', STUBBORN('/tmp/host.pid')]),
       docker(['exec', main, 'mkdir', '/tmp/vscode-ah-ext-t']),
@@ -778,7 +807,7 @@ async function checkWatchEndsAgentHost(lang) {
 async function testImage(lang, built) {
   const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container', '8 no build proxy in env', '9 watch removes forwarding paths', '10 watch checks liveness at start', '11 no core dumps'];
   if (lang === FIXED_ENV_LANG) items.push('12 fixed exec environment');
-  items.push(AGENT_HOST_ITEM);
+  items.push(AGENT_HOST_ITEM, CLOCK_ITEM);
   if (!built.ok) {
     for (const item of items) record(lang, item, false, `image not built: ${built.detail}`);
     return;
@@ -811,19 +840,29 @@ async function testImage(lang, built) {
   await guard(items[9], () => checkWatchChecksAtStart(lang))();
   if (lang === FIXED_ENV_LANG) await guard(items[11], () => checkFixedEnvironment(lang))();
   await guard(AGENT_HOST_ITEM, () => checkWatchEndsAgentHost(lang))();
+  await guard(CLOCK_ITEM, () => checkWatchClock(lang))();
 }
 
 // ---------------------------------------------------------------------------
 // M13 Task 8: a target's env image under the overlay (design 5.5), and the probe (design 5.6)
 // ---------------------------------------------------------------------------
 
-const DEBIAN = 'debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0';
+// The overlay's own Debian, so the two need one pull.
+const DEBIAN = /^FROM (\S+) AS sbuild-tini$/m.exec(fs.readFileSync(path.join(IMAGES_DIR, 'dev-target', 'Dockerfile'), 'utf8'))[1];
+// A glibc image that also has the musl package, and content below /tmp, where the editor container mounts a tmpfs.
+const GLIBC_AND_MUSL = [
+  `FROM ${DEBIAN}`,
+  'RUN apt-get update && apt-get install -y --no-install-recommends musl && ls /lib/ld-musl-*.so.1',
+  'RUN mkdir /tmp/deps && touch /tmp/deps/x',
+  '',
+].join('\n');
 const TARGET_LANG = 'cpp';
 const readExample = (rel) => fs.readFileSync(path.join(REPO_ROOT, 'examples', ...rel.split('/')), 'utf8');
 // contract: the dev image contract this overlay must keep. probe: the paths on its stdin and the lines it must write.
 const TARGET_SUBJECTS = [
   { scope: 'target:debian', dockerfile: () => `FROM ${DEBIAN}\n`, contract: true, paths: ['/cache/deps', '/etc', '/var/run/x'], expect: ['hidden 1', 'link 2'] },
   { scope: 'target:cpp-example', dockerfile: () => readExample('cpp/build.Dockerfile'), contract: true, paths: ['/cache/deps'], expect: [] },
+  { scope: 'target:glibc-and-musl', dockerfile: () => GLIBC_AND_MUSL, contract: false, paths: ['/tmp/deps', '/tmp/other'], expect: ['hidden 0'] },
   { scope: 'target:alpine', dockerfile: () => readExample('go/build.Dockerfile'), contract: false, paths: ['/cache/gomod'], expect: ['musl', 'missing libstdc++', 'missing bash', 'missing grep'] },
   { scope: 'target:no-shell', dockerfile: () => 'FROM scratch\nLABEL io.sbuild.test=1\n', contract: false, paths: [], expect: 'no-shell' },
 ];
@@ -867,7 +906,7 @@ function buildTargetSubject(subject, i) {
 function runTargetProbe(image, paths) {
   const r = docker(
     [
-      'run', '--rm', '-i', '--network', 'none', '--read-only', '--tmpfs', '/tmp', '--ulimit', 'core=1',
+      'run', '--rm', '-i', '--network', 'none', '--read-only', '--ulimit', 'core=1',
       '--security-opt', `seccomp=${SECCOMP_PROFILE}`, '--user', '0:0', '--entrypoint', '/bin/sh', ...FIXED_EXEC_ENV,
       '--label', TEST_LABEL, image, '-c', PROBE_SCRIPT,
     ],
@@ -879,7 +918,7 @@ function runTargetProbe(image, paths) {
 
 async function testTargetSubject(subject, i) {
   const items = ['T1 overlay build on the env layers', 'T2 probe'];
-  if (subject.contract) items.push('1 labels', '2 read-only root', '3 tmpfs writable', '5 watch stops without liveness', '6 watch keeps running with liveness', '9 watch removes forwarding paths', '12 fixed exec environment', AGENT_HOST_ITEM);
+  if (subject.contract) items.push('1 labels', '2 read-only root', '3 tmpfs writable', '5 watch stops without liveness', '6 watch keeps running with liveness', '9 watch removes forwarding paths', '12 fixed exec environment', AGENT_HOST_ITEM, CLOCK_ITEM);
   let built;
   try {
     built = buildTargetSubject(subject, i);
@@ -927,6 +966,7 @@ async function testTargetSubject(subject, i) {
   await guard('9 watch removes forwarding paths', () => checkWatchRemovesForwarding(scope))();
   await guard('12 fixed exec environment', () => checkFixedEnvironment(scope))();
   await guard(AGENT_HOST_ITEM, () => checkWatchEndsAgentHost(scope))();
+  await guard(CLOCK_ITEM, () => checkWatchClock(scope))();
 }
 
 async function testTargets() {
@@ -941,13 +981,35 @@ function removeTargetImages() {
 // Item 8: bind mount (once, node:22-bookworm, two host locations)
 // ---------------------------------------------------------------------------
 
-const C2H_WRITER = `
+// The engine's way to the clone (M7 design 5.4): the ciphertext as a new file in /outbox, one line to the host, and the
+// write is over once /repo shows the new content.
+const OUTBOX_WRITER = `
+let answered = null;
+onLine((l) => { if (answered !== null) answered(l); });
 (async () => {
-  const stats = newRenameStats();
+  const st = { sent: 0, refused: 0, unseen: 0, torn: 0, seenMs: [] };
   const t0 = Date.now();
-  for (let i = 0; i < ${REPLACEMENTS}; i++) await atomicReplace('/repo', 'c2h.bin', makeContent(), stats);
-  stats.ms = Date.now() - t0;
-  console.log('RESULT ' + JSON.stringify(stats));
+  for (let i = 0; i < ${REPLACEMENTS}; i++) {
+    const buf = makeContent();
+    const id = crypto.randomBytes(16).toString('hex');
+    fs.writeFileSync('/outbox/' + id, buf, { flag: 'wx' });
+    const answer = new Promise((r) => { answered = r; });
+    console.log('PUT ' + id + ' ' + buf.subarray(SIZE - DIGEST).toString('hex'));
+    st.sent++;
+    if ((await answer) !== 'OK ' + id) { st.refused++; continue; }
+    const from = Date.now();
+    for (;;) {
+      let cur = null;
+      try { cur = fs.readFileSync('/repo/c2h.bin'); } catch {}
+      if (cur !== null && !verifyContent(cur)) st.torn++;
+      else if (cur !== null && cur.equals(buf)) { st.seenMs.push(Date.now() - from); break; }
+      if (Date.now() - from > 5000) { st.unseen++; break; }
+      await sleep(1);
+    }
+  }
+  st.ms = Date.now() - t0;
+  console.log('RESULT ' + JSON.stringify(st));
+  process.exit(0);
 })().catch(fail);
 `;
 
@@ -965,21 +1027,6 @@ onStop(() => { running = false; });
   st.versions = st.seen.size;
   delete st.seen;
   console.log('RESULT ' + JSON.stringify(st));
-  process.exit(0);
-})().catch(fail);
-`;
-
-const C2H_PERIODIC_WRITER = `
-let running = true;
-onStop(() => { running = false; });
-(async () => {
-  const stats = newRenameStats();
-  console.log('READY');
-  while (running) {
-    await atomicReplace('/repo/${GIT_READ_SUBDIR}', 'c.bin', makeContent(), stats);
-    await sleep(${ENGINE_LIKE_READ_MS});
-  }
-  console.log('RESULT ' + JSON.stringify(stats));
   process.exit(0);
 })().catch(fail);
 `;
@@ -1016,11 +1063,11 @@ onLine((l) => {
   const [cmd, arg] = l.split(' ');
   try {
     if (cmd === 'PING') console.log('PONG ' + arg);
-    else if (cmd === 'W') { fs.writeFileSync('/repo/lat-c2h.txt', arg); console.log('WROTE ' + arg); }
-    else if (cmd === 'M') { fs.writeFileSync('/repo/' + arg, 'container ' + Date.now()); console.log('MADE ' + arg); }
+    else if (cmd === 'W') { fs.writeFileSync('/outbox/lat-c2h.txt', arg); console.log('WROTE ' + arg); }
+    else if (cmd === 'M') { fs.writeFileSync(arg, 'container ' + Date.now()); console.log('MADE ' + arg); }
     else if (cmd === 'STAT') {
-      const s = fs.statSync('/repo/' + arg, { bigint: true });
-      console.log('STAT ' + arg + ' ' + fs.statSync('/repo/' + arg).mtimeMs + ' ' + s.mtimeNs);
+      const s = fs.statSync(arg, { bigint: true });
+      console.log('STAT ' + arg + ' ' + fs.statSync(arg).mtimeMs + ' ' + s.mtimeNs);
     }
   } catch (e) { console.log('CMDERR ' + cmd + ' ' + (e.code || e.message)); }
 });
@@ -1040,22 +1087,24 @@ onStop(() => {
 console.log('READY');
 `;
 
-function startHostReader(file) {
-  const st = newReadStats();
-  let running = true;
-  const done = (async () => {
-    while (running) {
-      readAndVerify(file, st);
-      await new Promise((r) => setImmediate(r));
-    }
-  })();
-  return async () => {
-    running = false;
-    await done;
-    st.versions = st.seen.size;
-    delete st.seen;
-    return st;
-  };
+/** Answers the container's PUT lines as the host applier does: read the entry, replace the file in the clone, remove the entry. */
+async function applyOutbox(session, dirs) {
+  const stats = newRenameStats();
+  let torn = 0;
+  for (;;) {
+    const line = await session.waitLine((l) => /^(PUT|RESULT|ERROR) /.test(l), 60000);
+    if (line === null) throw new Error(`outbox writer is silent; stderr: ${oneLine(session.stderr)}`);
+    const [kind, id, digest] = line.split(' ');
+    if (kind === 'ERROR') throw new Error(`container script: ${line.slice(6)}`);
+    if (kind === 'RESULT') return { stats, torn, container: JSON.parse(line.slice(7)) };
+    const entry = path.join(dirs.outbox, id);
+    const buf = fs.readFileSync(entry);
+    const whole = verifyContent(buf) && buf.subarray(SIZE - DIGEST).toString('hex') === digest;
+    if (whole) await atomicReplace(dirs.repo, 'c2h.bin', buf, stats);
+    else torn++;
+    fs.unlinkSync(entry);
+    session.send(`${whole ? 'OK' : 'NO'} ${id}`);
+  }
 }
 
 const fmtFailures = (f) => `EACCES=${f.EACCES} EBUSY=${f.EBUSY} EPERM=${f.EPERM}`;
@@ -1168,53 +1217,32 @@ async function bindGitCheckout(scope, cid, dir) {
   );
 }
 
-async function bindGitRead(scope, cid, dir) {
-  const repo = path.join(dir, GIT_READ_SUBDIR);
-  fs.mkdirSync(repo);
-  gitOrThrow(repo, ['init', '-q']);
-  fs.writeFileSync(path.join(repo, 'c.bin'), makeContent());
-  const writer = new ExecSession(cid, C2H_PERIODIC_WRITER);
-  let runs = 0;
-  let failures = 0;
-  let sample = '';
-  let stats;
-  try {
-    if ((await writer.waitLine((l) => l === 'READY', 30000)) === null) throw new Error(`periodic writer not ready: ${oneLine(writer.stderr)}`);
-    const t0 = performance.now();
-    while (performance.now() - t0 < GIT_READ_MS) {
-      const r = git(repo, ['hash-object', '--no-filters', 'c.bin']);
-      runs++;
-      if (r.code !== 0 || r.err.trim()) {
-        failures++;
-        sample ||= `exit=${r.code} ${oneLine(r.err.replace(/'[^']*'/g, "'<file>'"), 160)}`;
-      }
-    }
-    writer.send('STOP');
-    stats = await resultOf(writer, 30000);
-  } finally {
-    await writer.close();
-  }
-  info(
+/** As runArgs mounts them (M7): the container cannot write the clone, and can write the outbox. */
+function bindMounts(scope, cid, dirs) {
+  const repo = docker(['exec', cid, 'sh', '-c', 'touch /repo/x']);
+  const outbox = docker(['exec', cid, 'sh', '-c', 'touch /outbox/x']);
+  const inClone = fs.existsSync(path.join(dirs.repo, 'x'));
+  const inOutbox = fs.existsSync(path.join(dirs.outbox, 'x'));
+  fs.rmSync(path.join(dirs.outbox, 'x'), { force: true });
+  record(
     scope,
-    `8 host git reads during container replacement (container replaces every ${ENGINE_LIKE_READ_MS}ms, host runs git hash-object nonstop; record only)`,
-    `host git runs=${runs}, failed=${failures}${sample ? ` (first: ${sample})` : ''}; ` +
-      `container renames=${stats.renames}, ${renameDetail(stats)}`,
+    '8 the clone is read-only and the outbox writable',
+    repo.code !== 0 && /Read-only file system/.test(repo.err) && !inClone && outbox.code === 0 && inOutbox,
+    `touch in /repo exit=${repo.code} ${oneLine(repo.err)}, on the host ${inClone}; touch in /outbox exit=${outbox.code}, on the host ${inOutbox}`,
   );
 }
 
-async function bindAtomic(scope, cid, dir) {
-  // container -> host
-  fs.writeFileSync(path.join(dir, 'c2h.bin'), makeContent());
-  const stopReader = startHostReader(path.join(dir, 'c2h.bin'));
-  const writer = new ExecSession(cid, C2H_WRITER);
+async function bindAtomic(scope, cid, dirs) {
+  const dir = dirs.repo;
+  // container -> outbox -> host -> clone -> container
+  const writer = new ExecSession(cid, OUTBOX_WRITER);
   let c2h;
-  let hostRead;
   try {
-    c2h = await resultOf(writer, 300000);
+    c2h = await applyOutbox(writer, dirs);
   } finally {
-    hostRead = await stopReader();
     await writer.close();
   }
+  const leftInOutbox = fs.readdirSync(dirs.outbox).length;
   // host -> container, first without a concurrent container reader to separate host-only failures
   const control = newRenameStats();
   const tc = performance.now();
@@ -1230,11 +1258,13 @@ async function bindAtomic(scope, cid, dir) {
   const containerRead = nonstop.read;
 
   const renameOk = (s) => s.gaveUp === 0 && s.otherErrors.length === 0;
+  const { sent, refused, unseen, torn, seenMs, ms } = c2h.container;
   record(
     scope,
-    '8 rename failures container->host (host Node reader, opens with FILE_SHARE_DELETE, reads the same file nonstop)',
-    renameOk(c2h),
-    `${renameDetail(c2h)}; retry interval ${RETRY_MS}ms`,
+    '8 container writes through the outbox (new entry, host replaces the file in the clone, container sees it in /repo)',
+    sent === REPLACEMENTS && refused === 0 && unseen === 0 && torn === 0 && c2h.torn === 0 && renameOk(c2h.stats) && leftInOutbox === 0,
+    `${sent}/${REPLACEMENTS} in ${ms}ms; entries torn on the host=${c2h.torn}, refused=${refused}, left=${leftInOutbox}; ` +
+      `never seen in /repo=${unseen}, torn there=${torn}, seen after the host's answer ${latencySummary(seenMs).text}; ${renameDetail(c2h.stats)}; retry interval ${RETRY_MS}ms`,
   );
   record(
     scope,
@@ -1250,21 +1280,15 @@ async function bindAtomic(scope, cid, dir) {
   );
   record(
     scope,
-    '8 atomic replace container->host',
-    hostRead.torn === 0 && hostRead.reads > 0 && Object.keys(hostRead.errors).length === 0,
-    `${c2h.renames}/${REPLACEMENTS} replacements in ${c2h.ms}ms; host reads=${hostRead.reads}, torn=${hostRead.torn}, distinct versions=${hostRead.versions}, read errors: ${fmtErrors(hostRead.errors)}`,
-  );
-  record(
-    scope,
     '8 atomic replace host->container',
     containerRead.torn === 0 && containerRead.reads > 0 && Object.keys(containerRead.errors).length === 0,
     `${h2c.renames}/${REPLACEMENTS} replacements in ${h2c.ms}ms; container reads=${containerRead.reads}, torn=${containerRead.torn}, distinct versions=${containerRead.versions}, read errors: ${fmtErrors(containerRead.errors)}`,
   );
 }
 
-async function bindProbe(scope, cid, dir) {
-  const hostH2c = path.join(dir, 'lat-h2c.txt');
-  const hostC2h = path.join(dir, 'lat-c2h.txt');
+async function bindProbe(scope, cid, dirs) {
+  const hostH2c = path.join(dirs.repo, 'lat-h2c.txt');
+  const hostC2h = path.join(dirs.outbox, 'lat-c2h.txt');
   fs.writeFileSync(hostH2c, 'init');
   const probe = new ExecSession(cid, PROBE);
   try {
@@ -1322,18 +1346,18 @@ async function bindProbe(scope, cid, dir) {
       scope,
       '8 propagation latency container->host',
       c2h.every((s) => s !== null) && c2hS.max <= LATENCY_MAX_MS,
-      `${c2hS.text} (command sent -> host read, 1ms host polling, includes host->container stdin relay)`,
+      `${c2hS.text} (command sent -> host read in the outbox, 1ms host polling, includes host->container stdin relay)`,
     );
 
     const rows = [];
     for (let i = 0; i < 3; i++) {
       const hn = `mtime-h-${i}.txt`;
-      fs.writeFileSync(path.join(dir, hn), `host ${Date.now()}`);
+      fs.writeFileSync(path.join(dirs.repo, hn), `host ${Date.now()}`);
       const cn = `mtime-c-${i}.txt`;
-      probe.send(`M ${cn}`);
-      if ((await probe.waitLine((l) => l === `MADE ${cn}`, 5000)) === null) throw new Error('mtime: container write timed out');
-      for (const [writer, name] of [['host', hn], ['container', cn]]) {
-        const hostMs = fs.statSync(path.join(dir, name)).mtimeMs;
+      probe.send(`M /outbox/${cn}`);
+      if ((await probe.waitLine((l) => l === `MADE /outbox/${cn}`, 5000)) === null) throw new Error('mtime: container write timed out');
+      for (const [writer, hostFile, name] of [['host', path.join(dirs.repo, hn), `/repo/${hn}`], ['container', path.join(dirs.outbox, cn), `/outbox/${cn}`]]) {
+        const hostMs = fs.statSync(hostFile).mtimeMs;
         probe.send(`STAT ${name}`);
         const line = await probe.waitLine((l) => l.startsWith(`STAT ${name} `) || l.startsWith('CMDERR STAT'), 5000);
         const containerMs = line && line.startsWith('STAT ') ? Number(line.split(' ')[2]) : NaN;
@@ -1377,15 +1401,22 @@ async function bindLocation(scope, dir) {
   if (dir.includes(',')) {
     throw new Error(`bind source ${dir} contains a comma, which docker --mount cannot take; use a TEMP / SBUILD_BIND_TEST_DIR path without commas`);
   }
-  const r = docker(['run', '-d', '--rm', '--label', TEST_LABEL, '--mount', `type=bind,source=${dir},target=/repo`, BIND_IMAGE, 'sleep', 'infinity']);
+  // The two binds of runArgs that carry file changes (M7): the clone read-only, the outbox writable, beside each other.
+  const dirs = { repo: path.join(dir, 'clone'), outbox: path.join(dir, 'outbox') };
+  for (const d of Object.values(dirs)) fs.mkdirSync(d);
+  const r = docker([
+    'run', '-d', '--rm', '--ulimit', 'core=1', '--label', TEST_LABEL,
+    '--mount', `type=bind,source=${dirs.repo},target=/repo,readonly`, '--mount', `type=bind,source=${dirs.outbox},target=/outbox`,
+    BIND_IMAGE, 'sleep', 'infinity',
+  ]);
   if (r.code !== 0) throw new Error(`docker run ${BIND_IMAGE} failed: ${oneLine(r.err)}`);
   const cid = r.out;
   try {
-    await bindAtomic(scope, cid, dir);
-    await bindGitRead(scope, cid, dir);
-    await bindGitCheckout(scope, cid, dir);
-    await bindProbe(scope, cid, dir);
-    await bindWatch(scope, cid, dir);
+    bindMounts(scope, cid, dirs);
+    await bindAtomic(scope, cid, dirs);
+    await bindGitCheckout(scope, cid, dirs.repo);
+    await bindProbe(scope, cid, dirs);
+    await bindWatch(scope, cid, dirs.repo);
   } finally {
     removeContainer(cid);
   }

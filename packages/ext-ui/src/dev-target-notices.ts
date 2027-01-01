@@ -64,6 +64,8 @@ function targetText(id: DevTargetStop, p: { at?: string; codes?: readonly ProbeC
         ? 'Docker에서 대상 환경 위에 얹은 개발 컨테이너 층을 확인하지 못해 대상 환경으로 시작하지 않습니다.'
         : '대상 환경 위에 개발 컨테이너 층을 얹지 못했습니다.';
     case 'devTargetUnsupported': {
+      // The probe did not run to its end, so nothing is known about the image.
+      if (p.unverified === true) return 'Docker에서 대상 환경 이미지로 편집기 컨테이너를 띄울 수 있는지 확인하지 못해 대상 환경으로 시작하지 않습니다.';
       // Fixed descriptions only; a code without one (hidden, link, anything else) is left out rather than shown.
       const codes = (p.codes ?? []).filter((c) => {
         try {
