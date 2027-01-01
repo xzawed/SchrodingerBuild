@@ -1,7 +1,16 @@
 import { PassThrough, Writable } from 'node:stream';
 import { ServerClient, type EndReason, type MonitorClock } from '@sbuild/edit-client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { CLI_END_CLASSIFIER, CliSession, InputEnded, monitorSession, PromptCancelled, terminalPrompter, type Prompter } from '../src/session.js';
+import {
+  CLI_END_CLASSIFIER,
+  CliSession,
+  InputEnded,
+  monitorSession,
+  OtpFormatError,
+  PromptCancelled,
+  terminalPrompter,
+  type Prompter,
+} from '../src/session.js';
 import { SESSION_CHECK_MS, UNREACHABLE_MS } from '../src/timing.js';
 
 const T0 = Date.parse('2026-11-28T12:00:00.000Z');
@@ -158,6 +167,16 @@ describe('CliSession', () => {
       bodies.push(server.bodies[0]);
     }
     for (const body of bodies) expect(body).toEqual({ email: 'dev@test.local', password: ' p w ', totp: '123456' });
+  });
+
+  test('an OTP that is not six digits is refused without a request', async () => {
+    for (const otp of ['12345', '1234567', '12345a', '\uff11\uff12\uff13\uff14\uff15\uff16', '']) {
+      const server = new FakeServer(new FakeClock());
+      const client = new ServerClient('https://sbuild.example.test', { fetch: server.fetch, client: 'cli' });
+      const login = CliSession.login(client, answers('dev@test.local', 'pw', otp), () => T0);
+      await expect(login, otp).rejects.toBeInstanceOf(OtpFormatError);
+      expect(server.calls, otp).toEqual([]);
+    }
   });
 
   test('refreshes the access token before it expires', async () => {

@@ -20,6 +20,17 @@ export interface SmtpTimeouts {
 // nodemailer's defaults (2 min / 30 s / 10 min) would hold a send, and shutdown's mail.idle(), on a stalled relay.
 const SMTP_TIMEOUTS: SmtpTimeouts = { connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 30_000 };
 
+/** Credentials must never travel in cleartext when the server does not offer STARTTLS; the operator can ask for more. */
+export const refusesPlainMail = (smtp: NonNullable<Config['smtp']>): boolean => smtp.requireTls || smtp.user !== undefined;
+
+/**
+ * Connects to the mail server over TLS, without logging in or sending anything. A server that refuses STARTTLS
+ * makes this fail with code ETLS and the responseCode of its refusal: 5xx when it does not know the command.
+ */
+export async function verifyMailTls({ host, port, secure }: NonNullable<Config['smtp']>): Promise<void> {
+  await nodemailer.createTransport({ host, port, secure, requireTLS: !secure, ...SMTP_TIMEOUTS }).verify();
+}
+
 export class SmtpNotifier implements Notifier {
   readonly #transport: Transporter;
   readonly #from: string;
@@ -30,8 +41,7 @@ export class SmtpNotifier implements Notifier {
       port: smtp.port,
       secure: smtp.secure,
       auth: smtp.user ? { user: smtp.user, pass: smtp.password } : undefined,
-      // Credentials must never travel in cleartext when the server does not offer STARTTLS.
-      requireTLS: !smtp.secure && smtp.user !== undefined,
+      requireTLS: !smtp.secure && refusesPlainMail(smtp),
       ...SMTP_TIMEOUTS,
       ...opts.timeouts,
     });

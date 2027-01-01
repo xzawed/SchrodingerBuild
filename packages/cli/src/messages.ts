@@ -6,7 +6,7 @@ import { HelperError, type HelperErrorCode } from './helper/errors.js';
 import { MAX_FILES, MAX_MANIFEST_BYTES } from './helper/payload.js';
 import { ImageError } from './images.js';
 import { AppNotStarted, DockerFailed } from './job.js';
-import { InputEnded, PromptCancelled } from './session.js';
+import { InputEnded, OtpFormatError, PromptCancelled } from './session.js';
 import { MAX_CLONE_FILE_BYTES, RepoError } from './repo.js';
 import { UnnamedFileError } from './unnamed-file.js';
 
@@ -163,10 +163,13 @@ export function describeError(err: unknown): string {
   if (err instanceof AppNotStarted) return '앱 컨테이너가 60초 안에 시작하지 않았습니다. 볼륨을 넘기지 않고 멈춥니다';
   if (err instanceof PromptCancelled) return '중단했습니다';
   if (err instanceof InputEnded) return '입력이 끝나 로그인 질문의 답을 받지 못했습니다. 표준입력으로 줄 때는 이메일, 비밀번호, OTP를 한 줄에 하나씩 주세요';
+  if (err instanceof OtpFormatError) return 'OTP는 숫자 6자리입니다. 로그인 요청을 보내지 않았습니다. 명령을 다시 실행하세요';
   // docker-args refuses a value only after the command line and the bundle were checked: a fixed text.
   if (err instanceof TypeError && /^invalid [a-z ]+$/.test(err.message)) return '컨테이너 인자가 규칙에 맞지 않습니다';
   if (err instanceof InvalidServerUrlError) return '서버 주소가 올바르지 않습니다';
   if (err instanceof NetworkError) return '서버에 연결하지 못했습니다';
+  // A server whose EDIT_SESSION_LOGIN_MAX_AGE_SEC is very short, or a PC that slept right after the login.
+  if (err instanceof ApiError && err.code === 'REAUTH_REQUIRED') return '로그인한 지 오래되어 서버가 키를 주지 않았습니다. 명령을 다시 실행해 새로 로그인하세요';
   if (err instanceof ApiError) return `서버가 요청을 거부했습니다(${err.code})`;
   return `예상하지 못한 오류입니다(${err instanceof Error ? err.name : typeof err})`;
 }
