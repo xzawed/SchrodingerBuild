@@ -29,7 +29,7 @@
 
 - 에디터 확장은 30초마다 상태 확인을 보낸다. 열려 있던 편집은 그 확인으로 끝나고, 확장 문서의 실측은 1분 이내다. 저장하지 않은 내용은 임시본으로 남는다. 조건은 [`docs/extension.md`](../extension.md)에 있다.
 - 응답 `rotatedProjects`가 새 데이터 키 버전이 생긴 프로젝트 목록이고, `revokedDeployCredentials`가 폐기한 배포 자격 증명 수다.
-- 감사 로그에 `user.disable`, `session.revoke`(`reason: user_disabled`), 폐기한 자격 증명마다 `deploy_credential.revoke`(`reason: creator_disabled`), 프로젝트마다 데이터 키 교체가 남는다. `GET /admin/audit`로 확인한다.
+- 감사 로그에 `user.disable`, `session.revoke`(`reason: user_disabled`), 폐기한 자격 증명마다 `deploy_credential.revoke`(`reason: creator_disabled`), 프로젝트마다 데이터 키 교체가 남는다. `GET /admin/audit`로 확인한다. 한 번에 1000행까지이므로, 그 뒤에 쌓인 행이 많으면 `action=user.disable`처럼 이름으로 거르거나 `before`로 넘겨 본다([`docs/server.md`](../server.md) "관리자 API").
 
 ## 배포 자격 증명을 만든 관리자
 
