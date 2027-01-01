@@ -678,8 +678,9 @@ describe('M2-B3 harness steps', () => {
     ]);
     expect(first).toEqual(second);
     expect(first.files).toBe(2);
-    expect(first.digest).toMatch(/^[0-9a-f]{64}$/);
-    expect(treeDigest([])).toEqual({ files: 0, digest: treeDigest([]).digest });
+    // SHA-256 of the two lines, and of nothing.
+    expect(first.digest).toBe('e28377afd10043e16364ca1e899e2047a5706332274af523b6873d177eabad90');
+    expect(treeDigest([])).toEqual({ files: 0, digest: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' });
     expect(excludedBy('build/a', ['build'])).toBe(true);
     expect(excludedBy('build', ['build'])).toBe(true);
     expect(excludedBy('builder', ['build'])).toBe(false);

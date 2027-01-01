@@ -337,9 +337,12 @@ export function sameFolder(a: string, b: string, platform: NodeJS.Platform): boo
   return posix.resolve(a) === posix.resolve(b);
 }
 
-/** The in-progress operation from the names in the git directory; the first matching row wins. */
+/**
+ * The in-progress operation from the names in the git directory; the first matching row wins. A rebase is in progress
+ * while its folder exists, as git itself judges it: `REBASE_HEAD` stays behind after `git rebase --quit`.
+ */
 export function operationFrom(names: ReadonlySet<string>): GitOperation {
-  if (names.has('REBASE_HEAD') || names.has('rebase-merge') || names.has('rebase-apply')) return 'rebase';
+  if (names.has('rebase-merge') || names.has('rebase-apply')) return 'rebase';
   if (names.has('CHERRY_PICK_HEAD')) return 'cherry-pick';
   if (names.has('REVERT_HEAD')) return 'revert';
   if (names.has('MERGE_HEAD')) return 'merge';

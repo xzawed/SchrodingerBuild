@@ -111,9 +111,9 @@ function gitStatus(cwd: string, args: string[], extraConfig: string[] = SETUP_CO
   return spawnSync('git', ['-C', cwd, ...extraConfig, ...args], { env: setupEnv(), encoding: 'utf8' }).status;
 }
 
-async function newRepo(): Promise<string> {
+async function newRepo(...init: string[]): Promise<string> {
   const dir = await tempDir('sbuild-write-');
-  git(dir, ['init', '-q', '-b', 'main']);
+  git(dir, ['init', '-q', '-b', 'main', ...init]);
   // Local, so it also binds the code under test, which does not take the setup flags.
   git(dir, ['config', 'core.autocrlf', 'false']);
   git(dir, ['config', 'user.name', 'Test']);
@@ -595,12 +595,11 @@ test(
     // The message went in on stdin only, never as an argument.
     const commit = calls.find((call) => afterGuard(ctx, call).includes('commit'))!;
     expect(commit.input).toBe(message);
-    expect(commit.args.slice(-3)).toEqual(['--no-verify', '-F', '-']);
-    // No summary on stdout: it lists every added or deleted path, past the output cap for a large commit (Bugbot).
-    expect(commit.args.slice(-5, -3)).toEqual(['commit', '--quiet']);
-    expect(commit.args).toEqual(expect.arrayContaining(['--no-replace-objects', 'commit.gpgSign=false', 'hook.mark.enabled=false']));
+    // `--quiet`, no summary on stdout: it lists every added or deleted path, past the output cap for a large commit (Bugbot).
+    expect(commit.args.slice(-6)).toEqual(['commit', '--quiet', '--no-verify', '--cleanup=whitespace', '-F', '-']);
+    expect(commit.args).toEqual(expect.arrayContaining(['--no-replace-objects', 'commit.gpgSign=false', 'i18n.commitEncoding=UTF-8', 'hook.mark.enabled=false']));
     for (const call of calls) for (const arg of call.args) expect(arg.includes('Subject') || arg.includes('제목')).toBe(false);
-    // git's default cleanup without an editor (`whitespace`): `#` lines stay, trailing blanks go.
+    // The `whitespace` cleanup: `#` lines stay, trailing blanks go.
     const body = gitBytes(repo, ['cat-file', 'commit', 'HEAD']).toString('utf8');
     expect(body.slice(body.indexOf('\n\n') + 2)).toBe('Subject 제목\n\n# not a comment with -F\nbody line\n');
     expect(gitBytes(repo, ['cat-file', 'commit', 'HEAD']).toString('utf8')).not.toContain('gpgsig');
@@ -644,6 +643,72 @@ test(
     expect(body).not.toContain('Conflicts');
     expect(body).not.toContain(f.path);
     expect(await readOperation(ctx)).toBe('none');
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test.each([
+  ['commit.cleanup', 'strip'],
+  ['commit.cleanup', 'scissors'],
+  ['commit.cleanup', 'verbatim'],
+  ['i18n.commitEncoding', 'cp949'],
+])(
+  'the host setting %s=%s changes no message that was sent, nor its encoding',
+  async (key, value) => {
+    const repo = await newRepo();
+    const path = await diverge(repo);
+    const ctx = await open(repo);
+    // The header and the message of the commit just made, as they are in the object.
+    const head = (): [string, string] => {
+      const object = gitBytes(repo, ['cat-file', 'commit', 'HEAD']).toString('utf8');
+      const end = object.indexOf('\n\n');
+      return [object.slice(0, end), object.slice(end + 2)];
+    };
+    const commit = async (text: string, message: string, noEdit: boolean) => {
+      await put(repo, 'f.txt', text);
+      expect(await stagePaths(ctx, [path])).toEqual({ ok: true });
+      expect(await commitIndex(ctx, message, noEdit)).toMatchObject({ ok: true });
+      const [header, body] = head();
+      if (!noEdit) expect(header).not.toMatch(/^encoding /m);
+      return body;
+    };
+    // The user's own config, as `git config --global` writes it.
+    git(repo, ['config', '--global', key, value]);
+
+    expect(await commit('one', '#12 고침', false)).toBe('#12 고침\n');
+    const scissors = '# ------------------------ >8 ------------------------';
+    expect(await commit('two', `제목  \n\n\n#12 관련\n${scissors}\n아래 줄\n\n\n`, false)).toBe(`제목\n\n#12 관련\n${scissors}\n아래 줄\n`);
+
+    // git's own merge message, without the lines that name the conflicts.
+    expect(gitStatus(repo, ['merge', '-q', 'other'])).toBe(1);
+    expect(await commit('three', '', true)).toBe("Merge branch 'other'\n");
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'a merge commit without a message keeps the encoding the host set: its words are from the host',
+  async () => {
+    const repo = await newRepo();
+    const path = await diverge(repo);
+    const ctx = await open(repo);
+    // '한글' in cp949, which is not UTF-8: the user's name in the global config, and the message file of the merge.
+    const words = Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]);
+    git(repo, ['config', '--unset', 'user.name']);
+    await writeFile(globalConfig, Buffer.concat([Buffer.from('[i18n]\n\tcommitEncoding = cp949\n[user]\n\tname = '), words, Buffer.from('\n')]));
+    const file = join(await tempDir('sbuild-write-message-'), 'message');
+    await writeFile(file, words);
+    expect(gitStatus(repo, ['merge', '-q', '-F', file, 'other'])).toBe(1);
+
+    await put(repo, 'f.txt', 'merged');
+    expect(await stagePaths(ctx, [path])).toEqual({ ok: true });
+    expect(await commitIndex(ctx, '', true)).toMatchObject({ ok: true });
+    // Byte for byte as the host wrote them (latin1 maps every byte to one character), under the name of their encoding.
+    const object = gitBytes(repo, ['cat-file', 'commit', 'HEAD']).toString('latin1');
+    const end = object.indexOf('\n\n');
+    expect(object.slice(end + 2)).toBe(`${words.toString('latin1')}\n`);
+    expect(object.slice(0, end)).toContain(`\nauthor ${words.toString('latin1')} <`);
+    expect(object.slice(0, end)).toMatch(/^encoding cp949$/m);
   },
   GIT_TIMEOUT_MS,
 );
@@ -765,6 +830,125 @@ test(
     const ctx = await open(repo);
     expect(await readOperation(ctx)).toBe('none');
     expect(await readOperation({ ...ctx, gitDir: join(repo, 'no-such-dir') })).toBeUndefined();
+  },
+  GIT_TIMEOUT_MS,
+);
+
+/**
+ * Two branches whose versions of one file conflict: merging, rebasing onto or picking `other` stops on `main`, and so
+ * does reverting `HEAD~1`. Returns the path of the file.
+ */
+async function diverge(repo: string): Promise<string> {
+  const { path } = await put(repo, 'f.txt', 'base');
+  commitAll(repo, 'base');
+  git(repo, ['switch', '-q', '-c', 'other']);
+  await put(repo, 'f.txt', 'theirs');
+  commitAll(repo, 'theirs');
+  git(repo, ['switch', '-q', 'main']);
+  for (const text of ['ours', 'ours again']) {
+    await put(repo, 'f.txt', text);
+    commitAll(repo, text);
+  }
+  return path;
+}
+
+test.each(['merge', 'apply'])(
+  'a rebase is in progress while its folder exists, and no longer after --quit: the %s backend',
+  async (backend) => {
+    const repo = await newRepo();
+    await diverge(repo);
+    const ctx = await open(repo);
+    expect(gitStatus(repo, ['rebase', '-q', `--${backend}`, 'other'])).toBe(1);
+    expect(await readdir(ctx.gitDir)).toContain(`rebase-${backend}`);
+    expect(await readOperation(ctx)).toBe('rebase');
+    expect((await available(ctx)).operation).toBe('rebase');
+
+    git(repo, ['rebase', '--quit']);
+    // git 2.56 leaves this file here; written again so that the test does not depend on it.
+    await writeFile(join(ctx.gitDir, 'REBASE_HEAD'), git(repo, ['rev-parse', 'main']));
+    expect(gitStatus(repo, ['rebase', '--abort'])).toBe(128);
+    expect(await readOperation(ctx)).toBe('none');
+    expect((await available(ctx)).operation).toBe('none');
+  },
+  GIT_TIMEOUT_MS,
+);
+
+/** Skips a test that needs a newer git 2 than the one here. */
+function needsGit(minor: number, what: string, context: { skip(reason: string): void }): void {
+  const version = gitVersion(execFileSync('git', ['--version'], { encoding: 'utf8' }));
+  if (version !== undefined && version[0] === 2 && version[1] < minor) context.skip(`git 2.${minor} or newer is needed for ${what}`);
+}
+
+/** A repository whose refs git keeps in a folder of its own, outside the git directory. */
+async function newRepoWithRefsOutside(format: string): Promise<string> {
+  const store = (await tempDir('sbuild-write-refs-')).replaceAll('\\', '/');
+  const restore = setEnv({ GIT_REFERENCE_BACKEND: `${format}://${store}` });
+  try {
+    return await newRepo();
+  } finally {
+    restore();
+  }
+}
+
+/** Where git can keep refs, and the minor version of git 2 that brought it. */
+const REF_STORES = [
+  { where: 'files', since: 41, make: () => newRepo() },
+  { where: 'a reference table', since: 45, make: () => newRepo('--ref-format=reftable') },
+  { where: 'a reference table outside the git directory', since: 54, make: () => newRepoWithRefsOutside('reftable') },
+  { where: 'files outside the git directory', since: 54, make: () => newRepoWithRefsOutside('files') },
+];
+
+test.for(REF_STORES)(
+  'an operation in progress is seen when git keeps its refs in $where',
+  { timeout: GIT_TIMEOUT_MS },
+  async ({ where, since, make }, context) => {
+    needsGit(since, `refs in ${where}`, context);
+    const repo = await make();
+    await diverge(repo);
+    // Ordinary refs of these names are no operation.
+    git(repo, ['branch', 'CHERRY_PICK_HEAD']);
+    git(repo, ['tag', 'REVERT_HEAD']);
+    const ctx = await open(repo);
+    const operations = [
+      ['cherry-pick', ['cherry-pick', 'other']],
+      ['revert', ['revert', '--no-edit', 'HEAD~1']],
+      ['merge', ['merge', '-q', 'other']],
+      ['rebase', ['rebase', '-q', 'other']],
+    ] as const;
+    // The first two are refs; the others are in the git directory wherever the refs are.
+    for (const [operation, command] of where.includes('outside') ? operations.slice(0, 2) : operations) {
+      expect(gitStatus(repo, [...command]), operation).toBe(1);
+      expect(await readOperation(ctx)).toBe(operation);
+      expect((await available(ctx)).operation).toBe(operation);
+      git(repo, [operation, '--abort']);
+      expect(await readOperation(ctx), `after ${operation}`).toBe('none');
+    }
+
+    // Refs that are files are read with the git directory; elsewhere it takes one git call, within the time left.
+    const calls = record();
+    const more = where === 'files' ? 0 : 1;
+    await readOperation({ ...ctx, deadline: performance.now() + 20_000 });
+    expect(calls).toHaveLength(more);
+    for (const call of calls) expect(call.timeout).toBeLessThanOrEqual(20_000);
+    calls.length = 0;
+    await available(ctx);
+    expect(calls).toHaveLength(3 + more);
+    // An answer git did not give is not `none`.
+    expect(await readOperation({ ...ctx, deadline: performance.now() - 1 })).toBe(more === 0 ? 'none' : undefined);
+  },
+);
+
+test(
+  'a git worktree of a reference table repository has its own operation',
+  async (context) => {
+    needsGit(45, 'a reference table', context);
+    const repo = await newRepo('--ref-format=reftable');
+    await diverge(repo);
+    const worktree = join(await tempDir('sbuild-write-wt-'), 'wt');
+    git(repo, ['worktree', 'add', '-q', '-b', 'wt', worktree]);
+    expect(gitStatus(worktree, ['cherry-pick', 'other'])).toBe(1);
+    expect(await readOperation(await open(worktree))).toBe('cherry-pick');
+    expect(await readOperation(await open(repo))).toBe('none');
   },
   GIT_TIMEOUT_MS,
 );

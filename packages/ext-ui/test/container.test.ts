@@ -922,6 +922,7 @@ test('machineSettings has the three autosave values from design 7', () => {
     'go.toolsManagement.autoUpdate': false,
     'basedpyright.importStrategy': 'useBundled',
     'python.languageServer': 'None',
+    'python.useEnvironmentsExtension': false,
     'cursorpyright.disableLanguageServices': true,
     'rust-analyzer.debug.engine': 'llvm-vs-code-extensions.lldb-dap',
     'clangd.path': '/usr/bin/clangd',
@@ -1154,6 +1155,14 @@ test('machineSettings turns the pulled-along Python language servers off', () =>
   const s = machineSettings();
   expect(s['python.languageServer']).toBe('None');
   expect(s['cursorpyright.disableLanguageServices']).toBe(true);
+});
+
+// Joined measurement 2026-12-28 (VS Code 1.151.1): ms-python.python's pack brings ms-python.vscode-python-envs, a smaller
+// download that arrives and activates first. It then finds no ms-python.python, gives up for the rest of the window, and
+// the first session has no interpreter: no tests, and a debug start that never answers.
+test('machineSettings keeps ms-python.python finding the interpreter itself', () => {
+  // An explicit false: the editor turns the unset default on for some users (an experiment).
+  expect(machineSettings()['python.useEnvironmentsExtension']).toBe(false);
 });
 
 // M5-B2: the image's clangd and lldb-dap, and ASLR left on for the default seccomp profile (M5 language design 5).
