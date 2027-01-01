@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLONE_SCAN_START_TIMEOUT_MS,
@@ -105,6 +106,13 @@ describe('confirmedGone', () => {
     expect((await ask(END_REMOVE_TIMEOUT_MS, false, false)).limits).toEqual([2_000, 4_000]);
     expect((await ask(9_500, false, false)).limits).toEqual([2_000, 2_000]);
     expect((await ask(700, false, false)).limits).toEqual([6_300, 8_300]);
+  });
+
+  it('asks with a limit that a child process takes, also after a removal of a fractional time', async () => {
+    // The real clock and a real process: `execFile` throws on a `timeout` that is no integer, and docker() passes it on.
+    const run = (limitMs: number) =>
+      new Promise<boolean>((resolve) => execFile(process.execPath, ['--version'], { timeout: limitMs }, (err) => resolve(err === null)));
+    expect(await confirmedGone(performance.now() - 700.25, run)).toBe(true);
   });
 
   it('is not gone without a yes: no answer from Docker is none', async () => {
