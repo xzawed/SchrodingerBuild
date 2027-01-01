@@ -6,7 +6,7 @@ export type InputId = (typeof INPUT_IDS)[number];
 /** Answered from the accounts file only; never logged, never accepted from a queue. */
 export const SECRET_INPUT_IDS: readonly InputId[] = ['email', 'password', 'otp'];
 
-export const PICK_IDS = ['devImage'] as const;
+export const PICK_IDS = ['devImage', 'endWritingChoice'] as const;
 export type PickId = (typeof PICK_IDS)[number];
 
 /** Folder dialogs; the answer is an absolute host path, never logged. */
@@ -115,6 +115,10 @@ export const MESSAGE_IDS = [
   'importNotEmpty',
   'importTooLarge',
   'importFailed',
+  'importCut',
+  // Session-end design 5.2: a stop that first writes what is left.
+  'endWriting',
+  'endWritingStuck',
   'gitMarkResolved',
   'gitMarkResolveFailed',
   'gitCommitted',
@@ -142,6 +146,8 @@ export const BUTTONS = {
   cloneEditorConfig: { confirm: '확인함' },
   leftoverContainer: { reconnect: '다시 연결', cleanup: '정리' },
   stopLiveConfirm: { stop: '끝내기' },
+  endWriting: { now: '지금 끝내기', keep: '편집 계속' },
+  endWritingStuck: { now: '지금 끝내기', keep: '편집 계속' },
   connected: { start: '편집 시작' },
   serverConfirm: { proceed: '계속' },
   notProtected: { connect: '연결' },

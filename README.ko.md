@@ -101,6 +101,7 @@ sequenceDiagram
     UI->>WS: 핑
   end
   Dev->>UI: 편집 종료
+  UI->>WS: 남은 변경을 마저 쓰기(세션은 열린 채)
   UI->>WS: 저장, WS.stop(마지막 동기화, 임시본, 키 삭제)
   UI->>UI: 컨테이너 삭제와 클론 검사
   UI->>UI: 검사에 문제가 없을 때만 클론 다시 열기

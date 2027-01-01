@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { ApiError, NetworkError } from '@sbuild/edit-client';
-import { END_REASONS, endNotice, endNoticeLevel, failureSummary, forwardingEndReason, isEndSessionReason, leftoverNotice, loginErrorNotice } from '../src/notices.js';
+import { END_REASONS, endNotice, endNoticeLevel, failureSummary, forwardingEndReason, isEndSessionReason, leftoverNotice, loginErrorNotice, writeOutNotice } from '../src/notices.js';
 import runFlags from '../src/run-flags.json';
 
 const api = (code: string, status = 401) => new ApiError('login', status, code);
@@ -57,6 +57,12 @@ test('end notice sentences: what is in drafts, what is lost, or that it is not k
     // Without the first sentence, "2개는" would not say of what.
     expect(endNotice(reason, { kept: 0, lost: 2 })).toBe(`${plain} 마지막 변경 2개는 저장소에 쓰지 못했고 임시본으로도 남기지 못했습니다.`);
   }
+});
+
+test('write-out notices: what is left, and that it ends by itself; stuck points at the notice that names the files', () => {
+  expect(writeOutNotice({ kind: 'writing', left: 12 })).toBe('SchrodingerBuild: 남은 변경 12개를 저장소에 쓰는 중입니다. 다 쓰면 편집을 끝냅니다.');
+  expect(writeOutNotice({ kind: 'writing' })).toBe('SchrodingerBuild: 남은 변경을 저장소에 쓰는 중입니다. 다 쓰면 편집을 끝냅니다.');
+  expect(writeOutNotice({ kind: 'stuck', left: 3 })).toBe('SchrodingerBuild: 남은 변경 3개를 저장소에 쓰지 못하고 있습니다. 작업 공간 알림을 확인하세요.');
 });
 
 test('only an end the user asked for, with nothing lost, is no warning', () => {

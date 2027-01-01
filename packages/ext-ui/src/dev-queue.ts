@@ -2153,6 +2153,9 @@ export const BUILTIN_DEFAULTS: Readonly<Record<ButtonPromptId, string>> = {
   cloneEditorConfig: 'dismiss',
   leftoverContainer: 'dismiss',
   stopLiveConfirm: 'dismiss',
+  // The stop goes on writing and ends by itself, or once it is stuck: nobody is there to fix a file.
+  endWriting: 'dismiss',
+  endWritingStuck: 'now',
   connected: 'dismiss',
   // The driver made the clone and named its server; without this every first login of a profile would wait for a person.
   serverConfirm: 'proceed',

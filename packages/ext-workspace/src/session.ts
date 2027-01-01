@@ -7,6 +7,7 @@ import {
   DRAFTS_ROOT,
   END_SIGNAL_CHECK_MS,
   END_SIGNAL_LATE_MAX_MS,
+  FLUSH_MS,
   IGNORED_ROOT,
   IMPORT_ROOT,
   MAX_DESTROYED_VERSIONS,
@@ -17,6 +18,7 @@ import {
   REPO_ROOT,
   WORKSPACE_ROOT,
   type AddKeysMeta,
+  type FlushResult,
   type GitSummary,
   type ImportCodeResult,
   type KeyBytes,
@@ -700,6 +702,9 @@ function listed(items: readonly string[]): string {
   return items.length > MAX_LISTED ? `${shown} 외 ${items.length - MAX_LISTED}개` : shown;
 }
 
+export const notWrittenMessage = (plainRels: readonly string[]): string =>
+  `SchrodingerBuild: 저장소에 쓰지 못하고 있는 변경입니다: ${listed(plainRels)}`;
+
 export const NO_DRAFTS_ROOT_MESSAGE = 'SchrodingerBuild: 이 컨테이너에는 임시본 폴더가 없어 그 기능을 끕니다.';
 export const NO_IGNORED_ROOT_MESSAGE = 'SchrodingerBuild: 이 컨테이너에는 무시 파일 보관소 폴더가 없어 그 기능을 끕니다.';
 export const PROJECT_CONFIG_FAILED_MESSAGE = 'SchrodingerBuild: schrodinger.yml을 읽지 못해 기본 보관 제외 목록만 씁니다.';
@@ -864,6 +869,8 @@ export class WorkspaceController {
   /** The session's drafts store; undefined without a session or a drafts folder. */
   private drafts: DraftStore | undefined;
   private held = new HeldDrafts();
+  /** What the last complete `flush` of the session left, and what of it was named to the user. */
+  private left: { rels: ReadonlySet<string>; named: ReadonlySet<string> } = { rels: new Set(), named: new Set() };
   /** What the last end step answered, until the next start. */
   private ended: StopResult | undefined;
   /** The session's git model; undefined without a session. */
@@ -936,6 +943,7 @@ export class WorkspaceController {
       // Its editors stay in the window.
       await this.stopSession({ host: true, editors: () => [] });
       this.ended = undefined;
+      this.left = { rels: new Set(), named: new Set() };
       return this.startSession(args);
     });
   }
@@ -982,6 +990,33 @@ export class WorkspaceController {
 
   // rekey and importCode stay out of the serial chain so stop and the lock never wait for them; the engine queue orders
   // them, and the end step interrupts them.
+
+  /**
+   * A stop that first writes what is left (session-end design 5.2): the last sync of the end step, with the session open.
+   * Also out of the chain: the end must not wait for it. The engine cuts off a rekey or an import for it.
+   */
+  async flush(): Promise<FlushResult> {
+    const session = this.isLocked ? undefined : this.readySession;
+    if (session === undefined) throw new Error('no editing session');
+    const { files, deleted, complete } = await session.engine.flushWorkspace({ timeoutMs: FLUSH_MS });
+    if (this.readySession !== session) throw new Error('no editing session');
+    if (!complete) return {};
+    const rels = [...files.map((file) => file.plainRel), ...deleted];
+    this.nameLeft(rels);
+    return { left: rels.length };
+  }
+
+  /** Names in this window what does not get written. While anything of the last answer was, the rest only waits. */
+  private nameLeft(rels: readonly string[]): void {
+    const now = new Set(rels);
+    const before = this.left.rels;
+    const named = new Set([...this.left.named].filter((rel) => now.has(rel)));
+    const staying = [...before].every((rel) => now.has(rel)) ? [...before] : [];
+    this.left = { rels: now, named };
+    if (staying.every((rel) => named.has(rel))) return;
+    for (const rel of staying) named.add(rel);
+    this.deps.showWarning(notWrittenMessage(staying));
+  }
 
   /** Rewrites the repo files of older key versions with the active one. Rejects until a session has started. */
   async rekey(): Promise<RekeyResult> {
