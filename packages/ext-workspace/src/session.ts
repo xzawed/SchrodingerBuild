@@ -1081,6 +1081,8 @@ export class WorkspaceController {
       session = { engine, keys, reporter, feeds };
       this.session = session;
       this.lastIssues = 0;
+      // From here on: an end during the start waits for it, and that is time the end step has no more.
+      this.watchEndSignal(session, join(this.deps.outboxRoot ?? OUTBOX_ROOT, args.endSignal));
       // A destroyed key never comes. Told before the initial load, the engine reads files and git objects of
       // these versions as unavailable instead of waiting for them, and so never asks the server for them.
       // The same state the UI's WS.addKeys right after start reaches, which covers only versions in /repo.
@@ -1214,7 +1216,6 @@ export class WorkspaceController {
         ),
       );
       this.readySession = session;
-      this.watchEndSignal(session, join(this.deps.outboxRoot ?? OUTBOX_ROOT, args.endSignal));
       return {
         files,
         pendingVersions: engine.pendingVersions(),
@@ -1256,16 +1257,21 @@ export class WorkspaceController {
       } finally {
         looking = false;
       }
+      clearInterval(timer);
+      const seenAt = performance.now();
+      const lateMs = Math.min(seenAt - absentAt, END_SIGNAL_LATE_MAX_MS);
       await this.serial(async () => {
         // Ended meanwhile, or even the next one: this signal was not for it.
         if (this.session !== session) return;
-        const elapsedMs = Math.min(performance.now() - absentAt, END_SIGNAL_LATE_MAX_MS);
+        // What it has just waited for, such as the rest of the start, counts as in `end`.
+        const elapsedMs = lateMs + performance.now() - seenAt;
         this.ended = await this.stopSession({ host: true, editors: () => this.deps.editorDrafts(), elapsedMs });
       }).catch(() => {
         // As in `lock`: the keys are gone either way.
       });
     };
-    this.timers.push(unref(setInterval(() => void check(), this.deps.endSignalCheckMs ?? END_SIGNAL_CHECK_MS)));
+    const timer = unref(setInterval(() => void check(), this.deps.endSignalCheckMs ?? END_SIGNAL_CHECK_MS));
+    this.timers.push(timer);
     void check();
   }
 
