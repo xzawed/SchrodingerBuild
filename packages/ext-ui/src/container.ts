@@ -9,6 +9,7 @@ import {
   IMPORT_ROOT,
   MAX_IGNORED_MAX_BYTES,
   OUTBOX_ROOT,
+  PING_DEADLINE_MS,
   REPO_ROOT,
   WORKSPACE_ROOT,
   BUILTIN_DEV_IMAGES,
@@ -427,8 +428,11 @@ export function sessionDataDirs(ids: { projectId: string; cloneId: string }): { 
  */
 export const WATCH_ENTRYPOINT = '/usr/bin/tini';
 export const WATCH_COMMAND = ['--', '/usr/local/bin/sbuild-watch'] as const;
-/** sbuild-watch stops the container once the alive file is this old (or, without one, the container). */
-export const ALIVE_TIMEOUT_SEC = 290;
+/**
+ * sbuild-watch stops the container once the alive file is this old (or, without one, the container). The workspace
+ * extension locks itself after the same silence.
+ */
+export const ALIVE_TIMEOUT_SEC = PING_DEADLINE_MS / 1000;
 
 /**
  * Fixed `sh -c` script: refreshes the watch's alive file while the workspace extension is installed, which in Cursor
@@ -630,9 +634,6 @@ export function localPortHostVerdict(value: unknown): 'ok' | 'exposed' {
   return value === undefined || value === 'localhost' ? 'ok' : 'exposed';
 }
 
-/** `/workspace` tmpfs size when `dev.memory` is absent; `run-flags.json` holds the same value (2g). */
-export const DEFAULT_WORKSPACE_BYTES = 2 * 1024 ** 3;
-
 // Dependency caches (M3-B design 5.6, D7): fixed names on fixed paths, so a compile cache or a language-server
 // index can never be put on a disk volume. Each language entry in languages.ts holds the paths of its caches;
 // test/languages.test.ts pins every name to its path.
@@ -699,9 +700,9 @@ function caseVariants(name: string): string[] {
 /**
  * Other names of the clone's `.git` on a case-insensitive host (Windows NTFS, macOS APFS): its case variants, and
  * the Windows 8.3 short names `GIT~1`–`GIT~9` in every case (the host folds `git~1` onto `GIT~1`). In the container
- * they reach the host `.git` through the writable `/repo` mount (M3-B final review, measured: writes and a config
- * rewrite through `.GIT`, `.Git` and `GIT~1` succeeded), so each one the host resolves to `.git` gets the same
- * read-only mount. A case-sensitive host resolves none of them.
+ * they reach the host `.git` through the `/repo` mount, so each one the host resolves to `.git` gets the same
+ * read-only mount (M3-B final review, measured while `/repo` was writable). Since M7 `/repo` is read-only itself; these
+ * mounts are kept as a second layer (M7 design 5.9). A case-sensitive host resolves none of them.
  */
 export const DOT_GIT_ALIAS_CANDIDATES: readonly string[] = [
   ...caseVariants('.git').filter((n) => n !== '.git'),
