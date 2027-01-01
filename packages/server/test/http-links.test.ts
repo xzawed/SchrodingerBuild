@@ -457,7 +457,8 @@ describe('HTTP link pages', () => {
     return rows;
   }
 
-  test('password reset: of two completions at once exactly one sets its password', async () => {
+  // Longer than the default 5 s, which waitForLockWait alone may take: the scrypt work comes on top.
+  test('password reset: of two completions at once exactly one sets its password', { timeout: 30_000 }, async () => {
     const { t, user } = await start();
     const token = await issue(t, user, 'password_reset');
     const step = stepOf((await post(t, token, 'password/verify', { code: totpCode(user.totpSecret) })).body);
@@ -482,7 +483,7 @@ describe('HTTP link pages', () => {
     expect(t.mail.sent).toEqual([credentialChangedMail(user.email, 'password')]);
   });
 
-  test('totp reset: of two completions at once exactly one succeeds', async () => {
+  test('totp reset: of two completions at once exactly one succeeds', { timeout: 30_000 }, async () => {
     const { t, user } = await start();
     const token = await issue(t, user, 'totp_reset');
     const qr = await post(t, token, 'totp/verify', { password: TEST_PASSWORD });
