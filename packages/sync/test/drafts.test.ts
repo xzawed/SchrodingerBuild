@@ -811,6 +811,20 @@ test('only the newest texts on their way are kept', async () => {
   expect((await recent.store.restore()).savedInPlace).toEqual(['src/a.txt']);
 });
 
+test('savedBases does not read a record that is too large', async () => {
+  const { ws, draftsRoot, keys, store } = await setup();
+  await putPlain(ws, 'a.txt', 'a');
+  await writeSaved(store, [{ plainRel: 'a.txt', baseHash: hashOf('v1') }]);
+  const large = 'f'.repeat(32);
+  await fsp.writeFile(join(draftsRoot, large), Buffer.alloc(MAX_DRAFT_RECORD_BYTES + 1));
+  const faulty = faultyFs();
+
+  const bases = await storeFor(ws, draftsRoot, keys, { fs: faulty.fs }).savedBases();
+
+  expect(bases).toEqual([{ plainRel: 'a.txt', bases: [hashOf('v1')] }]);
+  expect(faulty.calls.some((c) => c.method === 'readFile' && c.paths.some((p) => p.endsWith(large)))).toBe(false);
+});
+
 test('savedBases names the texts the clone may have', async () => {
   const { ws, draftsRoot, keys, store } = await setup();
   for (const rel of ['a.txt', 'new.txt', 'editor.txt']) await putPlain(ws, rel, rel);
