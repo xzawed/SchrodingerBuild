@@ -576,6 +576,85 @@ for (const answered of [true, false]) {
   });
 }
 
+test('a job for the whole workspace that waits for the host does not keep a count from its end', async () => {
+  const { pair, writer, engine } = await synced({ 'a.txt': 'a1\n' });
+  await putPlain(pair.ws, 'a.txt', 'a2\n');
+  writer.hold();
+  engine.enqueueWorkspace('');
+  await writer.held;
+
+  expect(names(await engine.unwritten({ timeoutMs: 1_000 }))).toEqual({ files: ['a.txt'], deleted: [], complete: true });
+  writer.release();
+});
+
+for (const back of [false, true]) {
+  test(`a folder that became a file before it was read is counted${back ? ', and what it holds once it is a folder again' : ''}`, async () => {
+    let dir = '';
+    let looks = 0;
+    const readdir = (async (path: string, options: never) => {
+      if (path === dir && looks === 0) {
+        await fsp.rm(dir, { recursive: true });
+        await fsp.writeFile(dir, 'a file now\n');
+      }
+      return nodeFs.readdir(path, options);
+    }) as SyncFs['readdir'];
+    const lstat = (async (path: string) => {
+      if (path === dir && ++looks === 2 && back) {
+        await fsp.rm(dir);
+        await putPlain(dir, 'new.txt', 'n\n');
+      }
+      return nodeFs.lstat(path);
+    }) as SyncFs['lstat'];
+    const { pair, engine } = await synced({}, { fs: { ...nodeFs, readdir, lstat } });
+    await putPlain(pair.ws, 'dir/a.txt', 'a\n');
+    dir = join(pair.ws, 'dir');
+
+    expect(names(await engine.unwritten(LONG))).toEqual({ files: [back ? 'dir/new.txt' : 'dir'], deleted: [], complete: true });
+  });
+}
+
+test('a folder that was a file for a moment is looked at again', async () => {
+  let dir = '';
+  let state: 'folder' | 'file' | 'back' = 'folder';
+  let turn: Promise<unknown> = Promise.resolve();
+  const readdir = (async (path: string, options: never) => {
+    const entries = await nodeFs.readdir(path, options);
+    if (path === dir && state === 'folder') {
+      await fsp.rm(dir, { recursive: true });
+      await fsp.writeFile(dir, 'a file now\n');
+      state = 'file';
+      engine.enqueueWorkspace('dir');
+    }
+    return entries;
+  }) as SyncFs['readdir'];
+  // The first look finds the file, every later one the folder.
+  const lstat = ((path: string) => {
+    if (path !== dir || state === 'folder') return nodeFs.lstat(path);
+    const mine = turn.then(async () => {
+      const st = await nodeFs.lstat(path);
+      if (state === 'file') {
+        await fsp.rm(dir);
+        await putPlain(dir, 'new.txt', 'n\n');
+        state = 'back';
+      }
+      return st;
+    });
+    turn = mine;
+    return mine;
+  }) as SyncFs['lstat'];
+  const { pair, writer, engine } = await synced({ 'busy.txt': 'b1\n' }, { fs: { ...nodeFs, readdir, lstat } });
+  // The queue stands still, so only the count looks.
+  await putPlain(pair.ws, 'busy.txt', 'b2\n');
+  writer.hold();
+  engine.enqueueWorkspace('busy.txt');
+  await writer.held;
+  await putPlain(pair.ws, 'dir/a.txt', 'a\n');
+  dir = join(pair.ws, 'dir');
+
+  expect(names(await engine.unwritten(LONG)).files).toEqual(['busy.txt', 'dir/new.txt']);
+  writer.release();
+});
+
 test('a folder that goes at the very end is seen', async () => {
   const { fs, arm } = beforeLook((path) => path.endsWith('x.txt'));
   const { pair, engine } = await synced({ 'd/a.txt': 'a\n', 'd/sub/b.txt': 'b\n' }, { fs });
