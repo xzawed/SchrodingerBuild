@@ -41,6 +41,14 @@ export class KeyActiveError extends Error {
   }
 }
 
+/** Files may still be on the version to destroy: the project's re-encryption is not reported complete. */
+export class RekeyRequiredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RekeyRequiredError';
+  }
+}
+
 export interface ProjectKey {
   version: number;
   key: Buffer;
@@ -149,7 +157,7 @@ export class KeyService {
     });
   }
 
-  async rewrapMasterKeysWithCurrentRoot(): Promise<number> {
+  async rewrapMasterKeysWithCurrentRoot(actor: AuditActor = {}): Promise<number> {
     return withTx(this.#pool, async (c) => {
       await lockMaster(c);
       const root = this.#keys.current();
@@ -170,6 +178,10 @@ export class KeyService {
           zeroize(master.key);
         }
       }
+      await this.#audit.record(
+        { ...actor, action: 'root_key.rewrap', result: 'ok', detail: { rewrapped: rows.length } },
+        c,
+      );
       return rows.length;
     });
   }
@@ -294,20 +306,51 @@ export class KeyService {
     }
   }
 
-  async destroyProjectKey(projectId: string, version: number): Promise<void> {
-    await withTx(this.#pool, async (c) => {
+  // Lock order: the project's advisory lock, the data_keys row, then the projects row, as in a key
+  // rotation. The others that lock the projects row (a rekey lease or completion, a new deploy
+  // credential) hold it without the advisory lock, but only read data_keys, so none of them waits for
+  // a lock held here. FOR SHARE waits for a completion in flight and then reads the flag it left.
+  // `force` overrides the re-encryption check only, never the one for the active version. A refusal
+  // commits its audit row before it is thrown.
+  async destroyProjectKey(
+    projectId: string,
+    version: number,
+    actor: AuditActor = {},
+    opts: { force?: boolean } = {},
+  ): Promise<void> {
+    const refusal = await withTx(this.#pool, async (c): Promise<Error | undefined> => {
+      const record = (result: 'ok' | 'denied', detail: Record<string, unknown> = {}) =>
+        this.#audit.record({ ...actor, projectId, action: 'dek.destroy', result, detail: { version, ...detail } }, c);
+
       await lockProject(c, projectId);
       const { rows } = await c.query<{ status: string }>(
         'SELECT status FROM data_keys WHERE project_id = $1 AND version = $2 FOR UPDATE',
         [projectId, version],
       );
       if (rows.length === 0) throw new KeyNotFoundError(`no data key version ${version} for project ${projectId}`);
-      if (rows[0]!.status === 'active') throw new KeyActiveError('cannot destroy the active data key version');
+      if (rows[0]!.status === 'active') {
+        await record('denied', { reason: 'active' });
+        return new KeyActiveError('cannot destroy the active data key version');
+      }
+      if (rows[0]!.status === 'destroyed') return undefined;
+
+      const { rows: projects } = await c.query<{ rekey_required: boolean }>(
+        'SELECT rekey_required FROM projects WHERE id = $1 FOR SHARE',
+        [projectId],
+      );
+      const rekeyRequired = projects[0]!.rekey_required;
+      if (rekeyRequired && !opts.force) {
+        await record('denied', { reason: 'rekey_required' });
+        return new RekeyRequiredError(`project ${projectId} is not re-encrypted yet`);
+      }
       await c.query(
         `UPDATE data_keys SET status = 'destroyed', wrapped = NULL WHERE project_id = $1 AND version = $2`,
         [projectId, version],
       );
+      await record('ok', { ...(rekeyRequired && { forced: true }) });
+      return undefined;
     });
+    if (refusal) throw refusal;
   }
 
   sealSecret(context: string, plaintext: Buffer): Buffer {

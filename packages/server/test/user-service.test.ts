@@ -5,7 +5,7 @@ import { verifyPassword } from '../src/auth/password.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
 import { KeyService } from '../src/keys/key-service.js';
 import { EmailTakenError, normalizeEmail, UserNotFoundError, UserService } from '../src/users/user-service.js';
-import { createTestDb } from './helpers/db.js';
+import { createTestDb, writerOf } from './helpers/db.js';
 
 type TestDb = Awaited<ReturnType<typeof createTestDb>>;
 
@@ -114,6 +114,26 @@ describe('UserService', () => {
     expect(rows.find((r) => r.id === pending.id)!.totp_secret_enc).toBeNull();
     const resealed = rows.find((r) => r.id === sealed.id)!.totp_secret_enc!;
     expect(resealed.subarray(1, 1 + 'root-b'.length).toString('utf8')).toBe('root-b');
+  });
+
+  test('resealSecrets records its row in the transaction that reseals', async () => {
+    await users.create({ email: 'dev@x.com', password: 'long enough password', role: 'developer' });
+    const audit = new AuditService(db.pool);
+    const rotatedKeys = new KeyService(db.pool, new EnvKeyProvider({ id: 'root-b', key: randomBytes(32) }, rootA), audit);
+    const rotated = new UserService(db.pool, rotatedKeys, audit);
+    const actor = { userId: randomUUID(), ip: '203.0.113.5', client: 'cli' };
+    const sealed = async () => (await db.pool.query('SELECT totp_secret_enc FROM users')).rows[0].totp_secret_enc as Buffer;
+    const before = await sealed();
+
+    await db.pool.query('ALTER TABLE audit_log RENAME TO audit_log_moved');
+    await expect(rotated.resealSecrets(actor)).rejects.toThrow();
+    expect((await sealed()).equals(before)).toBe(true);
+
+    await db.pool.query('ALTER TABLE audit_log_moved RENAME TO audit_log');
+    expect(await rotated.resealSecrets(actor)).toBe(1);
+    const { rows } = await db.pool.query(`SELECT user_id, ip, detail FROM audit_log WHERE action = 'root_key.rewrap'`);
+    expect(rows).toEqual([{ user_id: actor.userId, ip: actor.ip, detail: { resealed: 1 } }]);
+    expect(await writerOf(db.pool, `audit_log WHERE action = 'root_key.rewrap'`)).toBe(await writerOf(db.pool, 'users'));
   });
 
   test('list reports pending, locked, disabled and active states', async () => {

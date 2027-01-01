@@ -17,6 +17,8 @@ const createUserBody = z.strictObject({
 });
 const createProjectBody = z.object({ name: z.string().trim().min(1).max(200) });
 const addMemberBody = z.object({ userId: uuidParam });
+// No body, `{}` or `{ force }`. An unknown field is refused, not ignored.
+const destroyKeyBody = z.strictObject({ force: z.boolean().optional() });
 
 const MAX_AUDIT_ID = 2n ** 63n - 1n;
 
@@ -102,14 +104,20 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
   app.post('/admin/users/:id/sessions/revoke', admin, async (req) => {
     const { id } = userParams.parse(req.params);
     await userService.get(id);
-    const counts = await authService.revokeAllSessions(id);
-    await audit.record({
-      ...actorOf(req),
-      action: 'session.revoke',
-      result: 'ok',
-      detail: { targetUserId: id, ...counts, reason: 'admin' },
+    // revokeAllSessions writes no row itself: its other callers record one with their own reason.
+    return withTx(pool, async (c) => {
+      const counts = await authService.revokeAllSessions(id, c);
+      await audit.record(
+        {
+          ...actorOf(req),
+          action: 'session.revoke',
+          result: 'ok',
+          detail: { targetUserId: id, ...counts, reason: 'admin' },
+        },
+        c,
+      );
+      return { revoked: counts.revoked };
     });
-    return { revoked: counts.revoked };
   });
 
   app.get('/admin/projects', admin, async () => projectService.listAll());
@@ -144,8 +152,8 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
 
   app.post('/admin/projects/:id/keys/:version/destroy', admin, async (req, reply) => {
     const { id, version } = keyParams.parse(req.params);
-    await keyService.destroyProjectKey(id, version);
-    await audit.record({ ...actorOf(req), projectId: id, action: 'dek.destroy', result: 'ok', detail: { version } });
+    const { force } = destroyKeyBody.parse(req.body ?? {});
+    await keyService.destroyProjectKey(id, version, actorOf(req), { force });
     return reply.code(204).send();
   });
 
@@ -154,13 +162,14 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
     return { rewrapped };
   });
 
+  // Three transactions, and each records its own row: one that fails leaves the earlier ones done and
+  // recorded, and calling again finishes the rest.
   app.post('/admin/root-key/rewrap', admin, async (req) => {
-    const rewrapped = await keyService.rewrapMasterKeysWithCurrentRoot();
-    const resealed = await userService.resealSecrets();
-    const resealedPending = await links.resealSecrets();
-    const result = { rewrapped, resealed, resealedPending };
-    await audit.record({ ...actorOf(req), action: 'root_key.rewrap', result: 'ok', detail: result });
-    return result;
+    const actor = actorOf(req);
+    const rewrapped = await keyService.rewrapMasterKeysWithCurrentRoot(actor);
+    const resealed = await userService.resealSecrets(actor);
+    const resealedPending = await links.resealSecrets(actor);
+    return { rewrapped, resealed, resealedPending };
   });
 
   app.get('/admin/audit', admin, async (req) => audit.list(auditQuery.parse(req.query)));

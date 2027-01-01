@@ -9,7 +9,7 @@
 //   node scripts/e2e/onprem.mjs admin <disable|enable> <account>
 //   node scripts/e2e/onprem.mjs admin <remove-member|add-member> <account>   project membership (remove also rotates the key)
 //   node scripts/e2e/onprem.mjs admin rotate [--project <name>]
-//   node scripts/e2e/onprem.mjs admin destroy <version> [--project <name>]
+//   node scripts/e2e/onprem.mjs admin destroy <version> [--project <name>] [--force]   --force: before the project is re-encrypted
 //   node scripts/e2e/onprem.mjs admin create-project <name>                  adds dev1 and dev2; stores projects.<name>
 //   node scripts/e2e/onprem.mjs admin audit <action> [--project <name>] [--since <ms>]
 //   node scripts/e2e/onprem.mjs lease <account> <acquire|release>            edit-session rekey lease; token stays in accounts.json
@@ -274,7 +274,7 @@ async function setEnv(pairs) {
   await waitHealthy();
 }
 
-const ADMIN_USAGE = 'usage: admin <disable|enable|remove-member|add-member> <account> | rotate [--project name] | destroy <version> [--project name] | create-project <name> | audit <action> [--project name] [--since ms]';
+const ADMIN_USAGE = 'usage: admin <disable|enable|remove-member|add-member> <account> | rotate [--project name] | destroy <version> [--project name] [--force] | create-project <name> | audit <action> [--project name] [--since ms]';
 const NAME = /^[A-Za-z0-9._-]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AUDIT_ACTION = /^[a-z][a-z0-9._]{0,63}$/;
@@ -324,7 +324,8 @@ function parseFlags(args) {
       const value = args[++i];
       if (value === undefined || value.startsWith('--')) fail(`missing value for ${arg}`);
       flags[arg.slice(2)] = value;
-    } else if (arg.startsWith('--')) fail(`unknown flag ${arg}`);
+    } else if (arg === '--force') flags.force = true;
+    else if (arg.startsWith('--')) fail(`unknown flag ${arg}`);
     else rest.push(arg);
   }
   return { flags, rest };
@@ -361,11 +362,11 @@ async function rotateKey(projectName) {
   if (res.status !== 200 || !Number.isInteger(res.data?.version)) process.exit(1);
 }
 
-async function destroyKey(version, projectName) {
+async function destroyKey(version, projectName, force) {
   const accounts = readAccounts();
   const id = resolveProject(accounts, projectName);
   const admin = await login('admin', accounts.admin);
-  const res = await call('POST', `/admin/projects/${id}/keys/${version}/destroy`, { token: admin.accessToken });
+  const res = await call('POST', `/admin/projects/${id}/keys/${version}/destroy`, { token: admin.accessToken, json: force ? { force: true } : undefined });
   const at = Date.now();
   await logout(admin);
   say(`destroy ${version}: HTTP ${res.status} at=${at}${res.status === 204 ? '' : errorCode(res.data)}`);
@@ -428,8 +429,9 @@ async function auditLog(action, flags) {
 async function adminCommand(args) {
   const { flags, rest } = parseFlags(args);
   const [action, ...pos] = rest;
+  if (flags.force && action !== 'destroy') fail(ADMIN_USAGE);
   if (action === 'rotate' && pos.length === 0 && flags.since === undefined) return rotateKey(flags.project);
-  if (action === 'destroy' && pos.length === 1 && /^[1-9]\d{0,8}$/.test(pos[0]) && flags.since === undefined) return destroyKey(pos[0], flags.project);
+  if (action === 'destroy' && pos.length === 1 && /^[1-9]\d{0,8}$/.test(pos[0]) && flags.since === undefined) return destroyKey(pos[0], flags.project, flags.force === true);
   if (action === 'create-project' && pos.length === 1 && flags.project === undefined && flags.since === undefined) return createProject(pos[0]);
   if (action === 'audit' && pos.length === 1) return auditLog(pos[0], flags);
   if (['disable', 'enable', 'remove-member', 'add-member'].includes(action) && pos.length === 1 && flags.project === undefined && flags.since === undefined) {

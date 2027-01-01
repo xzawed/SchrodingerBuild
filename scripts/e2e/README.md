@@ -77,7 +77,7 @@
 
 ```powershell
 node scripts/e2e/onprem.mjs admin rotate [--project <name>]
-node scripts/e2e/onprem.mjs admin destroy <version> [--project <name>]
+node scripts/e2e/onprem.mjs admin destroy <version> [--project <name>] [--force]
 node scripts/e2e/onprem.mjs admin create-project <name>
 node scripts/e2e/onprem.mjs admin audit <action> [--project <name>] [--since <ms>]
 node scripts/e2e/onprem.mjs lease <account> acquire
@@ -86,7 +86,7 @@ node scripts/e2e/onprem.mjs heartbeat <account>
 ```
 
 - `rotate`는 `POST /admin/projects/:id/keys/rotate`. 버전과 `at=ms`를 찍는다.
-- `destroy`는 `POST /admin/projects/:id/keys/:version/destroy`. `at=ms`를 찍는다.
+- `destroy`는 `POST /admin/projects/:id/keys/:version/destroy`. `at=ms`를 찍는다. 재암호화가 끝나지 않은 프로젝트면 서버가 `409 REKEY_REQUIRED`로 거부한다. 교체하고 바로 파기하는 시나리오(M2-B3 R6)에는 `--force`를 붙인다.
 - `create-project`는 프로젝트를 만들고 dev1·dev2를 넣은 뒤 `accounts.json`의 `projects.<name>`에 ID를 적는다.
 - `audit`는 HTTP가 아니라 `docker compose exec -T postgres psql`로 `audit_log`를 읽는다. 행마다 `at`(ms)·`result`와, detail에 있으면 `version`·`rekeyRequired`만 찍는다.
 - `lease acquire`는 그 계정으로 로그인해 새 클론 ID의 편집 세션을 받고 재암호화 점유를 얻는다. 토큰은 `accounts.json`의 `leaseTokens.<account>`에만 둔다. `release`는 점유를 풀고 세션을 끝낸 뒤 토큰을 지운다. `down`도 남은 토큰을 파일에서 지운다.
