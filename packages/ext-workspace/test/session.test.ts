@@ -1512,8 +1512,9 @@ describe('the end signal in the outbox', () => {
   test('a signal that comes during the start has waited for the rest of it', async () => {
     vi.useFakeTimers();
     let there = false;
+    let looks = 0;
     const { ctl, engines } = await fakeController({
-      lstat: () => (there ? Promise.resolve({}) : missing()),
+      lstat: () => (looks++, there ? Promise.resolve({}) : missing()),
       setup: (engine) => engine.initialLoad.mockImplementation(() => new Promise((resolve) => setTimeout(resolve, 8_000, { files: 0 }))),
     });
     const started = ctl.start(startArgs());
@@ -1522,6 +1523,8 @@ describe('the end signal in the outbox', () => {
     await vi.advanceTimersByTimeAsync(2_500);
     there = true;
     await vi.advanceTimersByTimeAsync(5_500);
+    // At the start, three that found nothing at most, and the one that saw it.
+    expect(looks).toBeLessThanOrEqual(4);
     await started;
     await vi.advanceTimersByTimeAsync(END_SIGNAL_CHECK_MS);
     await vi.waitFor(() => expect(engines[0].flushWorkspace).toHaveBeenCalled());
