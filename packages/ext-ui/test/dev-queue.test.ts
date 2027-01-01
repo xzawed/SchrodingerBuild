@@ -3682,6 +3682,17 @@ describe('M13 expected stops', () => {
     expect(switchesWindow(one({ step: 'mark', label: 'x' }), 'local', {})).toBe(false);
   });
 
+  it('a queue can reload the container window and goes on in the new one', () => {
+    const reload = parseQueue({ runId: 'reload-x', steps: [{ step: 'command', window: 'container', id: 'workbench.action.reloadWindow' }] }).steps[0]!;
+    expect(reload).toMatchObject({ step: 'command', id: 'workbench.action.reloadWindow' });
+    expect(switchesWindow(reload, 'container', {})).toBe(true);
+    // Only there: in any other window the queue would not resume after it but run it again.
+    for (const window of ['local', undefined]) {
+      expect(() => parseQueue({ runId: 'reload-x', steps: [{ step: 'command', window, id: 'workbench.action.reloadWindow' }] })).toThrow('steps.0.window');
+    }
+    expect(() => parseQueue({ runId: 'reload-x', steps: [{ step: 'command', window: 'container', id: 'workbench.action.quit' }] })).toThrow();
+  });
+
   it('the start without the target is a command a queue can run', () => {
     expect(DEV_COMMAND_IDS).toContain('sbuild.startEditingWithoutTarget');
     expect(parseQueue({ runId: 'm13-x', steps: [{ step: 'command', window: 'local', id: 'sbuild.startEditingWithoutTarget', account: 'dev1' }] }).steps[0]).toMatchObject({
