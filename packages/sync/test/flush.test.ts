@@ -605,6 +605,38 @@ test('a .gitignore in a folder that will be ignored is not taken', async () => {
   expect(await inClone(pair, keys, ['out/new.txt'])).toEqual({ 'out/new.txt': undefined });
 });
 
+test('a folder let in while the flush runs is judged by the rules the clone has in it', async () => {
+  // The queued file is looked at first. While its rules are read the user empties the .gitignore, and the slice of the
+  // count ends before that file is looked at itself.
+  let seen = false;
+  let emptied = false;
+  const inWs = (path: string, rel: string) => path.endsWith(join('ws', ...rel.split('/')));
+  const lstat = (async (path: string) => {
+    if (inWs(path, 'build/new.txt')) seen = true;
+    if (emptied && inWs(path, '.gitignore')) await new Promise((resolve) => setTimeout(resolve, 300));
+    return nodeFs.lstat(path);
+  }) as SyncFs['lstat'];
+  const readFile = (async (path: string) => {
+    if (seen && !emptied && inWs(path, '.gitignore')) {
+      await fsp.writeFile(path, '');
+      engine.enqueueWorkspace('.gitignore');
+      emptied = true;
+    }
+    return nodeFs.readFile(path);
+  }) as SyncFs['readFile'];
+  const { pair, keys, engine } = await synced({ '.gitignore': 'build/\n' }, { fs: { ...nodeFs, lstat, readFile } });
+  await putCipher(pair.repo, keys, 'build/.gitignore', '*.txt\n');
+  const first = busy(engine);
+  await putPlain(pair.ws, 'build/new.txt', 'left out\n');
+  engine.enqueueWorkspace('build/new.txt');
+  const flush = engine.flushWorkspace(LONG);
+  first.open();
+
+  await flush;
+  expect(emptied).toBe(true);
+  expect(await inClone(pair, keys, ['build/new.txt'])).toEqual({ 'build/new.txt': undefined });
+});
+
 /** An engine with a vault that holds the ignored ones of `files`. */
 async function vaulted(files: Record<string, string>, clone: Record<string, string>, overrides: Partial<SyncEngineOptions> = {}, excludes: string[] = []) {
   const t = await tmpTriple();

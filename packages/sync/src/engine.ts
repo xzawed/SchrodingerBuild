@@ -1120,8 +1120,8 @@ export class SyncEngine {
           const found = [...count.deleted, ...count.files.map((file) => file.plainRel)].filter((rel) => !this.flushSent.has(rel));
           const isRules = (rel: string) => lastSegment(rel) === GITIGNORE;
           for (const rel of [...found.filter(isRules), ...found.filter((rel) => !isRules(rel))]) {
-            // A .gitignore just sent: it may let in what comes next.
-            if (this.rulesDirty) await this.reloadRulesSafe();
+            // A .gitignore just sent, or saved meanwhile: it may let in what comes next.
+            if (this.rulesDirty || this.rulesStale) await this.reloadRulesSafe();
             const above = await this.cloneAbove(rel, seen);
             if (above === 'rules') {
               // Judged and counted anew.
