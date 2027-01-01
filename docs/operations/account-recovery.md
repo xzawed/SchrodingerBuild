@@ -113,12 +113,13 @@
 docker compose exec server node packages/server/dist/bootstrap.js create-admin --email=admin@example.com
 ```
 
-비밀번호(12자 이상)를 두 번 묻는다. 입력하는 글자는 보이지 않는다. 터미널이 없는 곳(`exec -T`, 스크립트)에서는 표준 입력으로 넘긴다. bash에서 비밀번호를 붙여 넣을 때는 이 한 줄만 먼저 실행하고, 커서가 멈추면 붙여 넣고 Enter를 누른다.
+비밀번호(12자 이상)를 두 번 묻는다. 입력하는 글자는 보이지 않는다. 방향키나 Tab처럼 글자가 아닌 키를 누르면 Enter를 누를 때 거부하므로 처음부터 다시 한다. 터미널이 없는 곳(`exec -T`, 스크립트)에서는 표준 입력으로 넘긴다. bash에서 비밀번호를 붙여 넣을 때는 이 한 줄만 먼저 실행하고, 커서가 멈추면 붙여 넣고 Enter를 누른다.
 
 ```sh
-read -rs SECRET && printf '%s\n' "$SECRET" | docker compose exec -T server node packages/server/dist/bootstrap.js create-admin --email=admin@example.com --password-stdin; unset SECRET
+(read -rs SECRET && printf '%s\n' "$SECRET" | docker compose exec -T server node packages/server/dist/bootstrap.js create-admin --email=admin@example.com --password-stdin)
 ```
 
+- 바깥의 괄호를 빼지 않는다. 도중에 Ctrl+C로 멈춰도 비밀번호가 그 셸의 변수에 남지 않게 한다.
 - 비밀번호를 명령 인자로는 받지 않는다. 셸 기록과 프로세스 목록에 남기 때문이다.
 - Windows PowerShell 5.1은 파이프로 넘기는 글자 가운데 ASCII가 아닌 것(한글 등)을 `?`로 바꾼다. 거기서는 파이프를 쓰지 말고 묻는 자리에 입력한다.
 
@@ -132,10 +133,13 @@ read -rs SECRET && printf '%s\n' "$SECRET" | docker compose exec -T server node 
 
 | 상황 | 명령 |
 |---|---|
-| 잠겼고, 비밀번호와 OTP는 알고 있다 | `unlock --email=admin@example.com` |
-| 비밀번호나 OTP를 잃었거나, 계정이 비활성이다 | `reset-admin --email=admin@example.com` |
+| 잠겼고, 비밀번호와 OTP는 알고 있다 | `unlock` |
+| 비밀번호나 OTP를 잃었거나, 계정이 비활성이다 | `reset-admin` |
+
+둘 가운데 맞는 줄 하나만 실행한다.
 
 ```sh
+docker compose exec server node packages/server/dist/bootstrap.js unlock --email=admin@example.com
 docker compose exec server node packages/server/dist/bootstrap.js reset-admin --email=admin@example.com
 ```
 

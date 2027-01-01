@@ -101,6 +101,26 @@ describe('readPassword at a terminal', () => {
     expect(t.raw).toEqual([true, false]);
   });
 
+  // Both answers hold the same stray keys, so only this check keeps an unseen "[A" out of the password.
+  test.each([
+    { name: 'an arrow key', keys: '\u001b[A' },
+    { name: 'Tab', keys: '\t' },
+    { name: 'Ctrl+U', keys: '\u0015' },
+  ])('refuses a line with $name, and only once the line has ended', async ({ keys }) => {
+    const t = terminal();
+    const read = readPassword(false, t.input, t.output);
+    t.type(`correct${keys} horse`);
+    await new Promise((resolve) => setImmediate(resolve));
+    // Still reading: what is typed after the key must not reach the shell.
+    expect(t.raw).toEqual([true]);
+    t.type(`\rcorrect${keys} horse\r`);
+    await expect(read).rejects.toMatchObject({
+      name: 'PasswordInputError',
+      message: 'a key that types no character was pressed (an arrow key, Tab, ...); nothing was changed, start again',
+    });
+    expect(t.raw).toEqual([true, false]);
+  });
+
   test('refuses when there is no terminal to ask at', async () => {
     await expect(readPassword(false, pipe('correct horse\n'), noOutput)).rejects.toMatchObject({
       message: 'there is no terminal to ask at; pipe the password and add --password-stdin',
