@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 import { decryptPath, encryptFile, encryptPath, parseHeader } from '@sbuild/crypto';
 import { type SyncFs, sha256hex } from '../src/fs-util.js';
 import { KeyRing } from '../src/keyring.js';
@@ -32,6 +32,7 @@ import {
   putPlain,
   readText,
   startEngine,
+  tmpDir,
   tmpPairSharing,
   tmpTriple,
 } from './helpers.js';
@@ -160,6 +161,11 @@ test('the default excludes cover .NET bin and obj', () => {
 });
 
 test('vaultFileName is a keyed 64-char hex name per path', () => {
+  // Written once: a record is found again only under the name its path had when it was written.
+  const fixedKey = Buffer.from([...Array(32).keys()]);
+  expect(vaultFileName(fixedKey, '.env')).toBe('ac6ab88f5a5a5211b8ad45e3f77176335d3acda49410e13a73017a58968ad24a');
+  expect(vaultFileName(fixedKey, 'secrets/설정.env')).toBe('29e9c70ac0bc6648e80fdc9c596ff225041759673239f166cf4943884ff28df1');
+
   const keys = makeKeys();
   const name = vaultFileName(keys.nameKey, '.env');
   expect(name).toMatch(RECORD);
@@ -797,6 +803,142 @@ test('a record renamed to another path name fails to decrypt and is kept', async
   expect(await records(t)).toEqual([renamed]);
 });
 
+// Sealed for the name it stands under, so it opens; only the name of its path tells that it is another path's.
+test.each([
+  ['another path', { path: '.env' }, 'f'.repeat(64)],
+  ['a draft of an untitled editor', { path: 'Untitled-1', untitled: true }, undefined],
+])('a record that opens under its name but says %s is kept, not restored', async (_what, meta, name) => {
+  const t = await tmpTriple();
+  const keys = makeKeys();
+  await putPlain(t.ws, '.gitignore', '.env\nUntitled-1\n');
+  const fileName = name ?? vaultFileName(keys.nameKey, meta.path);
+  const { version, key } = keys.active;
+  const record = sealRecord({ kind: 'ignored', fileName, projectId: PROJECT_ID, dekVersion: version, key, meta, content: Buffer.from('X=1\n') });
+  await fsp.writeFile(join(t.ignored, fileName), record);
+
+  const { restored } = await vaulted({ t, keys });
+
+  expect(restored).toEqual({ ...NOTHING, kept: 1 });
+  expect((await listTree(t.ws)).sort()).toEqual(['.gitignore']);
+  expect(await fsp.readFile(join(t.ignored, fileName))).toEqual(record);
+});
+
+test('a record that cannot be resealed under the new active key is restored all the same, and the next rescan reseals it', async () => {
+  const first = await vaulted({ gitignore: '.env\n' });
+  const { t, keys } = first;
+  await touch(first.engine, t, '.env', 'TOKEN=abc\n');
+  await first.engine.dispose();
+  const [name] = await records(t);
+  const versionOf = async () => parseHeader(await fsp.readFile(join(t.ignored, name))).dekVersion;
+
+  const rotated = new KeyRing(Buffer.from(keys.nameKey), { version: 2, key: randomBytes(32) });
+  rotated.add(1, Buffer.from(keys.get(1)!));
+  const fresh = await tmpPairSharing(t);
+  const full = () => Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  const ffs = faultyFs([{ method: 'writeFile', match: (p) => dirname(p) === t.ignored, times: 1, error: full }]);
+  const { engine, issues } = startEngine(fresh, rotated, { fs: ffs.fs });
+  await engine.initialLoad();
+  engine.enableVault(vaultConfig(fresh));
+
+  expect(await engine.restoreVault()).toEqual({ ...NOTHING, restored: 1 });
+  expect(await readText(join(fresh.ws, '.env'))).toBe('TOKEN=abc\n');
+  expect(await records(t)).toEqual([name]);
+  expect(await versionOf()).toBe(1);
+
+  await engine.fullRescan();
+  expect(await versionOf()).toBe(2);
+  expect(await recordText(t, rotated, '.env')).toBe('TOKEN=abc\n');
+  expect(issues).toEqual([]);
+});
+
+// The keys are zeroed, not the engine disposed: each place that is about to use one looks at it first.
+describe('a key zeroed between two steps stops the engine', () => {
+  const zeroed = [{ code: 'KEYS_DISPOSED' }];
+
+  /** An engine that has vaulted nothing yet, with `secrets/` ignored. */
+  async function started(t: Triple, keys: KeyRing) {
+    const hooks = hookedFs();
+    await putPlain(t.ws, '.gitignore', 'secrets/\n');
+    const { engine, issues } = startEngine(t, keys, { fs: hooks.fs });
+    await engine.initialLoad();
+    engine.enableVault(vaultConfig(t));
+    return { hooks, engine, issues };
+  }
+
+  test.each([
+    ['the name key, before a record is named', 'lstat', (keys: KeyRing) => keys.nameKey],
+    ['the data key, before a record is sealed', 'readFile', (keys: KeyRing) => keys.active.key],
+  ] as const)('%s: nothing is written', async (_what, method, keyOf) => {
+    const t = await tmpTriple();
+    const keys = makeKeys();
+    const { hooks, engine, issues } = await started(t, keys);
+    await engine.restoreVault();
+    const abs = join(t.ws, 'secrets', 'a.txt');
+    await putPlain(t.ws, 'secrets/a.txt', 'TOKEN=abc\n');
+    hooks.after(method, (p) => p === abs, async () => void keyOf(keys).fill(0));
+
+    engine.enqueueWorkspace('secrets/a.txt');
+    await engine.idle();
+
+    expect(hooks.fired()).toBe(true);
+    expect(issues).toEqual(zeroed);
+    expect(await fsp.readdir(t.ignored)).toEqual([]);
+  });
+
+  /** A record of `secrets/a.txt` under key version 1, and the engine of a new workspace that has yet to restore it. */
+  async function before(rotate: boolean) {
+    const first = await vaulted({ gitignore: 'secrets/\n' });
+    await touch(first.engine, first.t, 'secrets/a.txt', 'TOKEN=abc\n');
+    await first.engine.dispose();
+    const [name] = await records(first.t);
+    const keys = new KeyRing(Buffer.from(first.keys.nameKey), { version: rotate ? 2 : 1, key: rotate ? randomBytes(32) : Buffer.from(first.keys.get(1)!) });
+    if (rotate) keys.add(1, Buffer.from(first.keys.get(1)!));
+    const t = await tmpPairSharing(first.t);
+    const record = join(t.ignored, name);
+    return { t, keys, record, bytes: await fsp.readFile(record), ...(await started(t, keys)) };
+  }
+
+  test('the name key, before a record is matched with its path: the restore fails and the file is not written', async () => {
+    const { t, keys, record, bytes, hooks, engine, issues } = await before(false);
+    hooks.after('readFile', (p) => p === record, async () => void keys.nameKey.fill(0));
+
+    await expect(engine.restoreVault()).rejects.toThrow('stopped');
+
+    expect(hooks.fired()).toBe(true);
+    expect(issues).toEqual(zeroed);
+    expect(existsSync(join(t.ws, 'secrets'))).toBe(false);
+    expect(await fsp.readFile(record)).toEqual(bytes);
+  });
+
+  test('the active key, before a restored record is resealed: the restore fails and the old record stays', async () => {
+    const { t, keys, record, bytes, hooks, engine, issues } = await before(true);
+    const target = join(t.ws, 'secrets', 'a.txt');
+    hooks.after('rename', (p) => p === target, async () => void keys.active.key.fill(0));
+
+    await expect(engine.restoreVault()).rejects.toThrow('stopped');
+
+    expect(hooks.fired()).toBe(true);
+    expect(issues).toEqual(zeroed);
+    expect(await fsp.readFile(record)).toEqual(bytes);
+  });
+});
+
+test('a save below a folder that became a link does not reach the vault', async () => {
+  const { t, keys, engine } = await vaulted({ gitignore: 'secrets/\n' });
+  await touch(engine, t, 'secrets/a.txt', 'TOKEN=abc\n');
+  const outside = await tmpDir();
+  await putPlain(outside, 'a.txt', 'outside\n');
+  await fsp.rm(join(t.ws, 'secrets'), { recursive: true });
+  // A junction needs no privilege on Windows; elsewhere the type is ignored.
+  await fsp.symlink(outside, join(t.ws, 'secrets'), 'junction');
+
+  engine.enqueueWorkspace('secrets/a.txt');
+  await engine.idle();
+
+  expect(await records(t)).toEqual([vaultFileName(keys.nameKey, 'secrets/a.txt')]);
+  expect(await recordText(t, keys, 'secrets/a.txt')).toBe('TOKEN=abc\n');
+});
+
 test('restoreVault removes leftover temp files from the vault folder', async () => {
   const t = await tmpTriple();
   await putPlain(t.ignored, '.sbtmp-0011223344556677', 'partial');
@@ -901,7 +1043,7 @@ test('an update cut off by dispose writes no record', async () => {
   expect(await fsp.readdir(t.ignored)).toEqual([]);
 });
 
-test('disposing while a large ignored folder is walked finishes within a second', { timeout: 60_000 }, async () => {
+test('disposing while a large ignored folder is walked ends the walk where it is', { timeout: 60_000 }, async () => {
   const t = await tmpTriple();
   await putPlain(t.ws, '.gitignore', 'big/\n');
   await fsp.mkdir(join(t.ws, 'big'));
@@ -920,10 +1062,11 @@ test('disposing while a large ignored folder is walked finishes within a second'
   while (!ffs.calls.some((c) => c.method === 'rename' && c.paths.some((p) => dirname(p) === t.ignored))) {
     await new Promise((r) => setTimeout(r, 2));
   }
-  const started = Date.now();
+  const before = ffs.calls.length;
   await engine.dispose();
   await rescan;
-  expect(Date.now() - started).toBeLessThan(1000);
+  // At most the file system calls of the file it was at, however slow the machine is; the walk makes four per file.
+  expect(ffs.calls.length - before).toBeLessThan(10);
   expect((await records(t)).length).toBeLessThan(2000);
 });
 
