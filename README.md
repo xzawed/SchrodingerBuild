@@ -346,10 +346,10 @@ The server does not read `.env` by itself; pass it with Node's `--env-file`.
 4. In another terminal, create the first administrator:
 
    ```sh
-   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email=admin@example.com --password="<at least 12 characters>"
+   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email=admin@example.com
    ```
 
-   Join each value to its option with `=`. A password that starts with `-` is accepted only in this form.
+   It asks for the password (at least 12 characters) twice and does not show it. In a script, pipe the password in and add `--password-stdin`; it is never taken as an argument. It then prints an `otpauth://` address once: add it to an authenticator app.
 
 5. Check the server: `curl http://localhost:8080/healthz` returns `{"ok":true}`.
 
@@ -369,6 +369,8 @@ flowchart LR
 
 > [!WARNING]
 > Back up the root key and the database, **separately** and securely. The database holds the keys only in wrapped form, and only the root key unwraps them: losing either one without a backup makes the encrypted code unrecoverable.
+
+Keep two administrators. One can restore the other through the admin API; with only one, getting back in after a lost password or OTP device takes a command in the server's shell ([account-recovery.md](docs/operations/account-recovery.md)).
 
 Operator procedures (account recovery, offboarding, running sealed files on a server, refreshing the server's images, offline mirror) are in [docs/operations/](docs/operations/).
 

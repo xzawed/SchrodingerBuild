@@ -46,21 +46,22 @@ export class LockoutService {
   }
 
   // A wrong OTP raises both counters: the password limit then ends any series of different passwords after
-  // the same number of tries, whether or not the right one was among them.
-  async recordFailure(userId: string, kind: 'password' | 'totp', meta: RequestMeta): Promise<void> {
+  // the same number of tries, whether or not the right one was among them. `passwordHash` is the one the login
+  // checked: a failure against a password that has been replaced since says nothing about the new one.
+  async recordFailure(userId: string, passwordHash: string, kind: 'password' | 'totp', meta: RequestMeta): Promise<void> {
     const { lockPasswordThreshold, lockTotpThreshold } = this.#cfg;
     // In terms of the row before this failure is added; $2 is 1 for a wrong OTP and 0 for a wrong password.
     const reached = '(failed_password_count + 1 >= $3 OR failed_totp_count + $2 >= $4)';
     const pending = await withTx(this.#pool, async (c) => {
       // The lock waits for changes in flight and reads the latest version, so `in_window` is the state this
       // increment applies to. A closed lock is skipped: it cannot lock again, so concurrent failures lock once.
-      // A reset that committed after the login read the row leaves a pending account: not counted.
+      // A reset that committed after the login read the row leaves another hash or a pending account: not counted.
       const { rows: current } = await c.query<{ in_window: boolean }>(
         `SELECT locked_at IS NOT NULL AS in_window FROM users
           WHERE id = $1 AND disabled_at IS NULL AND ${NOT_LOCKED}
-            AND password_hash IS NOT NULL AND totp_secret_enc IS NOT NULL
+            AND password_hash = $2 AND totp_secret_enc IS NOT NULL
           FOR NO KEY UPDATE`,
-        [userId],
+        [userId, passwordHash],
       );
       if (!current[0]) return undefined;
       const { rows } = await c.query<{ email: string; passwords: number; totps: number }>(
@@ -112,7 +113,7 @@ export class LockoutService {
 
   // Resets lock, window and counters whether or not the account is locked (spec §7); returns
   // whether it was locked. Unused unlock links die with the lock (users row first, then links).
-  async unlock(c: pg.PoolClient, userId: string, via: 'admin', actor: AuditActor & { userId: string }): Promise<boolean> {
+  async unlock(c: pg.PoolClient, userId: string, via: 'admin' | 'bootstrap', actor: AuditActor): Promise<boolean> {
     const { rows } = await c.query<{ was_locked: boolean }>(
       'SELECT locked_at IS NOT NULL AS was_locked FROM users WHERE id = $1 AND disabled_at IS NULL FOR NO KEY UPDATE',
       [userId],
