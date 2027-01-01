@@ -39,7 +39,8 @@ export const END_CLEANUP_BUDGET_MS =
  */
 export async function confirmedGone(removalFrom: number, ask: (limitMs: number) => Promise<boolean | undefined>): Promise<boolean> {
   const yes = async (keepMs: number) => {
-    const limitMs = Math.max(END_GONE_TIMEOUT_MS, removalFrom + END_REMOVAL_MS - performance.now() - keepMs);
+    // Whole milliseconds: `execFile` throws on a fractional `timeout`, and a question that threw reads as no answer.
+    const limitMs = Math.floor(Math.max(END_GONE_TIMEOUT_MS, removalFrom + END_REMOVAL_MS - performance.now() - keepMs));
     return (await ask(limitMs).catch(() => undefined)) === true;
   };
   if (await yes(END_GONE_RETRY_MS + END_GONE_TIMEOUT_MS)) return true;
