@@ -37,7 +37,7 @@ import { WINDOW_RECORD, agentHostVerdict, endWatchShortfalls, harnessEntries, un
 import { processRoots } from './m3b-procs.mjs';
 import { profileSettings } from './m3b-profile.mjs';
 import { pinnedVersion, render } from './m3b-render.mjs';
-import { followWindows, markReached, mayMinimize, sameLaunch, setMinimized, windowHelper } from './m3b-window.mjs';
+import { followWindows, markReached, mayMinimize, minutes, sameLaunch, setMinimized, windowHelper } from './m3b-window.mjs';
 
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
 if (MAJOR < 22 || (MAJOR === 22 && MINOR < 5)) {
@@ -108,8 +108,18 @@ function fail(message) {
 }
 
 function profile(name) {
-  if (typeof name !== 'string' || !NAME.test(name)) fail('--profile: lowercase letters, digits and -');
+  // Editors are told by the folder `<name>-ud` in their command line, so no other name may begin with that.
+  if (typeof name !== 'string' || !NAME.test(name) || name.includes('-ud')) fail('--profile: lowercase letters, digits and -, without -ud');
   return { name, ud: join(PROFILES, `${name}-ud`), ext: join(PROFILES, `${name}-ext`), meta: join(PROFILES, `${name}.json`) };
+}
+
+/** `--max-min`, or so many minutes without it. */
+function maxMs(o, fallback) {
+  try {
+    return minutes(o['max-min'], fallback);
+  } catch (err) {
+    return fail(err.message);
+  }
 }
 
 function readMeta(p) {
@@ -398,7 +408,7 @@ async function watchWindow(o) {
   const same = sameLaunch(queueFile);
   if (!same()) fail(`no queue of ${p.name}; launch it first`);
   // M13 gives a queue up to 4 hours.
-  const deadline = Date.now() + Number(o['max-min'] ?? 300) * 60_000;
+  const deadline = Date.now() + maxMs(o, 300);
   const over = () => {
     // Another launch has a watch and a log of its own.
     if (Date.now() > deadline || !same()) return 'now';
@@ -418,7 +428,7 @@ async function setWindow(o, minimized) {
   const refuse = () => minimized && !mayMinimize(entries()) && fail(`${p.name} was launched with --keep-behind, which brings a minimized window back`);
   refuse();
   const label = o['after-mark'];
-  if (label !== undefined && !(await markReached({ entries, label, limitMs: Number(o['max-min'] ?? 30) * 60_000, sleep }))) fail(`the queue did not reach the mark ${label}`);
+  if (label !== undefined && !(await markReached({ entries, label, limitMs: maxMs(o, 30), sleep }))) fail(`the queue did not reach the mark ${label}`);
   // A watch started during the wait counts too.
   refuse();
   const helper = windowHelper(p.ud);
@@ -604,13 +614,13 @@ async function watchContainer(o) {
   const cloneId = await cloneIdOf(o);
   if (typeof o.out !== 'string') fail('--out <file>');
   const out = resolve(o.out);
-  const maxMs = Number(o['max-min'] ?? 30) * 60_000;
+  const limitMs = maxMs(o, 30);
   const start = Date.now();
   const line = (entry) => appendFileSync(out, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
   line({ type: 'start', cloneId });
   let seenAt;
   let peak = 0;
-  for (let i = 0; Date.now() - start < maxMs; i++) {
+  for (let i = 0; Date.now() - start < limitMs; i++) {
     const ids = await containerIds(cloneId);
     if (ids === undefined) line({ type: 'dockerFailed' });
     else if (ids.length > 0) {
@@ -633,7 +643,7 @@ async function watchContainer(o) {
     await sleep(1_000);
   }
   line({ type: 'timeout', seen: seenAt !== undefined, peakBytes: peak });
-  say(`no removal within ${maxMs / 60_000} min (container seen: ${seenAt !== undefined})`);
+  say(`no removal within ${limitMs / 60_000} min (container seen: ${seenAt !== undefined})`);
 }
 
 /**

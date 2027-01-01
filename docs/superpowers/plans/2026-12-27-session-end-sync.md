@@ -55,7 +55,7 @@
 | **작업 공간 창의 알림 (요청자 확인)** | 두 번 이어 남은 파일의 이름을 작업 공간 확장이 자기 창에 10개까지 띄운다. 5.2는 "지금처럼"이다 | 지금의 알림은 문제가 생긴 때 한 번뿐이라, "작업 공간 알림을 확인하세요"를 볼 때는 이미 닫혔을 수 있다 |
 | **`workspace_lost`의 끝** | 이제 작업 공간에 끝 단계를 부탁한다(M2 설계 3.5의 3단계와 다르다). 부탁하지 않는 이유는 `container_gone` 하나다 | 컨테이너가 살아 있으면 신호가 닿을 수 있다(G3) |
 | **되살린 임시본을 바꾸는 때** | 되살렸지만 아직 클론에 쓰지 못한 레코드는, 끝에 새 레코드를 쓴 뒤 지운다. M2 설계 7장은 다음 시작에서만 지운다 | 그러지 않으면 쓰기를 거절하는 클론에서 세션마다 레코드가 는다 |
-| 스파이크 S1–S4로 정한 것(Task 1, 2027-01-01) | Task 9를 한다. `WS.stop`에는 인자가 없고 `WS.saveDrafts`를 없앤다. `writeSaved`의 기본 동시 수는 8이다. `NO_HOST_STEP.filesMs`는 3,900이다. E4의 50,000개에서는 `lost` 0만 본다 | `docs/superpowers/reports/2027-01-01-session-end-spikes.md` |
+| 스파이크 S1–S4로 정한 것(Task 1, 2027-01-01) | Task 9를 한다. `WS.stop`에는 인자가 없고 `WS.saveDrafts`를 없앤다. `writeSaved`의 기본 동시 수는 8이고 1초에 약 170개가 든다. `NO_HOST_STEP.filesMs`는 3,900이다. E4의 50,000개에서는 `lost` 0만 본다 | `docs/superpowers/reports/2027-01-01-session-end-spikes.md` |
 | 알릴 세션인지 | 창이 아니라 컨테이너로 정한다. 첫 `WS.start` 직전에 세션 기록에 `syncStarted`를 적는다 | 다시 연결한 창이 `WS.start` 전에 끝나도 작업 공간에는 앞 창이 못 쓴 파일이 있을 수 있다 |
 | 못 남긴 수의 경고 | `lost`가 0보다 크거나 모름이면 편집 종료(`stopped`)의 안내도 경고로 띄운다 | G4 |
 | 암호화할 수 없는 이름 | 못 쓴 수에 늘 넣는다. 사용자가 누른 끝내기는 `지금 끝내기`를 기다리고, 안내는 못 남긴 수에 넣는다 | G1, G4 |
@@ -389,7 +389,7 @@ class SyncEngine {
 ```ts
 // ext-protocol/src/end.ts
 export const END_STEP = { editorsMs: 5_000, flushMs: 9_000, filesMs: 12_000, limitMs: 13_000 } as const;
-export const NO_HOST_STEP = { editorsMs: 1_500, filesMs: 3_900 } as const; // filesMs from spike S4 (4,918 ms - 1,000)
+export const NO_HOST_STEP = { editorsMs: 1_500, filesMs: 3_900 } as const; // filesMs from spike S4: 4,918 ms - 1,000, rounded down
 /** `files.lost` absent: not known. */
 export interface StopResult { editors: { saved: number; failed: number }; files: { kept: number; lost?: number } }
 export function parseStopResult(raw: unknown): StopResult | undefined; // non-negative safe integers only; never throws

@@ -2,11 +2,13 @@
 // The watch over an isolated editor's window, on a stand-in for its Windows helper. The last tests run the helper itself
 // for a profile that does not exist, so it finds and touches no window.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { followWindows, markReached, mayMinimize, sameLaunch, setMinimized, windowChanges, windowHelper } from './m3b-window.mjs';
+import { followWindows, markReached, mayMinimize, minutes, sameLaunch, setMinimized, windowChanges, windowHelper } from './m3b-window.mjs';
 
 const START = { count: 0, windows: new Map() };
 /** Runs `looks` (each a list of [handle, minimized]) through windowChanges, one every 2 s. */
@@ -245,6 +247,13 @@ test('minimize refuses a profile launched with --keep-behind', () => {
   assert.equal(mayMinimize([watching(false), watching(true)]), false);
 });
 
+test('a name whose folder would hold the folder of another profile is refused', () => {
+  const command = (name) => spawnSync(process.execPath, [fileURLToPath(new URL('./m3b.mjs', import.meta.url)), 'minimize-window', '--profile', name], { encoding: 'utf8' });
+  // Editors are told by the folder `<name>-ud` in their command line: `x1-ud-ud` holds `x1-ud`.
+  assert.match(command('x1-ud').stderr, /--profile: /);
+  assert.match(command('no-such-profile').stderr, /no profile no-such-profile/);
+});
+
 const mark = (label, more = {}) => ({ type: 'step', step: 'mark', label, ok: true, ...more });
 
 /** Runs markReached on logs that grow by one list at every look. */
@@ -265,6 +274,12 @@ test('--after-mark waits for the label and fails at its limit', async () => {
   assert.ok(never.at >= 60_000);
   // A step that carries the label but is no mark, or that failed, is not the moment the queue speaks of.
   assert.equal((await reached([[{ ...mark('m-ready'), step: 'wait' }, mark('m-ready', { ok: false })]], 60_000)).answer, false);
+});
+
+test('a limit that is not a number above 0 is an error, not a wait without an end', () => {
+  assert.equal(minutes(undefined, 30), 1_800_000);
+  assert.equal(minutes('0.5', 30), 30_000);
+  for (const wrong of ['foo', '', '0', '-1', 'Infinity']) assert.throws(() => minutes(wrong, 30), /max-min/, wrong);
 });
 
 test('a queue that ends without the mark is not waited for to the limit', async () => {

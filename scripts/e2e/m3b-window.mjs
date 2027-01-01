@@ -145,6 +145,13 @@ export async function markReached({ entries, label, limitMs, sleep, now = Date.n
   }
 }
 
+/** `--max-min` in milliseconds. Anything but a number above 0 is an error: a wait for NaN never ends. */
+export function minutes(value, fallback) {
+  const given = Number(value ?? fallback);
+  if (value === '' || !Number.isFinite(given) || given <= 0) throw new Error('--max-min: a number above 0');
+  return given * 60_000;
+}
+
 /** Tells whether `queueFile` is still the one written for this launch: every launch writes it anew, also with the same text. */
 export function sameLaunch(queueFile) {
   const written = () => statSync(queueFile, { throwIfNoEntry: false })?.mtimeMs;
