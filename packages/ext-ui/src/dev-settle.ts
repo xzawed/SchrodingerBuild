@@ -44,6 +44,14 @@ export function stopToJudge(pending: { step?: unknown; container?: unknown }): s
   return typeof pending.container === 'string' && pending.container.length > 0 ? pending.container : undefined;
 }
 
+/**
+ * A stop that should have kept its session (`expectKept`) is pending only while it runs. Another window that finds it so
+ * came after the session's end: nothing was left to write, so the phase never asked, or it ended another way.
+ */
+export function endedInsteadOfKept(pending: { step?: unknown; kept?: unknown }): boolean {
+  return pending.step === 'stopEditing' && pending.kept === true;
+}
+
 /** Polls `holds` until it returned true for `quietMs` in a row (true), or `timeoutMs` passed (false). */
 export async function holdsFor(holds: () => boolean, o: SettleOptions): Promise<boolean> {
   const now = o.now ?? (() => performance.now());

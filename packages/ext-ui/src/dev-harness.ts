@@ -12,11 +12,12 @@ import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { HEADER_LENGTH, TAG_LENGTH, encryptPath, isEncrypted, parseHeader, zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
-import { type HistorySummary, UI_GIT, UI_REPO, WS, WS_EXTENSION_ID, isEncryptedName, type PingResult } from '@sbuild/ext-protocol';
+import { type HistorySummary, UI_GIT, UI_REPO, WS, WS_EXTENSION_ID, isEncryptedName, isEndSignalName, type PingResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs, reloadCanceled } from './container.js';
 import { GIT_EMPTY_HOOKS } from './container-window.js';
 import { valueEquals, variableEquals } from './dev-debug.js';
+import { BarWatch, COUNT_TEXT_SCRIPT, endNoticeFlags, pickLabel } from './dev-end.js';
 import { formatLogLine, stepRecord } from './dev-log.js';
 import {
   commitPlantThere,
@@ -30,7 +31,7 @@ import {
 } from './dev-plant.js';
 import { httpGetBody, portCheckOk, waitForBody } from './dev-port.js';
 import { countSearchResults } from './dev-search.js';
-import { STATE_SETTLE, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
+import { STATE_SETTLE, endedInsteadOfKept, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
 import { withExtVolume } from './dev-volume.js';
 import {
   bytesNeedles,
@@ -107,6 +108,7 @@ import {
   lookupAnswer,
   expectedStopOpens,
   startStepResult,
+  keepsWindow,
   switchesWindow,
   parseAccount,
   parseJsonText,
@@ -200,6 +202,8 @@ interface Pending {
   startedAt: number;
   /** The session a stop in a container window ends; the window that resumes the step judges it (stopToJudge). */
   container?: string;
+  /** A stop after which this window should still be there (endedInsteadOfKept). */
+  kept?: true;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -677,7 +681,7 @@ class Harness {
   readonly prompter: Prompter = {
     input: (id, _options) => this.answerInput(id),
     pick: (id, items, _options) => this.answerPick(id, items),
-    message: (id, severity, _message, _options, ...items) => this.answerMessage(id, severity, items),
+    message: (id, severity, text, _options, ...items) => this.answerMessage(id, severity, text, items),
     pickFolder: (id, _options) => this.answerPickFolder(id),
   };
 
@@ -708,7 +712,7 @@ class Harness {
   }
 
   private async answerPick<T extends vscode.QuickPickItem>(id: PickId, items: readonly T[]): Promise<T | undefined> {
-    const want = this.answer(id);
+    const want = pickLabel(id, this.answer(id));
     const item = want === undefined ? undefined : items.find((i) => i.label === want);
     void this.log.write({ type: 'prompt', kind: 'pick', id, choice: item?.label, index: this.current?.index });
     return item;
@@ -720,11 +724,12 @@ class Harness {
     return path;
   }
 
-  private async answerMessage(id: MessageId, severity: Severity, items: string[]): Promise<string | undefined> {
+  private async answerMessage(id: MessageId, severity: Severity, text: string, items: string[]): Promise<string | undefined> {
     this.messages.push({ id, severity });
     this.shown.add(id);
     if (items.length === 0 || !isButtonPrompt(id)) {
-      void this.log.write({ type: 'prompt', kind: 'message', id, severity, index: this.current?.index });
+      const says = id.startsWith('endNotice.') || id === 'sessionEndedAlone' ? endNoticeFlags(text) : {};
+      void this.log.write({ type: 'prompt', kind: 'message', id, severity, ...says, index: this.current?.index });
       return undefined;
     }
     const choice = this.answer(id) ?? 'dismiss';
@@ -816,19 +821,21 @@ class Harness {
       // A stop is judged again here, from the stored state: the old window's extension host can go away while it waits
       // for the record to stay gone (dev-settle.ts).
       const container = stopToJudge(pending);
+      const ended = endedInsteadOfKept(pending);
       const stopped =
         container === undefined || (await holdsFor(() => parseActiveRecord(this.state.get(activeKey(container))) === undefined, STATE_SETTLE));
+      const ok = stopped && !ended;
       await this.log.write({
         type: 'step',
         index: pending.index,
         step: pending.step,
-        ok: stopped,
-        ...(stopped ? {} : { error: 'NotStopped' }),
+        ok,
+        ...(ok ? {} : { error: ended ? 'Stopped' : 'NotStopped' }),
         phase: 'resumed',
         window: this.window,
         elapsedMs: Date.now() - pending.startedAt,
       });
-      if (!stopped && steps[pending.index]?.continueOnFail !== true) {
+      if (!ok && steps[pending.index]?.continueOnFail !== true) {
         await this.finish(false, pending.index);
         return;
       }
@@ -845,12 +852,16 @@ class Harness {
         return;
       }
       const switching = this.switches(step);
+      const keeping = keepsWindow(step, this.window);
       const startedAt = Date.now();
       if (switching) {
         // Recorded before the window goes away, so the next activation does not run this step again.
         await this.setProgress(i + 1);
         const container = step.step === 'stopEditing' || step.step === 'endNow' ? this.containerName() : undefined;
         const p: Pending = { runId, index: i, step: step.step, startedAt, ...(container !== undefined ? { container } : {}) };
+        await this.state.update(PENDING_KEY, p);
+      } else if (keeping) {
+        const p: Pending = { runId, index: i, step: step.step, startedAt, kept: true };
         await this.state.update(PENDING_KEY, p);
       }
 
@@ -866,6 +877,7 @@ class Harness {
       const durationMs = Math.round(performance.now() - t0);
       const messages = this.messages.map((m) => m.id);
       this.current = undefined;
+      if (keeping) await this.state.update(PENDING_KEY, undefined);
 
       if (switching) {
         if (result.ok) {
@@ -939,7 +951,7 @@ class Harness {
       case 'startEditing':
         return this.startEditing(step.account, step.expectStop, expectedStopOpens(step, this.queue.defaults));
       case 'stopEditing':
-        return this.stopEditing();
+        return this.stopEditing(step);
       case 'wait':
         await sleep(step.ms);
         return { ok: true, ms: step.ms };
@@ -1066,6 +1078,8 @@ class Harness {
         return this.portCheck(step.port, step.timeoutMs, step.expectBody);
       case 'workspaceBytes':
         return this.workspaceBytes(step.expect);
+      case 'countText':
+        return this.countText(step);
       case 'probe':
         return this.probe();
       case 'waitFor':
@@ -1138,9 +1152,26 @@ class Harness {
     return startStepResult({ expectStop, opens, messages: this.messages, started });
   }
 
-  private async stopEditing(): Promise<Result> {
+  private async stopEditing(step: Extract<Step, { step: 'stopEditing' }>): Promise<Result> {
     const name = this.containerName();
-    await vscode.commands.executeCommand('sbuild.stopEditing');
+    const stop = () => vscode.commands.executeCommand('sbuild.stopEditing');
+    const bar = new BarWatch();
+    const from = performance.now();
+    const looking = setInterval(() => {
+      const now = bar.look(this.ctx.status.text ?? '');
+      if (now !== undefined) void this.log.write({ type: 'writeOut', ...now, atMs: msSince(from), index: this.current?.index });
+    }, 50);
+    const again = step.again === undefined ? undefined : setTimeout(() => void stop().then(undefined, () => undefined), step.again.afterMs);
+    try {
+      await stop();
+    } finally {
+      clearInterval(looking);
+      clearTimeout(again);
+    }
+    if (step.expectKept === true) {
+      const kept = name !== undefined && (await holdsFor(() => this.activeRecordHere() !== undefined, STATE_SETTLE));
+      return kept ? { ok: true } : { ok: false, error: 'Stopped' };
+    }
     if (this.window === 'container') {
       // endSession drops the active record right before switching the window back. Read until it stays gone.
       return (await this.recordStaysGone(name)) ? { ok: true } : { ok: false, error: 'NotStopped' };
@@ -1406,11 +1437,13 @@ class Harness {
     const ids = await this.cloneIds();
     if (ids === undefined) return { ok: false, error: 'NoClone' };
     const folder = hostDataDirs({ ...ids, localAppData: process.env.LOCALAPPDATA, home: homedir() })[dir];
+    // The end signals are folders, so `nonFiles` has them too.
+    const signals = (names: string[]) => (dir === 'outbox' ? { signal: names.filter(isEndSignalName).length } : {});
     let entries;
     try {
       entries = await readdir(folder, { withFileTypes: true });
     } catch (err) {
-      if (isMissing(err)) return { ok: true, dir, exists: false, ...countHostFiles([]), nonFiles: 0, otherProject: 0 };
+      if (isMissing(err)) return { ok: true, dir, exists: false, ...countHostFiles([]), nonFiles: 0, otherProject: 0, ...signals([]) };
       throw err;
     }
     const versions: Array<number | undefined> = [];
@@ -1425,7 +1458,7 @@ class Harness {
       if (header !== undefined && header.projectId !== ids.projectId) otherProject += 1;
       versions.push(header?.dekVersion);
     }
-    return { ok: true, dir, exists: true, ...countHostFiles(versions), nonFiles, otherProject };
+    return { ok: true, dir, exists: true, ...countHostFiles(versions), nonFiles, otherProject, ...signals(entries.map((e) => e.name)) };
   }
 
   /** Keys are fetched with this window's token, used for the path name only and zeroized right away. */
@@ -2065,6 +2098,15 @@ class Harness {
     const r = await captureOutput(['docker', 'exec', name, 'df', '-B1', '--output=size', '/workspace'], 20_000);
     const bytes = r.code === 0 ? parseDfSize(r.stdout) : undefined;
     return { ok: bytes === expect, bytes: bytes ?? null };
+  }
+
+  /** `grep` in the container: a thousand reads through the editor would take long enough to change what is measured. */
+  private async countText(step: Extract<Step, { step: 'countText' }>): Promise<Result> {
+    const name = this.containerName();
+    if (name === undefined) return { ok: false, error: 'NoContainer' };
+    const r = await captureOutput(['docker', 'exec', name, 'sh', '-c', COUNT_TEXT_SCRIPT, 'sh', step.text, `/workspace/${step.dir}`], 120_000);
+    const files = r.code === 0 && /^\s*[0-9]{1,7}\s*$/.test(r.stdout) ? Number(r.stdout) : undefined;
+    return { ok: files !== undefined && (step.expect === undefined || files === step.expect), files: files ?? null };
   }
 
   private async probe(): Promise<Result> {
