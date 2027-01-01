@@ -48,7 +48,7 @@ Cursor의 컨테이너 확장은 연결할 때마다 호스트의 git 설정(이
 - 이 설정만으로는 막지 못한다(M3-B 최종 검토에서 실측). Cursor는 프로필의 첫 세션에서 설정을 늦게 읽어 git 설정을 복사하고 Windows OpenSSH 에이전트를 넘겼다. VS Code의 Dev Containers는 GPG 에이전트를 넘기고 git 자격 증명 도우미와 호스트 통로(`REMOTE_CONTAINERS_IPC`)를 남겼다.
 - 그래서 컨테이너 창이 연결 직후, 다른 준비보다 먼저, 그리고 세션 내내 10초마다 지운다(`packages/ext-ui/src/container.ts`의 `HOST_FORWARD_CLEANUP_SCRIPT`). 복사된 설정, 넘겨진 에이전트 소켓, 도우미, Docker 자격 증명 설정이 대상이다. 남은 것이 있으면 세션을 끝낸다(`host_forwarding`). 정리가 돌지 못하거나 VS Code에서 감시 프로세스의 상태 줄을 읽지 못하면 연결 직후에는 바로, 10초 검사에서는 연속 3번이면 끝낸다(`forwarding_unchecked`).
 - 남지 않는지는 실측 B6(`b6-no-gitconfig`, `b6-no-git-email`, `b6-no-host-forwarding`, 첫 세션 포함)에서 잰다.
-- **VS Code 1.149.0 이상(M5-A 실측 "발견 1").** 에이전트 호스트가 설정과 상관없이 `/tmp/vscode-ah-fwd-*`에 인증 없는 git 자격 증명 통로(`git.sock`)와 SSH 에이전트 소켓을 연다. M5-A 실측 때의 정리는 `git.sock`을 지우지 못했다. 이제 컨테이너의 감시 프로세스(`images/common/sbuild-watch`)가 0.2초마다 에이전트 호스트를 끝내고 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다. 위 정리도 10초마다 같은 것을 지운다. 그래도 통로 폴더가 한 번이라도 보이면 세션을 끝낸다. 생긴 뒤 세션이 끝나기 전에 맺은 연결은 막지 못한다(`docs/extension.md` "컨테이너 안 편집기 설정"). 에이전트 호스트 전달 막기 실측(`docs/superpowers/reports/2026-12-12-agent-host-forwarding-e2e.md`)을 거쳐 그 판의 편집 거부를 걷었다(`docs/extension.md` "편집기 버전").
+- **VS Code 1.149.0 이상(M5-A 실측 "발견 1").** 에이전트 호스트가 설정과 상관없이 `/tmp/vscode-ah-fwd-*`에 인증 없는 git 자격 증명 통로(`git.sock`)와 SSH 에이전트 소켓을 연다. M5-A 실측 때의 정리는 `git.sock`을 지우지 못했다. 이제 컨테이너의 감시 프로세스(`images/common/sbuild-watch`)가 0.2초마다 에이전트 호스트를 끝내고 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다(작업 수 한도에 닿은 동안은 지우지 못하고 통로를 상태 줄에만 적는다. `docs/extension.md` "컨테이너의 권한과 작업 수"). 위 정리도 10초마다 같은 것을 지운다. 그래도 통로 폴더가 한 번이라도 보이면 세션을 끝낸다. 생긴 뒤 세션이 끝나기 전에 맺은 연결은 막지 못한다(`docs/extension.md` "컨테이너 안 편집기 설정"). 에이전트 호스트 전달 막기 실측(`docs/superpowers/reports/2026-12-12-agent-host-forwarding-e2e.md`)을 거쳐 그 판의 편집 거부를 걷었다(`docs/extension.md` "편집기 버전").
 
 ### 컨테이너 프로세스의 충돌 덤프 (WSL, M5-B2)
 
@@ -56,7 +56,7 @@ WSL은 VM의 `kernel.core_pattern`을 `|/wsl-capture-crash %t %E %p %s`로 둔�
 
 - M5-B2 실측에서 `lldb-dap` 19(C/C++의 디버그 어댑터. `sbuild-ui` 0.2.7부터 Rust도 쓴다)가 디버그가 끝날 때 자주 비정상 종료해 덤프 9개(M5-A 스파이크 포함, 각 112–116 MB)가 생겼다. 그 가운데 하나에서 디버그 canary가 42건 나왔다([M5-B2 보고서](../superpowers/reports/2026-12-13-m5b2-e2e.md) 발견 7).
 - 컨테이너의 기본 한도(`ulimit -c` 0)로는 막지 못한다. 커널은 파이프로 보내는 덤프에 한도 0을 쓰지 않는다. 한도가 정확히 1이면 덤프를 버린다(재귀 충돌을 막는 장치). 파일로 쓰는 `core_pattern`(일반 Linux)에서도 1은 최소 크기보다 작아 덤프가 생기지 않는다.
-- 그래서 모든 컨테이너를 `--ulimit core=1`(soft와 hard 모두 1)로 띄운다. 개발 컨테이너는 `run-flags.json`, 봉인 빌드·실행의 도우미·빌드·앱 컨테이너는 `packages/cli/src/docker-args.ts`의 `common`이다. `docker exec`로 뜬 편집기 서버와 언어 서버도 이 한도를 받는다. 컨테이너에 `CAP_SYS_RESOURCE`가 없어 안의 프로세스가 한도를 1보다 올릴 수 없다.
+- 그래서 모든 컨테이너를 `--ulimit core=1`(soft와 hard 모두 1)로 띄운다. 개발 컨테이너는 `run-flags.json`, 환경 이미지를 검사하는 컨테이너는 `packages/ext-ui/src/target-image.ts`의 `probeRunArgs`, 봉인 빌드·실행의 도우미·빌드·앱 컨테이너는 `packages/cli/src/docker-args.ts`의 `common`이다. `docker exec`로 뜬 편집기 서버와 언어 서버도 이 한도를 받는다. 컨테이너에 `CAP_SYS_RESOURCE`가 없어 안의 프로세스가 한도를 1보다 올릴 수 없다. 개발 컨테이너가 갖는 권한은 `docs/extension.md` "컨테이너의 권한과 작업 수"에 있다.
 - 검사: `images/test-images.mjs` 11번(한도 바꾸기 거부: soft 한도 내리기, PID 1의 `prlimit`, 상위 비트를 채운 원시 호출. 다른 자원 바꾸기는 성공. 그 뒤 PID 1과 `docker exec` 셸의 한도, 한도를 내리려다 SIGABRT로 끝난 셸의 덤프 없음, WSL이면 `%TEMP%\wsl-crashes`에 새 파일 없음), CLI의 실제 Docker 시험(빌드·앱 컨테이너의 한도와 한도 내리기 거부), 실측 B3의 `wsl-crashes` 대상(측정 시작 뒤 새 파일이 하나라도 있으면 실패. 읽지 못한 파일도 센다).
 - **한도 바꾸기 막음(seccomp):** 한도 1만으로는 안의 프로세스가 권한 없이 자기 soft 한도를 0으로 내릴 수 있었다. 그러면 그 프로세스와 자식의 덤프가 다시 호스트로 갔다. `setrlimit(RLIMIT_CORE, 0)`은 흔히 "덤프를 끄는" 호출이라 일부러가 아니어도 생길 수 있다.
   - 그래서 모든 컨테이너를 seccomp 프로필로 띄운다. `scripts/lib/seccomp.mjs`가 만들고, 확장은 `resources/seccomp.json`, CLI는 `dist/seccomp.json`으로 묶는다. Docker 기본 프로필에서 `RLIMIT_CORE`를 바꾸는 `setrlimit`·`prlimit64`만 `EPERM`으로 거부한다. 한도 읽기와 다른 자원은 그대로다.
@@ -135,7 +135,7 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 
 ## M3-B 편집기 컨테이너: Docker 쪽에 남는 것
 
-컨테이너 안에서 실행·시험·디버그할 때 평문은 `/workspace`(tmpfs)와 컨테이너 메모리에만 있다. 컨테이너가 끝나면 사라진다. 이름 있는 볼륨과 컨테이너 로그에 남는 것은 아래와 같다. 실측은 [M3-B 보고서](../superpowers/reports/2026-11-28-m3b-e2e.md)의 B3·B4다.
+컨테이너 안에서 실행·시험·디버그할 때 평문은 `/workspace`(tmpfs)와 컨테이너 메모리에만 있다. 컨테이너가 끝나면 사라진다. 동기화 기록(`/root/.sbuild-sync`, tmpfs)에는 암호화된 경로, 평문의 SHA-256, nonce와 머리줄(형식 판, 프로젝트 ID, 작업 공간 폴더의 장치·inode 번호, 줄 수)만 있고 평문 이름, 내용, 키는 없다. 볼륨과 호스트 폴더에는 쓰지 않으며 `/root`가 tmpfs가 아니면 만들지 않는다(`docs/extension.md` "창을 다시 불러오거나 남은 컨테이너에 다시 연결했을 때"). 이름 있는 볼륨과 컨테이너 로그에 남는 것은 아래와 같다. 실측은 [M3-B 보고서](../superpowers/reports/2026-11-28-m3b-e2e.md)의 B3·B4다.
 
 | 위치 | 들어가는 것 | 근거 |
 |---|---|---|

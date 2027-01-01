@@ -124,7 +124,7 @@ const ARCH: Record<string, 'amd64' | 'arm64'> = { x86_64: 'amd64', amd64: 'amd64
 export async function guardMountFor(docker: DockerPort, guardDir: string): Promise<GuardMount> {
   const info = await docker.run(['info', '--format', '{{.Architecture}}']);
   if (info.code !== 0 || info.stdout.trim() === '') throw new DockerUnavailableError();
-  return { kind: 'bind', source: await guardBinary(guardDir, info.stdout) };
+  return { source: await guardBinary(guardDir, info.stdout) };
 }
 
 /** The guard binary for the docker host's architecture (`docker info`), from dist/guard. */
