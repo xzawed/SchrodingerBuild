@@ -32,6 +32,7 @@ import {
 } from './fs-util.js';
 import { IgnoreRules } from './ignore-rules.js';
 import { type ImportResult, importTree } from './import.js';
+import type { SavedBase } from './drafts.js';
 import { type KeyRing, isZeroKey } from './keyring.js';
 import { type RepoExpect, type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from './repo-writer.js';
 import { type RecordContent, SyncRecord, type SyncedFile } from './sync-record.js';
@@ -498,6 +499,30 @@ export class SyncEngine {
     });
   }
 
+  /**
+   * For a start in a workspace that still has its files, before `initialLoad`: a saved file that did not reach the clone
+   * (`DraftStore.savedBases`) is an edit of the text the clone has, if that is one of `bases`. Without the record both
+   * would be new, and the file a conflict copy. What cannot be read is left to the load.
+   */
+  async adoptBases(files: readonly SavedBase[]): Promise<void> {
+    await this.runJob('!bases', async () => {
+      for (const file of files) await this.retry(() => this.adoptBase(file));
+    });
+  }
+
+  private async adoptBase({ plainRel, bases }: SavedBase): Promise<void> {
+    if (bases.length === 0 || !isCanonicalRel(plainRel) || neverSynced(plainRel)) return;
+    const repoRel = this.encryptRel(plainRel, false);
+    if (repoRel === undefined || !(await this.insideWorkspace(plainRel)) || !(await this.insideRepo(repoRel))) return;
+    const inBoth = (await this.lstat(this.wsAbs(plainRel)))?.isFile() && (await this.lstat(this.repoAbs(repoRel)))?.isFile();
+    this.check();
+    if (!inBoth) return;
+    const repo = await this.readRepo(repoRel, plainRel);
+    if (repo.kind !== 'ok') return;
+    const plainHash = sha256hex(repo.plaintext);
+    if (bases.includes(plainHash)) this.setSynced(plainRel, { repoRel, plainHash, cipherNonce: repo.nonce });
+  }
+
   async initialLoad(): Promise<{ files: number }> {
     await this.runJob('!initial', async () => {
       this.bulk = true;
@@ -563,6 +588,8 @@ export class SyncEngine {
     // Not one of them left is no workspace its user cleaned file by file: it is filled again, not emptied in the repo.
     if (!(await this.anyFile(files.map(([plainRel]) => plainRel)))) return;
     for (const [plainRel, entry] of files) {
+      // From `adoptBases`: what the clone has now, which the last engine may have sent without knowing of it.
+      if (this.state.has(plainRel)) continue;
       // Nobody can decrypt the repo's copy any more: without an entry the workspace's text replaces it.
       if (this.unavailable.size > 0 && (await this.unavailableAt(entry.repoRel))) continue;
       this.state.set(plainRel, entry);
@@ -1976,18 +2003,18 @@ export class SyncEngine {
     }
   }
 
-  /** Per workspace path, the texts and deletes (`null`) under way, and those that got no answer: they may still land. */
+  /** Per workspace path, oldest first: the texts and deletes (`null`) that got no answer, and those under way. They may still land. */
   private sentHashes(): Map<string, Array<string | null>> {
     const sent = new Map<string, Array<string | null>>();
     const add = (record: MarkRecord | undefined, deletes: boolean): void => {
       const hash = record?.plainHash ?? (deletes ? null : undefined);
       if (record !== undefined && hash !== undefined) sent.set(record.plainRel, [...(sent.get(record.plainRel) ?? []), hash]);
     };
-    for (const { w, record } of this.inFlight) add(record, w.op === 'remove');
     for (const { afters, until } of this.unconfirmed.values()) {
       if (this.clock() >= until) continue;
       for (const { mark, record, recorded } of afters) if (!recorded) add(record, mark === 'absent');
     }
+    for (const { w, record } of this.inFlight) add(record, w.op === 'remove');
     return sent;
   }
 

@@ -13,6 +13,7 @@ import {
 } from './fs-util.js';
 import { type KeyRing, isZeroKey } from './keyring.js';
 import {
+  MAX_SENT,
   RECORD_OVERHEAD_BYTES,
   RecordError,
   type SealedMeta,
@@ -32,6 +33,26 @@ export interface DraftInput {
   untitledName?: string;
   text: string;
   baseHash?: string;
+}
+
+/** A file saved in the workspace that the clone does not have as it is. */
+export interface SavedFile {
+  plainRel: string;
+  /** sha256 hex of the text the clone had when the engine last looked. Absent: it had none. */
+  baseHash?: string;
+  /** Like `baseHash`, of texts that may have reached the clone since; oldest first. */
+  sent?: string[];
+  /** Content hash of a record of this path that is still in the drafts folder. */
+  heldHash?: string;
+}
+
+/** `held`: the record of `heldHash` has this content already. */
+export type SavedOutcome = 'written' | 'held' | 'failed';
+
+/** A saved file with a record, and the texts the clone may have at its path. */
+export interface SavedBase {
+  plainRel: string;
+  bases: string[];
 }
 
 export interface DraftStoreOptions {
@@ -60,8 +81,12 @@ export interface DraftRestore {
   inPlace: string[];
   /** `from`: the original path, or 'Untitled-n' with `untitled` set for an untitled editor's draft. */
   copies: Array<{ from: string; to: string; untitled?: true }>;
+  /** Saved files written back to their own path; not in `inPlace`. */
+  savedInPlace: string[];
+  /** Saved files whose content was already there. */
+  present: number;
   /**
-   * What `inPlace` and `copies` came from. The records are still in the drafts folder, because the workspace is lost
+   * What the files above came from. The records are still in the drafts folder, because the workspace is lost
    * with its container: the caller `remove`s them once the repo or the vault has the content.
    */
   consumed: ConsumedDraft[];
@@ -75,6 +100,7 @@ export interface DraftRestore {
 const DRAFT_NAME = /^[0-9a-f]{32}$/;
 const UNTITLED_NAME = /^Untitled-\d{1,6}$/;
 const HASH = /^[0-9a-f]{64}$/;
+const SAVED_CONCURRENCY = 8;
 
 class KeysDisposed extends Error {}
 
@@ -99,6 +125,8 @@ export class DraftStore {
   private readonly fs: SyncFs;
   private readonly now: () => Date;
   private readonly isIgnored: (plainRel: string) => Promise<boolean>;
+  /** Bytes of content written by this store, by `write` and `writeSaved` together. */
+  private total = 0;
 
   constructor(opts: DraftStoreOptions) {
     this.draftsRoot = opts.draftsRoot;
@@ -115,7 +143,6 @@ export class DraftStore {
     this.requireKeys();
     let saved = 0;
     let failed = 0;
-    let total = 0;
     let full = false;
     for (const draft of drafts) {
       const meta = draftMeta(draft);
@@ -128,24 +155,85 @@ export class DraftStore {
         failed++;
         continue;
       }
-      if (full || total + content.length > MAX_DRAFTS_TOTAL_BYTES) {
+      if (full || this.total + content.length > MAX_DRAFTS_TOTAL_BYTES) {
         full = true;
         failed++;
         continue;
       }
-      total += content.length;
       this.requireKeys();
-      const { version, key } = this.keys.active;
-      const fileName = randomBytes(16).toString('hex');
-      try {
-        const data = sealRecord({ kind: 'draft', fileName, projectId: this.projectId, dekVersion: version, key, meta, content });
-        await atomicWrite(this.fs, join(this.draftsRoot, fileName), data, { flush: true });
-        saved++;
-      } catch {
-        failed++;
-      }
+      if (await this.put(meta, content)) saved++;
+      else failed++;
     }
     return { saved, failed };
+  }
+
+  /**
+   * Seals the bytes of each file as they are; it reads the files itself. No new file starts once `signal` aborts, and
+   * those under way end. `done` is called at most once per file: what it was called for is what is known. A file fails
+   * if it is no regular file any more, over the size limits, or once the keys are zeroed. Never rejects.
+   */
+  async writeSaved(
+    files: readonly SavedFile[],
+    opts: { signal: AbortSignal; concurrency?: number; done(plainRel: string, outcome: SavedOutcome): void },
+  ): Promise<void> {
+    const queue = files[Symbol.iterator]();
+    const worker = async () => {
+      while (!opts.signal.aborted) {
+        const next = queue.next();
+        if (next.done) return;
+        opts.done(next.value.plainRel, await this.putSaved(next.value).catch(() => 'failed' as const));
+      }
+    };
+    await Promise.all(Array.from({ length: opts.concurrency ?? SAVED_CONCURRENCY }, worker));
+  }
+
+  private async putSaved({ plainRel, baseHash, sent, heldHash }: SavedFile): Promise<SavedOutcome> {
+    if (!isSafeRecordPath(plainRel) || (await hasSymlinkAncestor(this.fs, this.workspaceRoot, plainRel))) return 'failed';
+    const abs = join(this.workspaceRoot, plainRel);
+    const st = await this.lstat(abs);
+    if (!st?.isFile() || st.size > MAX_DRAFT_BYTES) return 'failed';
+    const content = await this.fs.readFile(abs);
+    if (heldHash !== undefined && sha256hex(content) === heldHash) return 'held';
+    if (content.length > MAX_DRAFT_BYTES || this.total + content.length > MAX_DRAFTS_TOTAL_BYTES) return 'failed';
+    const meta: SealedMeta = { path: plainRel, saved: true };
+    if (baseHash !== undefined) meta.baseHash = baseHash;
+    if (sent !== undefined && sent.length > 0) meta.sent = sent.slice(-MAX_SENT);
+    return (await this.put(meta, content)) ? 'written' : 'failed';
+  }
+
+  /** False if the record is not in the drafts folder; its bytes do not count then. */
+  private async put(meta: SealedMeta, content: Buffer): Promise<boolean> {
+    this.total += content.length;
+    try {
+      const { version, key } = this.keys.active;
+      const fileName = randomBytes(16).toString('hex');
+      const data = sealRecord({ kind: 'draft', fileName, projectId: this.projectId, dekVersion: version, key, meta, content });
+      await atomicWrite(this.fs, join(this.draftsRoot, fileName), data, { flush: true });
+      return true;
+    } catch {
+      this.total -= content.length;
+      return false;
+    }
+  }
+
+  /**
+   * The path of each saved-file record that opens, with the texts the clone may have there. For a start in a workspace
+   * that still has its files (`SyncEngine.adoptBases`). What does not open is `restore`'s to report.
+   */
+  async savedBases(): Promise<SavedBase[]> {
+    const found: SavedBase[] = [];
+    for (const { name, size } of await this.records().catch(() => [])) {
+      if (size > MAX_DRAFT_RECORD_BYTES) continue;
+      try {
+        const opened = await this.open(name);
+        if (opened.kind !== 'ok' || opened.meta.saved !== true) continue;
+        const { path, baseHash, sent = [] } = opened.meta;
+        found.push({ plainRel: path, bases: [...(baseHash === undefined ? [] : [baseHash]), ...sent] });
+      } catch (err) {
+        if (err instanceof KeysDisposed) throw err;
+      }
+    }
+    return found;
   }
 
   /** Deletes records that `restore` consumed. One that cannot be deleted is restored again at the next start. */
@@ -157,60 +245,74 @@ export class DraftStore {
   async restore(opts: { destroyedVersions?: readonly number[] } = {}): Promise<DraftRestore> {
     const destroyed = new Set(opts.destroyedVersions ?? []);
     await removeStaleTemps(this.fs, this.draftsRoot);
+    const result: DraftRestore = { inPlace: [], copies: [], savedInPlace: [], present: 0, consumed: [], kept: 0, discarded: 0, missingVersions: [] };
+    const missing = new Set<number>();
+    const each = async (names: readonly string[], savedOnly: boolean): Promise<string[]> => {
+      const later: string[] = [];
+      for (const name of names) {
+        let outcome: 'restored' | 'kept' | 'discarded' | 'later' = 'kept';
+        try {
+          outcome = await this.restoreOne(name, result, missing, destroyed, savedOnly);
+        } catch (err) {
+          if (err instanceof KeysDisposed) throw err;
+        }
+        if (outcome === 'kept') result.kept++;
+        if (outcome === 'discarded') result.discarded++;
+        if (outcome === 'later') later.push(name);
+      }
+      return later;
+    };
+    const entries = await this.records();
+    result.kept += entries.filter(({ size }) => size > MAX_DRAFT_RECORD_BYTES).length;
+    // Saved files first: an editor's text was typed on top of the saved one. Only opening a record tells its kind.
+    const editors = await each(entries.filter(({ size }) => size <= MAX_DRAFT_RECORD_BYTES).map(({ name }) => name), true);
+    await each(editors, false);
+    result.missingVersions = [...missing].sort((a, b) => a - b);
+    return result;
+  }
+
+  /** The record files, oldest first. */
+  private async records(): Promise<Array<{ name: string; mtimeMs: number; size: number }>> {
     const entries: Array<{ name: string; mtimeMs: number; size: number }> = [];
     for (const name of await this.fs.readdir(this.draftsRoot)) {
       if (!DRAFT_NAME.test(name)) continue;
       const st = await this.lstat(join(this.draftsRoot, name));
       if (st?.isFile()) entries.push({ name, mtimeMs: st.mtimeMs, size: st.size });
     }
-    entries.sort((a, b) => a.mtimeMs - b.mtimeMs || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-
-    const result: DraftRestore = { inPlace: [], copies: [], consumed: [], kept: 0, discarded: 0, missingVersions: [] };
-    const missing = new Set<number>();
-    for (const { name, size } of entries) {
-      let outcome: 'restored' | 'kept' | 'discarded' = 'kept';
-      if (size > MAX_DRAFT_RECORD_BYTES) {
-        result.kept++;
-        continue;
-      }
-      try {
-        outcome = await this.restoreOne(name, result, missing, destroyed);
-      } catch (err) {
-        if (err instanceof KeysDisposed) throw err;
-      }
-      if (outcome === 'kept') result.kept++;
-      if (outcome === 'discarded') result.discarded++;
-    }
-    result.missingVersions = [...missing].sort((a, b) => a - b);
-    return result;
+    return entries.sort((a, b) => a.mtimeMs - b.mtimeMs || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
 
-  /** `kept` if the workspace did not get the content. */
+  private async open(fileName: string): Promise<ReturnType<typeof openRecord>> {
+    const data = await this.fs.readFile(join(this.draftsRoot, fileName));
+    this.requireKeys();
+    return openRecord({ kind: 'draft', fileName, projectId: this.projectId, data, getKey: (v) => this.keys.get(v) });
+  }
+
+  /** `kept` if the workspace did not get the content, `later` if `savedOnly` and it is an editor's. */
   private async restoreOne(
     fileName: string,
     result: DraftRestore,
     missing: Set<number>,
     destroyed: ReadonlySet<number>,
-  ): Promise<'restored' | 'kept' | 'discarded'> {
-    const draftAbs = join(this.draftsRoot, fileName);
-    const data = await this.fs.readFile(draftAbs);
-    this.requireKeys();
+    savedOnly: boolean,
+  ): Promise<'restored' | 'kept' | 'discarded' | 'later'> {
     let opened;
     try {
-      opened = openRecord({ kind: 'draft', fileName, projectId: this.projectId, data, getKey: (v) => this.keys.get(v) });
+      opened = await this.open(fileName);
     } catch (err) {
       if (err instanceof RecordError || err instanceof DecryptionError) return 'kept';
       throw err;
     }
     if (opened.kind === 'missing-key') {
       if (destroyed.has(opened.version)) {
-        await this.fs.unlink(draftAbs);
+        await this.fs.unlink(join(this.draftsRoot, fileName));
         return 'discarded';
       }
       missing.add(opened.version);
       return 'kept';
     }
     const { meta, content } = opened;
+    if (savedOnly && meta.saved !== true) return 'later';
 
     if (meta.untitled) {
       const { to, present } = await this.copyTarget(meta.path, content);
@@ -222,18 +324,24 @@ export class DraftStore {
       if (await hasSymlinkAncestor(this.fs, this.workspaceRoot, rel)) return 'kept';
       const abs = join(this.workspaceRoot, rel);
       const st = await this.lstat(abs);
-      let inPlace = false;
+      let at: 'here' | 'written' | 'elsewhere' = 'elsewhere';
       if (st?.isFile()) {
         const current = await this.fs.readFile(abs);
         if (current.equals(content)) {
-          inPlace = true;
-        } else if (meta.baseHash !== undefined && sha256hex(current) === meta.baseHash) {
+          at = 'here';
+        } else if ([meta.baseHash, ...(meta.sent ?? [])].includes(sha256hex(current))) {
           await atomicWrite(this.fs, abs, content);
-          inPlace = true;
+          at = 'written';
         }
+      } else if (st === undefined && meta.saved === true && meta.baseHash === undefined) {
+        await this.fs.mkdir(dirname(abs), { recursive: true });
+        await atomicWrite(this.fs, abs, content);
+        at = 'written';
       }
-      if (inPlace) {
-        result.inPlace.push(rel);
+      if (at !== 'elsewhere') {
+        if (meta.saved !== true) result.inPlace.push(rel);
+        else if (at === 'written') result.savedInPlace.push(rel);
+        else result.present++;
         this.consume(result, fileName, rel, content);
       } else {
         const { to, present } = await this.copyTarget(rel, content);
