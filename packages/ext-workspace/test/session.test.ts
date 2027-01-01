@@ -2432,9 +2432,17 @@ describe('WS.flush', () => {
   });
 
   test('needs a session that has started, and touches no key without one', async () => {
-    const { ctl, engines, rings } = await fakeController();
+    let loaded!: (value: { files: number }) => void;
+    const load = new Promise<{ files: number }>((resolve) => (loaded = resolve));
+    const { ctl, engines, rings } = await fakeController({ setup: (engine) => void engine.initialLoad.mockImplementation(() => load) });
     await expect(ctl.flush()).rejects.toThrow('no editing session');
-    await ctl.start(startArgs());
+    // Also while it starts: what is not loaded yet would count as written.
+    const starting = ctl.start(startArgs());
+    await vi.waitFor(() => expect(engines[0]?.initialLoad).toHaveBeenCalled());
+    await expect(ctl.flush()).rejects.toThrow('no editing session');
+    expect(engines[0].flushWorkspace).not.toHaveBeenCalled();
+    loaded({ files: 0 });
+    await starting;
     await ctl.stop();
     engines[0].flushWorkspace.mockClear();
     await expect(ctl.flush()).rejects.toThrow('no editing session');
@@ -2492,6 +2500,32 @@ describe('WS.flush', () => {
     expect(listed).toContain('f9.txt');
     expect(listed).not.toContain('f10.txt');
     expect(listed).toContain('외 2개');
+  });
+
+  test('a name is said again once its file was written and then got stuck again, and in the next session', async () => {
+    const { ctl, shown } = await fakeController({ setup: answers(found(['a.txt']), found(['a.txt']), found([]), found(['a.txt'])) });
+    await ctl.start(startArgs());
+    const said = [];
+    for (let i = 0; i < 6; i++) {
+      await ctl.flush();
+      said.push(shown.length);
+    }
+    expect(said).toEqual([0, 1, 1, 1, 2, 2]);
+
+    await ctl.stop();
+    await ctl.start(startArgs());
+    for (let i = 0; i < 2; i++) await ctl.flush();
+    expect(shown).toHaveLength(3);
+  });
+
+  test('the first answer of a session names nothing: what the last one left was another\'s', async () => {
+    const { ctl, shown } = await fakeController({ setup: answers(found(['a.txt'])) });
+    await ctl.start(startArgs());
+    await ctl.flush();
+    await ctl.stop();
+    await ctl.start(startArgs());
+    await ctl.flush();
+    expect(shown).toEqual([]);
   });
 
   test('a real engine: two at once give one answer, a rekey is cut off, and the next one runs to its end', async () => {

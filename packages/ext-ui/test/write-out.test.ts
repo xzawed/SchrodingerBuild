@@ -115,7 +115,7 @@ test('a closed notice keeps the phase, and askAgain offers the two choices', asy
 });
 
 describe.each(['now', 'keep'] as const)('%s', (choice) => {
-  test('settles at once while a flush is out, and a late answer changes nothing', async () => {
+  test.each([0, 4])('settles at once while a flush is out, and a late answer changes nothing: %i left', async (left) => {
     const flushes = held<FlushResult | undefined>();
     const s = setup([], { flush: flushes.call });
     s.begin();
@@ -124,7 +124,7 @@ describe.each(['now', 'keep'] as const)('%s', (choice) => {
     await pass(0);
     expect(s.ends).toEqual([choice]);
     const views = s.shown.length;
-    flushes.calls[0].resolve({ left: 0 });
+    flushes.calls[0].resolve({ left });
     await pass(60_000);
     expect(s.ends).toEqual([choice]);
     expect(s.shown).toHaveLength(views);
@@ -151,6 +151,7 @@ test('a number that does not go down three times in a row is stuck, one that doe
     [[5, 7, 6, 8], { kind: 'stuck', left: 8 }],
     [[5, 5, 5, 'unknown', 'unknown', 5], { kind: 'stuck', left: 5 }],
     [[5, 5, 5, 'unknown'], { kind: 'writing' }],
+    [[5, 'unknown', 'unknown', 5], { kind: 'writing', left: 5 }],
     [[5, 5, 4, 4], { kind: 'writing', left: 4 }],
     [[9, 5, 7, 6], { kind: 'writing', left: 6 }],
   ] as const) {
@@ -225,6 +226,8 @@ describe('supersede', () => {
     await pass(WRITE_OUT_QUIET_MS);
     s.noticed.calls[0].resolve('keep');
     await pass(0);
+    // Between two questions: no timer stays behind.
+    expect(vi.getTimerCount()).toBe(0);
     s.writeOut.supersede();
     expect(s.ends).toEqual(['keep']);
     expect(s.lines).toHaveLength(1);
