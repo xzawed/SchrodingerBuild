@@ -1,6 +1,6 @@
 import * as fsp from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { encryptPath } from '@sbuild/crypto';
 import type { SyncEngineOptions } from '../src/engine.js';
 import type { KeyRing } from '../src/keyring.js';
@@ -303,6 +303,46 @@ test('a file saved again while the flush runs is sent again', async () => {
 
   expect(await flush).toEqual(DONE);
   expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('a3\n');
+});
+
+test('rules that cannot be read end the flush with an unknown number', async () => {
+  let armed = false;
+  const { fs } = faultyFs([{ method: 'readFile', match: (path) => path.endsWith('.gitignore') && armed, times: 1e9 }]);
+  const { pair, keys, engine } = await synced({ '.gitignore': '*.log\n', 'a.txt': 'a1\n' }, { fs });
+  await putPlain(pair.ws, 'a.txt', 'a2\n');
+  // Whether the rules leave this one out is the question.
+  await putPlain(pair.ws, 'new.txt', 'n\n');
+  armed = true;
+
+  expect((await engine.flushWorkspace({ timeoutMs: 1_500 })).complete).toBe(false);
+  // The queue is free again.
+  await engine.idle();
+  armed = false;
+  expect(await engine.flushWorkspace(LONG)).toEqual(DONE);
+  expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('a2\n');
+});
+
+test('a file saved again at each write does not hold the queue past the answer', async () => {
+  const { pair, keys, writer, engine } = await synced({ 'log.txt': '0\n' });
+  await putPlain(pair.ws, 'log.txt', '1\n');
+  await putCipher(pair.repo, keys, 'pulled.txt', 'p\n');
+  const apply = writer.apply.bind(writer);
+  let busy = true;
+  writer.apply = async (writes) => {
+    const results = await apply(writes);
+    if (busy) {
+      await putPlain(pair.ws, 'log.txt', `${writer.calls.length + 1}\n`);
+      engine.enqueueWorkspace('log.txt');
+    }
+    return results;
+  };
+  const flush = engine.flushWorkspace({ timeoutMs: 500 });
+  engine.enqueueRepo(encryptPath(keys.nameKey, 'pulled.txt'));
+  await flush;
+
+  await vi.waitFor(async () => expect(await readText(join(pair.ws, 'pulled.txt'))).toBe('p\n'), { timeout: 2_000 });
+  busy = false;
+  await engine.idle();
 });
 
 test('on a stopped engine it only counts', async () => {

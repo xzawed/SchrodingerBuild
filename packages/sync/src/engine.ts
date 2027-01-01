@@ -401,6 +401,8 @@ export class SyncEngine {
   private flushAsked = false;
   /** Sent by that job already, and not touched from outside since. */
   private readonly flushSent = new Set<string>();
+  /** When the last of its callers has its answer. From then on the job sends no path twice, so that it comes to an end. */
+  private flushUntil = 0;
   private pump: Promise<void> | undefined;
   private readonly scan: UnwrittenScan;
   private idleWaiters: Array<() => void> = [];
@@ -578,7 +580,7 @@ export class SyncEngine {
     // Marked now, not when the job runs: a walk in progress has already compared the folders it
     // passed, and reloads the rules before its next path.
     if (lastSegment(rel) === GITIGNORE) this.rulesStale = true;
-    this.flushSent.delete(rel);
+    if (performance.now() < this.flushUntil) this.flushSent.delete(rel);
     this.enqueueAgain(rel);
   }
 
@@ -906,6 +908,7 @@ export class SyncEngine {
   async flushWorkspace(opts: { timeoutMs: number }): Promise<Unwritten> {
     if (this.halted) return this.unwritten(opts);
     const end = performance.now() + opts.timeoutMs;
+    this.flushUntil = Math.max(this.flushUntil, end);
     const answer = await within(this.askFlush(), Math.max(opts.timeoutMs - FLUSH_COUNT_MS, opts.timeoutMs / 2));
     return answer ?? this.scan.count({ timeoutMs: Math.max(1, end - performance.now()), goOn: true });
   }
@@ -967,7 +970,7 @@ export class SyncEngine {
           if (this.rulesDirty || this.counters.conflicts !== conflicts) {
             await this.reloadRulesSafe();
             this.scan.again();
-          } else if (found.length === 0 && count.complete) {
+          } else if (found.length === 0 && (count.complete || this.scan.blocked)) {
             if (this.batchItems.length === 0) return count;
             await this.flushBatch();
           }

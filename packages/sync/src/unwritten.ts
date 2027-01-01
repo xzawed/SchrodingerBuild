@@ -116,6 +116,8 @@ export class UnwrittenScan {
   private held = false;
   /** The open count was complete once: only a caller that says `goOn` may take it up. */
   private whole = false;
+  /** The last walk ended at rules that cannot be read: more time does not help. */
+  blocked = false;
   private running: Promise<Unwritten | undefined> | undefined;
   private deadline = 0;
 
@@ -171,6 +173,7 @@ export class UnwrittenScan {
 
   /** The complete answer, or undefined once the time is up. At least one step is made, so repeated calls get there. */
   private async run(): Promise<Unwritten | undefined> {
+    this.blocked = false;
     try {
       do {
         if (this.startOver || !this.open) this.begin();
@@ -182,7 +185,7 @@ export class UnwrittenScan {
       } while (performance.now() < this.deadline);
     } catch {
       // A .gitignore that cannot be read: what is ignored is not known, and so is the number.
-      this.startOver = true;
+      this.blocked = this.startOver = true;
     }
     return undefined;
   }
