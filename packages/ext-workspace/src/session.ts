@@ -1029,8 +1029,10 @@ export class WorkspaceController {
   }
 
   private end(how: Pick<EndStepDeps, 'host' | 'editors'>): Promise<StopResult> {
+    const asked = performance.now();
     return this.serial(async () => {
-      this.ended ??= await this.stopSession(how);
+      // The start it may have waited for was on the caller's time too.
+      this.ended ??= await this.stopSession({ ...how, elapsedMs: performance.now() - asked });
       return this.ended ?? { editors: { saved: 0, failed: how.editors().length }, files: { kept: 0 } };
     });
   }

@@ -1381,6 +1381,24 @@ test('a rescan that is late does not remove the record the end of the session co
 });
 
 // Session-end design 5.4: a minimized window lets a command through every 30-60 s, but the outbox needs no window.
+test('an end asked for during the start counts its wait: the step has that much less time', async () => {
+  vi.useFakeTimers();
+  const WAIT_MS = 2_000;
+  const { ctl, engines } = await fakeController({
+    setup: (engine) => engine.initialLoad.mockImplementation(() => new Promise((resolve) => setTimeout(resolve, WAIT_MS, { files: 0 }))),
+  });
+  const started = ctl.start(startArgs());
+  const stopped = ctl.stop();
+  await vi.waitFor(() => expect(engines[0]?.initialLoad).toHaveBeenCalled());
+  await vi.advanceTimersByTimeAsync(WAIT_MS);
+  await started;
+  await stopped;
+  const { timeoutMs } = engines[0].flushWorkspace.mock.calls[0][0];
+  expect(timeoutMs).toBeLessThanOrEqual(END_STEP.flushMs - WAIT_MS);
+  // `waitFor` moved the clock on by a little as well.
+  expect(timeoutMs).toBeGreaterThan(END_STEP.flushMs - WAIT_MS - 1_000);
+});
+
 describe('the end signal in the outbox', () => {
   const OTHER = `end-${'1'.repeat(32)}`;
   const answer = { editors: { saved: 1, failed: 0 }, files: { kept: 0, lost: 0 } };
