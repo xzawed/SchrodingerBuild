@@ -388,8 +388,10 @@ test('a file made again keeps its folder', async () => {
 });
 
 test('a folder that could not be pruned with its last file is pruned after all', async () => {
-  const { pair, keys, remove, go, writer, issues } = await behind({ 'dir/one.txt': '1\n', 'b.txt': 'b\n' });
-  await remove('dir');
+  const { pair, keys, engine, remove, go, writer, issues } = await behind({ 'dir/one.txt': '1\n', 'b.txt': 'b\n' });
+  // Only the file's event has come.
+  await fsp.rm(join(pair.ws, 'dir'), { recursive: true });
+  engine.enqueueWorkspace('dir/one.txt');
   await remove('b.txt');
   writer.nextFor(encryptPath(keys.nameKey, 'dir'), { kind: 'failed' });
 
@@ -458,6 +460,7 @@ test('a flush asked for during a run loses none of its saves', async () => {
   expect(await flush).toEqual({ files: [], deleted: [], complete: true });
   // What the run had taken from the queue went before the flush began.
   expect(t.ops()[0]).toContain('put a.txt');
+  expect(t.ops()[0]).not.toContain('put z.txt');
   expect(t.ops().flat().filter((op) => op === 'put a.txt')).toHaveLength(1);
   expect(await listTree(t.pair.repo)).toHaveLength(12);
   expect(t.issues).toEqual([]);

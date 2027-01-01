@@ -1294,10 +1294,8 @@ export class SyncEngine {
     return job;
   }
 
-  /** A .gitignore stays by itself: what follows it is judged by it. */
   private joins(job: Job | undefined): boolean {
-    if (this.batchLimits === undefined || job === undefined || job.alone === true) return false;
-    return job.key.startsWith('w:') && lastSegment(job.key.slice(2)) !== GITIGNORE;
+    return this.batchLimits !== undefined && job !== undefined && job.alone !== true && job.key.startsWith('w:');
   }
 
   /**
@@ -1910,8 +1908,8 @@ export class SyncEngine {
     this.check();
     const items = this.batchItems.splice(0);
     this.batchBytes = 0;
-    // Once each, deepest first, after all else: a folder that got a new file stays.
-    for (const [repoRel, plainRel] of [...(this.emptied ?? [])].sort(([a], [b]) => deepestFirst(a, b))) {
+    // Once each, after all else: a folder that got a new file stays.
+    for (const [repoRel, plainRel] of this.emptied ?? []) {
       items.push({
         w: { op: 'prune', repoRel },
         settle: (outcome) => {
@@ -2551,8 +2549,6 @@ export class SyncEngine {
     }
     for (const parent of [...parents].sort(deepestFirst)) await this.pruneRepo(parent);
     if (wasFile) return;
-    // The repo is read below.
-    await this.flushBatch();
     // What is left of a folder: subfolders without files, which would bring it back at the next full rescan.
     const repoRel = this.encryptRel(plainRel, false);
     if (repoRel === undefined) return;
