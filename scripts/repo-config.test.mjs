@@ -34,6 +34,17 @@ test('the compose files publish ports on loopback only', () => {
   }
 });
 
+test('the deployment keeps bounded container logs and gives the server time to stop', () => {
+  const { services } = parse(readFileSync(new URL('../docker-compose.yml', import.meta.url), 'utf8'));
+  for (const [name, service] of Object.entries(services)) {
+    assert.equal(service.logging?.driver, 'json-file', name);
+    assert.match(service.logging.options['max-size'], /^\d+m$/, name);
+    assert.match(service.logging.options['max-file'], /^\d+$/, name);
+  }
+  // Longer than the slowest mail send (a connection, a greeting and a socket timeout), which a stop waits for.
+  assert.equal(services.server.stop_grace_period, '60s');
+});
+
 test('every manifest that names a license names the one in LICENSE', () => {
   const manifests = spawnSync('git', ['ls-files', '-z', '--', 'package.json', '*/package.json'], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\0').filter((path) => path !== '');
   const named = manifests.map((path) => [path, JSON.parse(readFileSync(resolve(ROOT, path), 'utf8')).license]).filter(([, license]) => license !== undefined);

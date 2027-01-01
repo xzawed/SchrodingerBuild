@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
-import type { AuditService } from '../audit/audit-service.js';
+import type { AuditEntry, AuditService } from '../audit/audit-service.js';
 import { AuthError, type AuthService, type RequestMeta } from '../auth/auth-service.js';
 import type { AccessClaims } from '../auth/token-service.js';
 import type { Config } from '../config.js';
@@ -60,6 +60,24 @@ async function enforceLimit(limit: Limiter, req: FastifyRequest, reply: FastifyR
   }
 }
 
+/**
+ * Records refusals of signed-in users under one action. Any account can cause them, so each user gets a limited
+ * number of rows a minute; past it the refusal stands and only its row is left out. Every recorder counts on its
+ * own, so refusals of one kind cannot use up the rows of another. Needs @fastify/rate-limit registered first.
+ */
+export function denialRecorder(app: FastifyInstance, deps: Pick<AuthDeps, 'config' | 'audit'>, action: string) {
+  const limit = app.createRateLimit({
+    max: deps.config.tokenRateLimitPerMin,
+    timeWindow: '1 minute',
+    keyGenerator: (req) => req.user!.userId,
+  });
+  return async (req: FastifyRequest, entry: Pick<AuditEntry, 'projectId' | 'detail'>): Promise<void> => {
+    const result = await limit(req);
+    if (!result.isAllowed && result.isExceeded) return;
+    await deps.audit.record({ userId: req.user!.userId, action, result: 'denied', ...requestMeta(req), ...entry });
+  };
+}
+
 // Needs @fastify/rate-limit registered first.
 export function registerAuth(app: FastifyInstance, deps: AuthDeps): void {
   const { config, authService, editSessionService, deployCredentials, audit } = deps;
@@ -73,9 +91,13 @@ export function registerAuth(app: FastifyInstance, deps: AuthDeps): void {
     req.user = await authService.authenticate(token);
   };
 
+  const recordDenial = denialRecorder(app, deps, 'admin.denied');
   const requireAdmin: preHandlerAsyncHookHandler = async function (req, reply) {
     await requireUser.call(this, req, reply);
-    if (req.user?.role !== 'admin') throw new HttpError(403, 'FORBIDDEN');
+    if (req.user?.role === 'admin') return;
+    // The route's template, never the URL: ids and queries have not been validated yet.
+    await recordDenial(req, { detail: { method: req.method, route: req.routeOptions.url } });
+    throw new HttpError(403, 'FORBIDDEN');
   };
 
   // Counted per session after validation, not per IP: developers behind one NAT share an address,

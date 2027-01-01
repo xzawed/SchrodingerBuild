@@ -97,7 +97,7 @@ pnpm test
 - 이름 바꿈 짝(M10)도 blob마다 그 트리의 자기 경로로만 푼다. 짝의 다른 경로로 풀어 보지 않는다. 짝짓기가 호스트에 보내는 읽기의 순서는 평문에 기대지 않는다(호스트 상태의 순서, `packages/ext-workspace/src/change-pairs.ts`).
 - 마이그레이션(`packages/server/src/db/migrations/`)은 고치지 않고 더 큰 번호의 파일을 더한다. 기동할 때 파일 이름 순서로 적용된다.
 - 동시성 제어는 트랜잭션 범위 advisory lock(`pg_advisory_xact_lock`)과 행 잠금만 쓴다. 트랜잭션 모드 풀러 뒤에서도 동작해야 하기 때문이다. 잠금 순서는 각 서비스의 `Lock order` 주석과 M1.1·M2-A 계획에 있고, 지금까지의 계획은 새 advisory lock 키를 금했다.
-- 라우트는 zod로 검증한 뒤에만 쿼리한다. 키를 담은 응답에는 `cache-control: no-store`를 붙인다. 거부된 요청도 감사 기록에 남기고 그 경로를 시험한다.
+- 라우트는 zod로 검증한 뒤에만 쿼리한다. 키를 담은 응답에는 `cache-control: no-store`를 붙인다. 거부된 요청도 감사 기록에 남기고 그 경로를 시험한다. 일부러 남기지 않는 거부는 `docs/server.md` "관리자 API"의 목록뿐이다.
 - 특정 호스팅의 고유 기능(Supabase Auth 등)과 Microsoft 전용 확장(Pylance 등, Cursor에서 쓸 수 없다)에 기대지 않는다.
 
 ## 시험

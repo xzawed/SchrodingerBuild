@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { decryptFile, deriveArtifactKey, encryptFile } from '@sbuild/crypto';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Config } from '../src/config.js';
 import { createTestApp, type TestApp, type TestUser } from './helpers/app.js';
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
@@ -34,8 +35,8 @@ describe('HTTP projects, keys and build tokens', () => {
     memberToken: string;
   }
 
-  async function setup(): Promise<Fixture> {
-    t = await createTestApp();
+  async function setup(config: Partial<Config> = {}): Promise<Fixture> {
+    t = await createTestApp({ config });
     const member = await t.createUser('developer');
     const projectId = await t.deps.projectService.create(`p-${randomBytes(4).toString('hex')}`);
     await t.deps.projectService.addMember(projectId, member.id);
@@ -104,6 +105,104 @@ describe('HTTP projects, keys and build tokens', () => {
     for (const r of issueRows) expect(r.detail).toEqual({ reason: 'not_member', purpose: 'build' });
     const { rows: tokens } = await f.t.deps.pool.query('SELECT count(*)::int AS n FROM build_tokens');
     expect(tokens[0].n).toBe(0);
+  });
+
+  test('a refused project lookup is recorded, up to a limit per user', async () => {
+    const f = await setup({ tokenRateLimitPerMin: 4 });
+    const user = await f.t.createUser('developer');
+    const { accessToken } = await f.t.loginAs(user);
+    const unknown = randomUUID();
+    const lookup = (id: string, headers: Record<string, string> = bearer(accessToken)) =>
+      f.t.app.inject({ method: 'GET', url: `/projects/${id}`, headers });
+    const rows = async () =>
+      (
+        await f.t.deps.pool.query(
+          `SELECT user_id, project_id, result, ip, client, detail FROM audit_log WHERE action = 'project.read' ORDER BY id`,
+        )
+      ).rows;
+
+    // Neither a request without a valid token nor a member's own lookup is recorded.
+    expect((await lookup(f.projectId, {})).statusCode).toBe(401);
+    expect((await lookup(f.projectId, bearer(f.memberToken))).statusCode).toBe(200);
+    expect(await rows()).toEqual([]);
+
+    for (const id of [f.projectId, unknown]) {
+      const res = await lookup(id);
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toEqual({ error: 'FORBIDDEN' });
+    }
+    const row = { user_id: user.id, result: 'denied', ip: '127.0.0.1', client: 'unknown', detail: { reason: 'not_member' } };
+    expect(await rows()).toEqual([
+      { ...row, project_id: f.projectId },
+      { ...row, project_id: unknown },
+    ]);
+
+    for (let i = 0; i < 4; i++) expect((await lookup(unknown)).statusCode).toBe(403);
+    expect(await rows()).toHaveLength(4);
+    // Admin attempts have their own limit, so lookups cannot use up their rows.
+    const admin = await f.t.app.inject({ method: 'GET', url: '/admin/users', headers: bearer(accessToken) });
+    expect(admin.statusCode).toBe(403);
+    const { rows: denied } = await f.t.deps.pool.query(`SELECT user_id FROM audit_log WHERE action = 'admin.denied'`);
+    expect(denied).toEqual([{ user_id: user.id }]);
+  });
+
+  test('refused key, build token and rekey requests of a non-member are recorded up to the same limit, each on its own', async () => {
+    const f = await setup({ tokenRateLimitPerMin: 3 });
+    const outsiders = [await f.t.createUser('developer'), await f.t.createUser('developer')];
+    const tokens = [(await f.t.loginAs(outsiders[0]!)).accessToken, (await f.t.loginAs(outsiders[1]!)).accessToken];
+    const base = `/projects/${f.projectId}`;
+    // The two key routes share one action and so one limit.
+    const requests = [
+      { method: 'GET', url: `${base}/keys/active` },
+      { method: 'GET', url: `${base}/keys/1` },
+      { method: 'POST', url: `${base}/build-tokens`, payload: { purpose: 'run' } },
+      { method: 'POST', url: `${base}/rekey-complete`, payload: { version: 1 } },
+    ] as const;
+    const send = async (token: string, times: number) => {
+      for (const r of requests) {
+        for (let i = 0; i < times; i++) {
+          const res = await f.t.app.inject({ ...r, headers: bearer(token) });
+          expect(res.statusCode, `${r.method} ${r.url} #${i}`).toBe(403);
+          expect(res.json()).toEqual({ error: 'FORBIDDEN' });
+        }
+      }
+    };
+    const rowsOf = async (user: TestUser) =>
+      (
+        await f.t.deps.pool.query(
+          `SELECT action, project_id, result, ip, client, detail FROM audit_log
+            WHERE user_id = $1 AND action IN ('key.fetch', 'build_token.issue', 'rekey.complete') ORDER BY id`,
+          [user.id],
+        )
+      ).rows;
+    const row = (action: string, detail: object) => ({
+      action,
+      project_id: f.projectId,
+      result: 'denied',
+      ip: '127.0.0.1',
+      client: 'unknown',
+      detail: { ...detail, reason: 'not_member' },
+    });
+
+    await send(tokens[0]!, 5);
+    expect(await rowsOf(outsiders[0]!)).toEqual([
+      ...Array(3).fill(row('key.fetch', {})),
+      ...Array(3).fill(row('build_token.issue', { purpose: 'run' })),
+      ...Array(3).fill(row('rekey.complete', { version: 1 })),
+    ]);
+    // Another user's refusals have their own count, and a member's requests are not counted at all.
+    await send(tokens[1]!, 1);
+    expect(await rowsOf(outsiders[1]!)).toEqual([
+      row('key.fetch', {}),
+      row('key.fetch', { version: 1 }),
+      row('build_token.issue', { purpose: 'run' }),
+      row('rekey.complete', { version: 1 }),
+    ]);
+    for (let i = 0; i < 5; i++) {
+      const res = await f.t.app.inject({ method: 'GET', url: `${base}/keys/active`, headers: bearer(f.memberToken) });
+      expect(res.statusCode).toBe(200);
+    }
+    expect(await rowsOf(f.member)).toHaveLength(5);
   });
 
   test('member fetches active key; bytes decrypt a file encrypted by @sbuild/crypto with same key', async () => {

@@ -3,6 +3,7 @@ import { zeroize } from '@sbuild/crypto';
 import type pg from 'pg';
 import QRCode from 'qrcode';
 import type { AuditService } from '../audit/audit-service.js';
+import type { RequestMeta } from '../auth/auth-service.js';
 import type { LockoutService } from '../auth/lockout.js';
 import { hashPassword, MIN_PASSWORD_LENGTH, verifyPassword } from '../auth/password.js';
 import { generateTotpSecret, matchTotpStep, totpUri } from '../auth/totp.js';
@@ -78,21 +79,21 @@ export class RecoveryService {
     this.#audit = audit;
   }
 
-  async unlock(token: string): Promise<'done' | 'already' | 'invalid'> {
+  async unlock(token: string, meta: RequestMeta): Promise<'done' | 'already' | 'invalid'> {
     const link = await this.#active(token, 'unlock');
     if (!link) return 'invalid';
     return this.#orInvalid('invalid', () =>
       withTx(this.#pool, async (c) => {
         await this.#lockUser(c, link.userId);
         // openWindow records account.unlock {via:'email'} itself.
-        const opened = await this.#lockout.openWindow(c, link.userId);
-        await this.#consume(c, link.id);
+        const opened = await this.#lockout.openWindow(c, link.userId, meta);
+        await this.#consume(c, link.id, meta);
         return opened ? 'done' : 'already';
       }),
     );
   }
 
-  async totpVerifyPassword(token: string, password: string): Promise<StepResult> {
+  async totpVerifyPassword(token: string, password: string, meta: RequestMeta): Promise<StepResult> {
     const link = await this.#active(token, 'totp_reset');
     if (!link) return INVALID;
     const { rows } = await this.#pool.query<{ password_hash: string | null }>(
@@ -100,24 +101,24 @@ export class RecoveryService {
       [link.userId],
     );
     const hash = rows[0]?.password_hash;
-    if (!hash || !(await verifyPassword(password, hash))) return this.#failure(link.id, 'password');
+    if (!hash || !(await verifyPassword(password, hash))) return this.#failure(link.id, 'password', meta);
 
     const secret = generateTotpSecret();
     return this.#orInvalid<StepResult>(INVALID, async () => {
       const stepToken = await withTx(this.#pool, async (c) => {
         await this.#lockUser(c, link.userId);
         await this.#links.setPendingTotp(c, link.id, secret);
-        return this.#links.beginStep(c, link.id, 'password');
+        return this.#links.beginStep(c, link.id, 'password', meta);
       });
       return this.#qr(link, secret, stepToken);
     });
   }
 
-  async totpComplete(token: string, stepToken: string, code: string): Promise<StepResult> {
-    return this.#completeEnrolment(token, 'totp_reset', 'totp', stepToken, code);
+  async totpComplete(token: string, stepToken: string, code: string, meta: RequestMeta): Promise<StepResult> {
+    return this.#completeEnrolment(token, 'totp_reset', 'totp', stepToken, code, meta);
   }
 
-  async passwordVerifyTotp(token: string, code: string): Promise<StepResult> {
+  async passwordVerifyTotp(token: string, code: string, meta: RequestMeta): Promise<StepResult> {
     const link = await this.#active(token, 'password_reset');
     if (!link) return INVALID;
     return this.#orInvalid<StepResult>(INVALID, () =>
@@ -125,9 +126,9 @@ export class RecoveryService {
         const user = await this.#lockUser(c, link.userId);
         const step = user.totp_secret_enc ? this.#matchCurrentTotp(link.userId, user.totp_secret_enc, code) : null;
         // A replayed code (step not after totp_last_step) counts like a wrong one.
-        if (step === null || step <= Number(user.totp_last_step)) return this.#failure(link.id, 'totp', c);
+        if (step === null || step <= Number(user.totp_last_step)) return this.#failure(link.id, 'totp', meta, c);
         await c.query('UPDATE users SET totp_last_step = $2 WHERE id = $1', [link.userId, step]);
-        return { kind: 'password_form', stepToken: await this.#links.beginStep(c, link.id, 'totp') };
+        return { kind: 'password_form', stepToken: await this.#links.beginStep(c, link.id, 'totp', meta) };
       }),
     );
   }
@@ -137,19 +138,20 @@ export class RecoveryService {
     stepToken: string,
     password: string,
     confirm: string,
+    meta: RequestMeta,
   ): Promise<StepResult | WeakResult> {
     const link = await this.#active(token, 'password_reset');
     if (!link) return INVALID;
-    if (isWeak(password, confirm)) return this.#weak(link, stepToken);
+    if (isWeak(password, confirm)) return this.#weak(link, stepToken, meta);
 
     const passwordHash = await hashPassword(password);
     const result = await this.#orInvalid<StepResult>(INVALID, () =>
       withTx(this.#pool, async (c): Promise<StepResult> => {
         await this.#lockUser(c, link.userId);
-        if (!(await this.#links.checkStep(c, link.id, stepToken))) return this.#failure(link.id, 'step_token', c);
+        if (!(await this.#links.checkStep(c, link.id, stepToken))) return this.#failure(link.id, 'step_token', meta, c);
         await c.query('UPDATE users SET password_hash = $2 WHERE id = $1', [link.userId, passwordHash]);
-        await this.#consume(c, link.id);
-        await this.#recordChange(c, link.userId, 'password');
+        await this.#consume(c, link.id, meta);
+        await this.#recordChange(c, link.userId, 'password', meta);
         return DONE;
       }),
     );
@@ -174,17 +176,17 @@ export class RecoveryService {
     return this.#orInvalid('invalid', async () => ((await this.#sendEmailCode(link)) ? 'sent' : 'too_soon'));
   }
 
-  async inviteVerifyCode(token: string, code: string): Promise<StepResult> {
+  async inviteVerifyCode(token: string, code: string, meta: RequestMeta): Promise<StepResult> {
     const link = await this.#active(token, 'invite');
     if (!link) return INVALID;
     return this.#orInvalid<StepResult>(INVALID, () =>
       withTx(this.#pool, async (c): Promise<StepResult> => {
         await this.#lockUser(c, link.userId);
-        if (!(await this.#links.useEmailCode(c, link.id, code))) return this.#failure(link.id, 'email_code', c);
+        if (!(await this.#links.useEmailCode(c, link.id, code))) return this.#failure(link.id, 'email_code', meta, c);
         // A repeated verification restarts (spec §4.2): an earlier password and pending secret are dropped.
         await c.query('UPDATE users SET password_hash = NULL WHERE id = $1', [link.userId]);
         await this.#links.clearPendingTotp(c, link.id);
-        return { kind: 'password_form', stepToken: await this.#links.beginStep(c, link.id, 'email_code') };
+        return { kind: 'password_form', stepToken: await this.#links.beginStep(c, link.id, 'email_code', meta) };
       }),
     );
   }
@@ -196,17 +198,18 @@ export class RecoveryService {
     stepToken: string,
     password: string,
     confirm: string,
+    meta: RequestMeta,
   ): Promise<StepResult | WeakResult> {
     const link = await this.#active(token, 'invite');
     if (!link) return INVALID;
-    if (isWeak(password, confirm)) return this.#weak(link, stepToken);
+    if (isWeak(password, confirm)) return this.#weak(link, stepToken, meta);
 
     const passwordHash = await hashPassword(password);
     const secret = generateTotpSecret();
     return this.#orInvalid<StepResult>(INVALID, async () => {
       const failed = await withTx(this.#pool, async (c): Promise<StepResult | undefined> => {
         await this.#lockUser(c, link.userId);
-        if (!(await this.#links.checkStep(c, link.id, stepToken))) return this.#failure(link.id, 'step_token', c);
+        if (!(await this.#links.checkStep(c, link.id, stepToken))) return this.#failure(link.id, 'step_token', meta, c);
         await c.query('UPDATE users SET password_hash = $2 WHERE id = $1', [link.userId, passwordHash]);
         await this.#links.setPendingTotp(c, link.id, secret);
         return undefined;
@@ -215,8 +218,8 @@ export class RecoveryService {
     });
   }
 
-  async inviteComplete(token: string, stepToken: string, code: string): Promise<StepResult> {
-    return this.#completeEnrolment(token, 'invite', 'all', stepToken, code);
+  async inviteComplete(token: string, stepToken: string, code: string, meta: RequestMeta): Promise<StepResult> {
+    return this.#completeEnrolment(token, 'invite', 'all', stepToken, code, meta);
   }
 
   async #active(token: string, purpose: LinkPurpose): Promise<ActiveLink | undefined> {
@@ -244,21 +247,21 @@ export class RecoveryService {
     return rows[0];
   }
 
-  async #consume(c: pg.PoolClient, linkId: string): Promise<void> {
-    if (!(await this.#links.consume(c, linkId))) throw new LinkNotActiveError(`link ${linkId} is not active`);
+  async #consume(c: pg.PoolClient, linkId: string, meta: RequestMeta): Promise<void> {
+    if (!(await this.#links.consume(c, linkId, meta))) throw new LinkNotActiveError(`link ${linkId} is not active`);
   }
 
-  async #failure(linkId: string, step: LinkStep, c?: pg.PoolClient): Promise<StepResult> {
-    const { invalidated, remaining } = await this.#links.recordFailure(linkId, step, c);
+  async #failure(linkId: string, step: LinkStep, meta: RequestMeta, c?: pg.PoolClient): Promise<StepResult> {
+    const { invalidated, remaining } = await this.#links.recordFailure(linkId, step, c, meta);
     return invalidated ? INVALID : { kind: 'retry', remaining };
   }
 
   // A weak password is not counted, but the step token is checked (and a wrong one counted) first.
-  async #weak(link: ActiveLink, stepToken: string): Promise<StepResult | WeakResult> {
+  async #weak(link: ActiveLink, stepToken: string, meta: RequestMeta): Promise<StepResult | WeakResult> {
     return this.#orInvalid<StepResult | WeakResult>(INVALID, () =>
       withTx(this.#pool, async (c): Promise<StepResult | WeakResult> => {
         await this.#lockUser(c, link.userId);
-        if (!(await this.#links.checkStep(c, link.id, stepToken))) return this.#failure(link.id, 'step_token', c);
+        if (!(await this.#links.checkStep(c, link.id, stepToken))) return this.#failure(link.id, 'step_token', meta, c);
         return { kind: 'weak', stepToken };
       }),
     );
@@ -276,18 +279,19 @@ export class RecoveryService {
     kind: ChangedKind,
     stepToken: string,
     code: string,
+    meta: RequestMeta,
   ): Promise<StepResult> {
     const link = await this.#active(token, purpose);
     if (!link) return INVALID;
     const result = await this.#orInvalid<StepResult>(INVALID, () =>
       withTx(this.#pool, async (c): Promise<StepResult> => {
         await this.#lockUser(c, link.userId);
-        if (!(await this.#links.checkStep(c, link.id, stepToken))) return this.#failure(link.id, 'step_token', c);
+        if (!(await this.#links.checkStep(c, link.id, stepToken))) return this.#failure(link.id, 'step_token', meta, c);
         const pending = await this.#links.openPendingTotp(c, link.id);
-        if (pending === undefined) return this.#failure(link.id, 'step_token', c);
+        if (pending === undefined) return this.#failure(link.id, 'step_token', meta, c);
         const step = matchTotpStep(pending, code);
         if (step === null) {
-          const failed = await this.#failure(link.id, 'new_totp', c);
+          const failed = await this.#failure(link.id, 'new_totp', meta, c);
           return failed.kind === 'retry' ? { ...failed, stepToken } : failed;
         }
         const plaintext = Buffer.from(pending, 'utf8');
@@ -302,8 +306,8 @@ export class RecoveryService {
           sealed,
           step,
         ]);
-        await this.#consume(c, link.id);
-        await this.#recordChange(c, link.userId, kind);
+        await this.#consume(c, link.id, meta);
+        await this.#recordChange(c, link.userId, kind, meta);
         return DONE;
       }),
     );
@@ -337,8 +341,8 @@ export class RecoveryService {
     }
   }
 
-  async #recordChange(c: pg.PoolClient, userId: string, kind: ChangedKind): Promise<void> {
-    await this.#audit.record({ userId, action: 'credential.change', result: 'ok', detail: { kind } }, c);
+  async #recordChange(c: pg.PoolClient, userId: string, kind: ChangedKind, meta: RequestMeta): Promise<void> {
+    await this.#audit.record({ ...meta, userId, action: 'credential.change', result: 'ok', detail: { kind } }, c);
   }
 
   // Called only after the transaction that changed the credential has committed.

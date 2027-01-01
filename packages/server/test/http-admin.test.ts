@@ -89,6 +89,9 @@ describe('HTTP admin API', () => {
       { method: 'POST', url: '/admin/master-key/rotate' },
       { method: 'POST', url: '/admin/root-key/rewrap' },
       { method: 'GET', url: '/admin/audit?limit=10' },
+      { method: 'POST', url: `/admin/projects/${projectId}/deploy-credentials`, payload: { label: 'by-dev' } },
+      { method: 'GET', url: `/admin/projects/${projectId}/deploy-credentials` },
+      { method: 'POST', url: `/admin/projects/${projectId}/deploy-credentials/${randomUUID()}/revoke` },
     ];
     for (const r of routes) {
       const res = await f.t.app.inject({ ...r, headers: bearer(accessToken) });
@@ -109,6 +112,75 @@ describe('HTTP admin API', () => {
     expect(rows[0]).toEqual({ users: 2, projects: 1, masters: 1, disabled: 0 });
     const links = await pool.query('SELECT count(*)::int AS n FROM account_links');
     expect(links.rows[0].n).toBe(0);
+
+    // One row per refusal, with the route's template. The requests without a token left none.
+    const denied = await pool.query(
+      `SELECT user_id, project_id, result, ip, client, detail FROM audit_log WHERE action = 'admin.denied' ORDER BY id`,
+    );
+    expect(denied.rows).toEqual(
+      routes.map((r) => ({
+        user_id: dev.id,
+        project_id: null,
+        result: 'denied',
+        ip: '127.0.0.1',
+        client: 'unknown',
+        detail: { method: r.method, route: templateOf(r.url) },
+      })),
+    );
+  });
+
+  // The path as the server registered it: no id and no query.
+  function templateOf(url: string): string {
+    return url
+      .replace(/\?.*$/, '')
+      .replace(/(\/users)\/[0-9a-f-]{36}/, '$1/:id')
+      .replace(/(\/projects)\/[0-9a-f-]{36}/, '$1/:id')
+      .replace(/(\/members)\/[0-9a-f-]{36}/, '$1/:userId')
+      .replace(/(\/deploy-credentials)\/[0-9a-f-]{36}/, '$1/:credentialId')
+      .replace(/(\/keys)\/\d+/, '$1/:version');
+  }
+
+  test('refused admin requests are recorded up to a limit per user, and are refused past it too', async () => {
+    const f = await setup({ config: { tokenRateLimitPerMin: 3 } });
+    const [one, two] = [await f.t.createUser('developer'), await f.t.createUser('developer')];
+    const tokens = [(await f.t.loginAs(one)).accessToken, (await f.t.loginAs(two)).accessToken];
+    const rows = async (userId: string) => {
+      const { rows } = await f.t.deps.pool.query(
+        `SELECT count(*)::int AS n FROM audit_log WHERE action = 'admin.denied' AND user_id = $1`,
+        [userId],
+      );
+      return rows[0].n;
+    };
+    for (let i = 0; i < 5; i++) {
+      const res = await f.t.app.inject({ method: 'GET', url: '/admin/users', headers: bearer(tokens[0]!) });
+      expect(res.statusCode).toBe(403);
+    }
+    expect(await rows(one.id)).toBe(3);
+    const other = await f.t.app.inject({ method: 'GET', url: '/admin/projects', headers: bearer(tokens[1]!) });
+    expect(other.statusCode).toBe(403);
+    expect(await rows(two.id)).toBe(1);
+    // The administrator's own requests do not count.
+    for (let i = 0; i < 5; i++) expect((await f.req('GET', '/admin/users')).statusCode).toBe(200);
+  });
+
+  test('user emails and project names with control characters are 400', async () => {
+    const f = await setup();
+    for (const c of ['\u0000', '\u0007', '\n', '\u007f', '\u009b']) {
+      const label = `U+${c.charCodeAt(0).toString(16)}`;
+      const user = await f.req('POST', '/admin/users', { email: `a${c}b@test.local`, role: 'developer' });
+      expect(user.statusCode, label).toBe(400);
+      const project = await f.req('POST', '/admin/projects', { name: `a${c}b` });
+      expect(project.statusCode, label).toBe(400);
+      expect(project.json().error, label).toBe('BAD_REQUEST');
+    }
+    const { rows } = await f.t.deps.pool.query(
+      'SELECT (SELECT count(*)::int FROM users) AS users, (SELECT count(*)::int FROM projects) AS projects',
+    );
+    expect(rows[0]).toEqual({ users: 1, projects: 0 });
+    // Whitespace around the name is cut off first, as before.
+    expect((await f.req('POST', '/admin/projects', { name: '\t이름 하나\n' })).statusCode).toBe(201);
+    const listed = await f.req('GET', '/admin/projects');
+    expect(listed.json<Array<{ name: string }>>().map((p) => p.name)).toEqual(['이름 하나']);
   });
 
   test('create user returns an invite url and lists the user as pending', async () => {

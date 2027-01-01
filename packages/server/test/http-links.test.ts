@@ -475,6 +475,56 @@ describe('HTTP link pages', () => {
     return [totp, password, step, step2, key, keyCode, code, TEST_PASSWORD, NEW_PASSWORD, 'short pw', 'forged-step-token-value'];
   }
 
+  test('audit rows of link actions carry the address of the request', async () => {
+    const { t, user } = await start();
+    const from = '203.0.113.7';
+    const use = (token: string, path: string, fields: Record<string, string> = {}) =>
+      t.app.inject({
+        method: 'POST',
+        url: `/links/${token}/${path}`,
+        remoteAddress: from,
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        payload: new URLSearchParams(fields).toString(),
+      });
+
+    await lock(t, user);
+    expect((await use(await issue(t, user, 'unlock'), 'unlock')).statusCode).toBe(200);
+
+    const password = await issue(t, user, 'password_reset');
+    const step = stepOf((await use(password, 'password/verify', { code: totpCode(user.totpSecret) })).body);
+    // Weak password with a wrong step token, then a wrong step token: both counted on the link.
+    await use(password, 'password/complete', { step: 'forged', password: 'short', confirm: 'short' });
+    await use(password, 'password/complete', { step: 'forged', password: NEW_PASSWORD, confirm: NEW_PASSWORD });
+    const done = await use(password, 'password/complete', { step, password: NEW_PASSWORD, confirm: NEW_PASSWORD });
+    expect(done.statusCode).toBe(200);
+
+    const totp = await issue(t, user, 'totp_reset');
+    const qr = await use(totp, 'totp/verify', { password: NEW_PASSWORD });
+    await use(totp, 'totp/complete', { step: 'forged', code: '000000' });
+    const key = keyOf(qr.body);
+    const enrolled = await use(totp, 'totp/complete', { step: stepOf(qr.body), code: totpCode(key) });
+    expect(enrolled.statusCode).toBe(200);
+
+    const dead = await issue(t, user, 'password_reset');
+    for (let i = 0; i < 5; i++) await use(dead, 'password/verify', { code: 'no' });
+
+    await t.deps.mail.idle();
+    // The others are the server's own: the first key, the links issued above and the mails it sent.
+    const { rows } = await t.deps.pool.query(
+      `SELECT action, result, ip, client, count(*)::int AS n FROM audit_log
+        WHERE action NOT IN ('master_key.create', 'link.issue', 'mail.send') GROUP BY action, result, ip, client ORDER BY action, result`,
+    );
+    const row = { ip: from, client: 'unknown' };
+    expect(rows).toEqual([
+      { action: 'account.unlock', result: 'ok', ...row, n: 1 },
+      { action: 'credential.change', result: 'ok', ...row, n: 2 },
+      { action: 'link.invalidate', result: 'ok', ...row, n: 1 },
+      { action: 'link.use', result: 'ok', ...row, n: 3 },
+      { action: 'link.verify', result: 'denied', ...row, n: 8 },
+      { action: 'link.verify', result: 'ok', ...row, n: 2 },
+    ]);
+  });
+
   test('logs never contain the link token or form fields', async () => {
     const lines: string[] = [];
     const { t, user } = await start({
