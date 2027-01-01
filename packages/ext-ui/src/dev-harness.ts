@@ -14,7 +14,7 @@ import { HEADER_LENGTH, TAG_LENGTH, encryptPath, isEncrypted, parseHeader, zeroi
 import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
 import { type HistorySummary, UI_GIT, UI_REPO, WS, WS_EXTENSION_ID, isEncryptedName, type PingResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
-import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs } from './container.js';
+import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs, reloadCanceled } from './container.js';
 import { GIT_EMPTY_HOOKS } from './container-window.js';
 import { untitledDrafts } from './end-session.js';
 import { valueEquals, variableEquals } from './dev-debug.js';
@@ -2200,7 +2200,10 @@ class Harness {
     if (accountName !== undefined && this.current !== undefined) {
       this.current.account = { name: accountName, value: await this.loadAccount(accountName) };
     }
-    await vscode.commands.executeCommand(id);
+    await vscode.commands.executeCommand(id).then(undefined, (err: unknown) => {
+      // The reload cancels the command that asked for it, and this host can still run to see that: a switch, not a failure.
+      if (id !== 'workbench.action.reloadWindow' || !reloadCanceled(err)) throw err;
+    });
     return { ok: !this.errorShown(), id };
   }
 

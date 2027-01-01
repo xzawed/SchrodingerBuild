@@ -101,7 +101,7 @@ node scripts/e2e/onprem.mjs heartbeat <account>
   - 창을 바꾸는 중지(`stopEditing`·`endNow`)는 이어 받은 창이 저장된 상태로 다시 판정한다. 그 세션 기록이 0.7초 동안 없으면 통과, 아니면 `NotStopped`다(로그 `phase: resumed`, `m3b.mjs`가 실패로 센다). 끝내기 흐름의 "머묾"(컨테이너가 지워졌는지 확인하지 못함)은 기록을 남긴 채 창을 바꾸므로, 앞 창은 기다리는 중에 확장 호스트가 내려가 판정하지 못할 수 있다(Grok 검토).
   - 창이 열릴 때도 하네스는 전역 상태 전체가 0.7초 동안 바뀌지 않을 때까지(최대 3초) 기다린 뒤 진행 기록을 읽고 쓴다(로그 `stateSettle`). 제품이 창을 열며 쓰는 값(끝 안내 지우기)의 늦은 알림 사이에 하네스가 쓰면 옛 값이 저장된다. VS Code 1.144.0의 후속 실측에서 마지막 `stopEditing`을 이어 받은 로컬 창이 지운 `pending`이 `done`과 함께 다시 저장됐다.
   - M13 VS Code 1.150.0 E5(2026-12-18)에서는 쓴 값이 사라졌다. `stopEditing`을 이어 받은 로컬 창이 0.7초 조용함을 확인한 뒤 진행 위치 83과 `pending`(82 `startEditing`)을 쓰고 시작했는데, 19초 뒤 열린 컨테이너 창은 진행 위치 82와 빈 `pending`을 읽었다. 그래서 오지 않을 로컬 창을 기다렸다(`waitingForWindow`). 그때는 드라이버를 멈추고 `close-editor`로 편집기를 닫은 뒤(컨테이너는 생존 시한에 끝난다), 큐가 `schrodinger.yml`을 바꿔 둔 채이므로 새 클론에서 그 시나리오부터 다시 잰다.
-- 창을 바꾸는 단계(`startEditing`·`stopEditing`) 뒤에는 다음 창의 확장 호스트가 진행 위치(`globalState`의 `sbuild.dev/progress`)부터 이어 간다. 창을 바꾼 단계(`sbuild.dev/pending`)보다 앞으로는 돌아가지 않는다(`resumeAt`). 2026-11-29 B11에서 클론 없이 뜬 창은 그 단계(10)는 읽고 진행 위치는 옛값(9)을 읽어, 오지 않을 컨테이너 창을 기다렸다.
+- 창을 바꾸는 단계(`startEditing`·`stopEditing`, 창 다시 불러오기) 뒤에는 다음 창의 확장 호스트가 진행 위치(`globalState`의 `sbuild.dev/progress`)부터 이어 간다. 창을 바꾼 단계(`sbuild.dev/pending`)보다 앞으로는 돌아가지 않는다(`resumeAt`). 2026-11-29 B11에서 클론 없이 뜬 창은 그 단계(10)는 읽고 진행 위치는 옛값(9)을 읽어, 오지 않을 컨테이너 창을 기다렸다.
 - 단계 기록의 `type`·`index`·`step`·`durationMs`·`messages`는 하네스의 것이다. 결과에 같은 이름이 있어도 덮지 않는다(`stepRecord`). 문자열은 `dev-log.ts`의 거름을 지난다. 32자 이상 이어진 영숫자·`_`·`-`는 토큰으로 보고 `[redacted]`가 되므로 `label`은 그보다 짧게 짓는다(`dev-queue.test.ts`가 모든 큐를 본다).
 - `waitFor` `{ "kind": "wsEngineRunning" }`은 그 창에서 `WS.start`가 끝난 뒤에만 참이다. 초기 적재 중에는 기다린다.
 - M13: `startEditing`의 `expectStop`(대상 환경 멈춤 아홉과 `projectConfigUnreadable`·`projectConfigInvalid` 중 하나)은 그 멈춤 알림을 오류로 치지 않는다. 그 알림의 답이 `open`(단추)이면 창이 바뀌고 세션이 남아야 하고, 아니면(기본 `dismiss`) 창이 바뀌지 않고 세션이 0.7초 동안 없어야 통과다(설계 A2). 결과에 `stopShown`이 붙는다. 다른 오류 알림은 그대로 `ErrorShown`이고, 그 알림이 없으면 `NoStop`, 닫았는데 시작됐으면 `StartedAnyway`다(`startStepResult`). 로컬 창의 `command` `sbuild.startEditingWithoutTarget`(대상 환경 없이 편집 시작)은 `startEditing`처럼 창을 바꾸는 단계다(`switchesWindow`). 창을 바꾸는 단계가 진행 위치를 미리 남기므로, 명령이 창을 바꾸는 중에 확장 호스트가 내려가도 다음 창이 그 단계를 다시 돌리지 않는다.
@@ -788,10 +788,11 @@ node scripts/e2e/m3b.mjs agent-host-watch --clone "$env:TEMP\sbuild-e2e\m3b\clon
 | 큐 | 큐가 하는 일 | 밖에서 할 일 | 판정 |
 |---|---|---|---|
 | `queue-reload.json` | 가져오고 끝낸 뒤 둘째 세션을 연다. `r/a`–`r/e.txt`를 쓰고 호스트 커밋 둘을 만든다(둘째 커밋은 `a`, `e`를 고치고 `b`를 지운다). `reload-ready`를 남기고 창을 다시 불러온다 | 옛 확장 호스트가 끝난 뒤, 새 엔진이 뜨기 전에: 컨테이너에서 `c`를 `c2`로 고치고 `d`를 지우고 `e`를 `e3`으로 고친다. 클론에서 `git reset --hard HEAD~1` | 저장소만 바뀐 `a`, `b`는 저장소의 내용, 작업 공간만 바뀐 `c`, `d`는 작업 공간의 내용이고 사본이 없다. 양쪽이 바뀐 `e`만 사본 하나다. 바뀐 것 없이 다시 불러오면 `treeDigest`가 같다 |
-| `queue-reattach-start.json`, `queue-reattach.json` | 앞의 것: `r/f`, `r/g.txt`를 커밋하고 `reattach-ready`를 남긴다. 뒤의 것: 남은 컨테이너에 다시 연결한다 | `reattach-ready` 뒤 `kill-editor`, 컨테이너에서 `f`를 `f2`로 고치고 `g`를 지움, 클론에서 `git reset --hard HEAD~1`. 2분을 넘기고 5분을 넘기지 않게 뒤의 큐를 띄운다(`LIVE_PING_AGE_SEC`, 감시의 기한) | `f`는 `f2`, `g`는 없음, 사본 0 |
+| `queue-reattach-start.json`, `queue-reattach.json` | 앞의 것: `r/f`, `r/g.txt`를 커밋하고 `reattach-ready`를 남긴다. 뒤의 것: 남은 컨테이너에 다시 연결한다 | `reattach-ready` 뒤 `kill-editor`, 컨테이너에서 `f`를 `f2`로 고치고 `g`를 지움, 클론에서 `git reset --hard HEAD~1`. 편집기를 끝낸 때부터 2분을 넘기고 4분을 넘기지 않게 뒤의 큐를 띄운다(`LIVE_PING_AGE_SEC`, 감시의 기한 290초) | `f`는 `f2`, `g`는 없음, 사본 0 |
 | `queue-task-limit.json` | 컨테이너 안에서 작업 수를 한도까지 채운다 | 없음. `docker stats`의 PIDs가 한도에 닿았는지 본다 | 세션이 `endNotice.forwarding_unchecked`로 끝나고 컨테이너가 지워진다. 채우기 전에 저장한 파일은 클론에 있다 |
 
 - `queue-reload.json`과 `queue-reattach.json`의 `e01-*` 단계는 컨테이너의 모든 프로세스의 `CapEff`, `NoNewPrivs`와 작업 수 한도를 본다. 값은 `packages/ext-ui/src/run-flags.json`의 권한 목록에서 나온다. 목록을 바꾸면 큐의 값도 바꾼다.
+- 사본의 수와 `treeDigest`는 큐가 판정하지 않는다. `conflictCopies`는 수와 해시를, `treeDigest`는 값을 로그에 적기만 하고 늘 통과한다. 드라이버가 통과로 끝나도 표의 사본 수와 두 `treeDigest`가 같은지는 로그에서 본다. `queue-reattach.json`은 앞 큐가 남긴 `r/a`, `r/d.txt`의 해시도 본다.
 - 밖에서 고친 때가 새 엔진이 뜨기 전인지는 로그의 `workspaceStarted` 시각과 견준다. 뒤였으면 그 회차는 버린다.
 - `editUnsaved`의 내용은 1초 뒤 자동 저장으로 클론에 들어간다. 한도까지 채우는 회차에서 임시본 수가 0이면 정상이다.
 
