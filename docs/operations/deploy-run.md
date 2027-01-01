@@ -36,6 +36,8 @@ sudo install -m 0644 <받은 파일>.sbx /srv/app/app.sbx
 
 `docker` 그룹에 든 계정은 **그 기계의 root와 같은 힘**을 가진다. root나 그 그룹에 든 사람은 비밀과 실행 중인 평문을 볼 수 있다. 가능하면 이 일만 하는 서버를 쓴다.
 
+첫 시작은 이미지 둘을 만든다. 도우미 이미지의 베이스(`node`)와 실행 Dockerfile의 베이스를 받으므로, 이 서버가 그 레지스트리에 닿아야 한다. 그 뒤에는 CLI를 올렸거나 다른 tarball로 다시 설치했거나, 실행 Dockerfile이 바뀐 봉인 파일을 넣었을 때만 다시 닿으면 된다. 닿지 못하는 서버에는 다른 PC에서 만든 이미지를 옮긴다([`offline-mirror.md`](offline-mirror.md) "`sbuild build`·`test`·`run`의 이미지").
+
 비밀은 root만 읽는 파일로 넣는다(bash). 먼저 폴더를 만든다.
 
 ```sh

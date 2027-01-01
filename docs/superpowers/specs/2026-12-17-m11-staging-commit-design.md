@@ -130,7 +130,7 @@ M11은 이 일을 컨테이너 창 안에서 끝내게 한다. 편집기에 익�
 5. 진행 중인 작업을 다시 읽고(2와 같은 판단), 인덱스를 빠짐없이 새로 읽는다: `git ls-files -u -z`(충돌 단계)와 `git --no-replace-objects diff-index --cached --raw -z --no-abbrev --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --ita-invisible-in-index <HEAD 또는 빈 트리>`(HEAD ↔ 인덱스의 모든 변경. `--ita-invisible-in-index`가 없으면 추가 예정 항목이 빈 blob의 `A`로 나와 상태의 `.A`와 요약값이 어긋난다. `git commit`은 추가 예정 항목을 커밋하지 않는다(2026-12-17 사전 측정, git 2.56). `--cached`는 트리와 인덱스만 견주므로 하위 모듈의 gitlink ID 변경과 링크도 나오지만 하위 모듈 안에서 git을 돌리지 않는다. S1에서 표식으로 확인한다). 충돌 단계가 있으면 `conflicts`다. 이 읽기를 확인의 맨 끝, `git commit` 바로 앞에 둔다(8장 L8의 틈을 줄인다).
 6. 그 변경 가운데 상태 목록이 담지 않는 것이 있으면 `hidden`이다: 링크와 하위 모듈(모드 `120000`·`160000`), 경로가 암호화된 이름이 아닌 것(`isEncryptedRepoPath`), 엔진 임시 이름(`.sbtmp-`). 호스트에서 스테이징해 둔 이런 항목은 컨테이너 창이 보여 줄 수 없으므로, 보여 주지 않은 것을 커밋하지 않기 위해 거절한다(3.3). 진행 중인 작업이 없는데 변경이 없으면 `nothing-staged`다.
 7. 그 변경으로 만든 `stagedDigest`가 컨테이너가 보낸 값과 같다(아니면 `changed`). 컨테이너는 화면에 보인 상태의 스테이징된 항목으로 같은 값을 만든다(5.4).
-8. `git --no-replace-objects commit --quiet --no-verify -F -`(메시지는 표준 입력, 명령 인자에 넣지 않는다)를 부른다. 메시지 정리는 git의 기본값(편집기 없이 `-F`면 `whitespace`: `#`로 시작하는 줄도 남는다)이다. 병합이고 메시지가 비었으면 `git --no-replace-objects commit --quiet --no-verify --no-edit --cleanup=strip`이다. git의 `MERGE_MSG`를 쓰되, 그 안의 `# Conflicts:` 주석 줄(암호화된 경로가 든다)을 뺀다. 시간 상한은 120초다.
+8. `git --no-replace-objects commit --quiet --no-verify -F -`(메시지는 표준 입력, 명령 인자에 넣지 않는다)를 부른다. 메시지 정리는 git의 기본값(편집기 없이 `-F`면 `whitespace`: `#`로 시작하는 줄도 남는다)이다. 병합이고 메시지가 비었으면 `git --no-replace-objects commit --quiet --no-verify --no-edit --cleanup=strip`이다. git의 `MERGE_MSG`를 쓰되, 그 안의 `# Conflicts:` 주석 줄(암호화된 경로가 든다)을 뺀다. 시간 상한은 120초다. **[2026-12-27 덧붙임]** 메시지가 있는 커밋에 `--cleanup=whitespace`와 `-c i18n.commitEncoding=UTF-8`을 붙인다. 호스트의 `commit.cleanup`이 `strip`이면 `#`로 시작하는 줄이 빠지거나 커밋이 실패하고, `i18n.commitEncoding`이 다른 값이면 UTF-8로 보낸 메시지에 그 인코딩 이름이 붙기 때문이다(git 2.56으로 실측). 메시지가 빈 병합 커밋에는 인코딩을 붙이지 않는다. `MERGE_MSG`는 호스트에서 그 설정대로 적힌 글이라, UTF-8이라고 알리면 git이 UTF-8이 아닌 바이트를 Latin-1로 여겨 다시 쓴다(같은 실측).
 9. 성공하면 `git rev-parse --verify HEAD`로 새 커밋 ID를 읽고, `git symbolic-ref -q HEAD`로 브랜치 위인지 본다. 돌려주는 것은 커밋 ID와 분리된 HEAD인지다.
 
 - 인덱스 읽기(5)와 `git commit` 사이(프로세스 하나를 띄우는 동안)에 사용자의 호스트 git이 인덱스를 바꾸는 경우는 막지 못한다(8장 L8). `git commit`은 그 틈에 더해진 링크나 평문 이름을 거절하지 않는다.
@@ -310,7 +310,7 @@ Cursor와 VS Code에서 각각, 온프레미스 서버(`onprem.mjs`)와 격리 �
 - **L4 진행 중인 작업:** rebase, cherry-pick, revert 중에는 컨테이너 창에서 스테이징도 커밋도 하지 않는다. 호스트에서 마무리한다. 병합은 컨테이너 창에서 커밋하지만, 병합 중의 스테이징 풀기는 호스트에서 한다.
 - **L5 부르는 쪽:** 컨테이너 창의 다른 확장도 세 명령을 부를 수 있다(M4 L5). 커밋은 매번 알린다. 요약값은 부르는 쪽이 만드는 것이라 막음이 아니라 "보여 준 그대로"를 위한 확인이다.
 - **L6 짝은 묶음 안에서만:** 지움과 새 파일 가운데 하나만 스테이징하면 짝이 풀려 두 묶음에 따로 보인다.
-- **L7 호스트 설정과 서명:** 작성자와 메시지 정리는 호스트 git 설정을 따른다. 서명을 켠 사용자는 컨테이너 창에서 커밋할 수 없다(`signing`). 서명 커밋은 호스트에서 한다.
+- **L7 호스트 설정과 서명:** 작성자와 메시지 정리는 호스트 git 설정을 따른다. 서명을 켠 사용자는 컨테이너 창에서 커밋할 수 없다(`signing`). 서명 커밋은 호스트에서 한다. **[2026-12-27 덧붙임]** 컨테이너 창에서 보낸 메시지의 정리와 인코딩은 이제 호스트 설정을 따르지 않는다. git의 병합 메시지는 인코딩만 호스트 설정을 따른다(5.3 커밋 8). 작성자는 그대로다. 호스트 설정의 작성자 이름이 UTF-8이 아닌 인코딩으로 적혀 있으면, 메시지를 보낸 커밋에서 그 이름이 깨진다(git 2.56으로 실측).
 - **L8 확인과 커밋 사이:** 마지막 인덱스 읽기와 `git commit` 사이(git 프로세스 하나를 띄우는 시간)에 호스트 git이 인덱스를 바꾸면 그것이 커밋된다. 잠금을 그사이 잡아 둘 방법이 git에 없다.
 - **L9 메시지 초안:** 메시지 칸의 글(커밋하지 않은 초안 포함)은 편집기가 호스트의 작업 공간 상태 DB에 남긴다. 칸을 비워도 SQLite의 옛 페이지에 남을 수 있다.
 - **L10 숨은 스테이징 항목:** 호스트에서 스테이징한 링크, 하위 모듈, 평문 이름 파일이 인덱스에 있으면 컨테이너 창에서 커밋하지 않는다(`hidden`). 호스트에서 커밋한다.
@@ -328,7 +328,7 @@ Cursor와 VS Code에서 각각, 온프레미스 서버(`onprem.mjs`)와 격리 �
 - 명령: 컨테이너 `sbuild.git.stage`·`unstage`·`stageAll`·`unstageAll`·`commit`(명령 팔레트에 보이지 않음), 호스트 `sbuild.ui.git.stage`·`unstage`·`commit`. 묶음 ID는 `conflicts`·`staged`·`changes`·`untracked`(이 순서).
 - 상한: 한 호출의 경로 합 `MAX_WRITE_PATHS = 10_000`, 메시지 `MAX_COMMIT_MESSAGE_BYTES = 65_536`, 호스트 쓰기의 git `WRITE_TIMEOUT_MS = 120_000`, 컨테이너의 세 명령 대기 `GIT_WRITE_TIMEOUT_MS = 150_000`. 스테이징된 짝의 읽기 상한은 지운 쪽 256, 새 쪽 1024(M10과 같음).
 - 정착: 스테이징 전에 경로마다 엔진 큐의 `settlePath`로 확인한다(지움과 짝의 옛 경로는 `absent`, 그 밖은 `file`일 때만 보냄). 저장과 확인은 경로마다 세션이 살아 있는지 본다(PR #260의 Cursor Bugbot).
-- 정리: 메시지가 있으면 `commit --no-verify -F -`(git 기본 정리), 병합이고 메시지가 공백뿐이면 `--no-edit --cleanup=strip`.
+- 정리: 메시지가 있으면 `commit --no-verify -F -`(git 기본 정리), 병합이고 메시지가 공백뿐이면 `--no-edit --cleanup=strip`. **[2026-12-27 덧붙임]** 앞의 것에도 `--cleanup=whitespace`를 적고 `-c i18n.commitEncoding=UTF-8`을 붙인다(5.3 커밋 8).
 - 알림: 호스트 `gitCommitted`(info, 분리된 HEAD면 warn), `gitCommitFailed`(warn), `gitStageIncomplete`(warn). 글은 고정 문구, 커밋 ID 7자, 개수뿐이다(`commitNotice`).
 
 ## 10. 요청자 결정

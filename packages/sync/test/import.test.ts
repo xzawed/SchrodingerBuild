@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { join } from 'node:path';
@@ -290,6 +291,57 @@ test('a file that grew past the byte limit since the first pass is skipped', asy
 
   expect(result).toEqual({ files: 1, bytes: 5, ignored: 0, skipped: 1 });
   expect(await listTree(pair.ws)).toEqual(['a.txt']);
+});
+
+/** Imports `a.txt` and `sub/b.txt`, with `change` made to the source after the first pass and before the first file is read. */
+async function importChanged(change: (source: string, outside: string) => Promise<unknown>) {
+  const { pair, source } = await setup({ 'a.txt': 'aaaaa', 'sub/b.txt': 'bbbbb' });
+  const outside = await tmpDir();
+  await putPlain(outside, 'b.txt', 'outside\n');
+  let changed = false;
+  const open = (async (...args: unknown[]) => {
+    if (!changed) {
+      changed = true;
+      await change(source, outside);
+    }
+    return (nodeFs.open as (...a: unknown[]) => Promise<unknown>)(...args);
+  }) as SyncFs['open'];
+  const result = await importTree({ sourceRoot: source, workspaceRoot: pair.ws, repoRoot: pair.repo, fs: { ...nodeFs, open } });
+  return { result, tree: await listTree(pair.ws) };
+}
+
+const LEFT_OUT = { result: { files: 1, bytes: 5, ignored: 0, skipped: 1 }, tree: ['a.txt'] };
+
+test.each([
+  ['is gone', (source: string) => fsp.rm(join(source, 'sub'), { recursive: true })],
+  [
+    'became a folder',
+    async (source: string) => {
+      await fsp.unlink(join(source, 'sub', 'b.txt'));
+      await fsp.mkdir(join(source, 'sub', 'b.txt'));
+    },
+  ],
+  [
+    'is below a folder that became a link',
+    async (source: string, outside: string) => {
+      await fsp.rm(join(source, 'sub'), { recursive: true });
+      // A junction needs no privilege on Windows; elsewhere the type is ignored.
+      await fsp.symlink(outside, join(source, 'sub'), 'junction');
+    },
+  ],
+])('a file that %s since the first pass is skipped', async (_what, change) => {
+  expect(await importChanged(change)).toEqual(LEFT_OUT);
+});
+
+test.skipIf(process.platform === 'win32').each([
+  ['a link', (path: string, outside: string) => fsp.symlink(join(outside, 'b.txt'), path)],
+  ['a pipe nobody writes to', async (path: string) => void execFileSync('mkfifo', [path])],
+])('a file that became %s since the first pass is skipped, neither followed nor waited for', async (_what, make) => {
+  const swapped = await importChanged(async (source, outside) => {
+    await fsp.unlink(join(source, 'sub', 'b.txt'));
+    await make(join(source, 'sub', 'b.txt'), outside);
+  });
+  expect(swapped).toEqual(LEFT_OUT);
 });
 
 test.skipIf(process.platform === 'win32')('a symlinked .gitignore is not applied, as in IgnoreRules.reload', async () => {
