@@ -84,13 +84,13 @@ const parentRel = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/')
 const lastSegment = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const isGone = (err: unknown) => ['ENOENT', 'ENOTDIR'].includes(errorCode(err) ?? '');
 
-/** `at`: the time before `st` was read. */
+/** `at`: a time before the content was read. */
 export function settledLook(st: Stats, plainHash: string, at: number): Look | undefined {
   if (at - st.ctimeMs <= SETTLED_MS) return undefined;
   return { plainHash, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino };
 }
 
-const sameLook = (look: Look, st: Stats) =>
+export const sameLook = (look: Look, st: Stats) =>
   look.size === st.size && look.mtimeMs === st.mtimeMs && look.ctimeMs === st.ctimeMs && look.ino === st.ino;
 
 export class UnwrittenScan {

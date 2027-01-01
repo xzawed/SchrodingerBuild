@@ -134,6 +134,18 @@ test('once the keys are gone no further file begins', async () => {
   expect(s.drafts.writeSaved).toHaveBeenCalledTimes(8);
 });
 
+test('a file that was being written when the keys went counts once its record is there', async () => {
+  const s = setup({
+    unwritten: async () => counted(Array.from({ length: 16 }, (_, i) => file(`${i}.txt`))),
+    // Two rounds of eight: the second one ends 200 ms after the keys have gone.
+    writeSaved: async () => (await sleep(END_STEP.filesMs / 2 + 100), 'written'),
+  });
+  const { result, tookMs } = await run(s.deps);
+  expect(s.at.get('keys')).toBe(END_STEP.filesMs);
+  expect(result.files).toEqual({ kept: 16, lost: 0 });
+  expect(Math.round(tookMs)).toBe(END_STEP.filesMs + 200);
+});
+
 test('a step that begins late has that much less time for everything', async () => {
   const s = setup({
     editors: ['a', 'b'].map((name) => ({ plainRel: name, text: 'typed' })),
@@ -146,7 +158,8 @@ test('a step that begins late has that much less time for everything', async () 
   expect(s.at.get('flush')).toBe(END_STEP.editorsMs - 2_500);
   expect(s.engine.flushWorkspace.mock.calls[0][0].timeoutMs).toBe(END_STEP.flushMs - END_STEP.editorsMs);
   expect(s.at.get('dispose')).toBe(END_STEP.flushMs - 2_500);
-  expect(Math.round(tookMs)).toBe(END_STEP.filesMs - 2_500);
+  expect(s.at.get('keys')).toBe(END_STEP.filesMs - 2_500);
+  expect(Math.round(tookMs)).toBe(END_STEP.filesMs - 2_500 + 500);
 });
 
 test('without the host: no flush, the first saved file starts within 1 s, and the keys go by the shorter limit', async () => {
@@ -154,7 +167,9 @@ test('without the host: no flush, the first saved file starts within 1 s, and th
   const { result, tookMs } = await run(s.deps);
   expect(s.engine.flushWorkspace).not.toHaveBeenCalled();
   expect(s.at.get('file a.txt')).toBeLessThan(1_000);
-  expect(tookMs).toBeLessThanOrEqual(NO_HOST_STEP.filesMs + 5);
+  expect(s.at.get('keys')).toBeLessThanOrEqual(NO_HOST_STEP.filesMs + 5);
+  // The editor gives a closing window 4.9 s (spike S4).
+  expect(tookMs).toBeLessThanOrEqual(4_500);
   expect(s.log.at(-1)).toBe('keys');
   expect(result.files).toEqual({ kept: 1, lost: 1 });
 });
@@ -171,12 +186,13 @@ test.each([
   ['a dispose', { dispose: () => never<void>() }, { kept: 0 }, END_STEP.filesMs],
   ['a count', { unwritten: () => never<Unwritten>() }, { kept: 0 }, END_STEP.filesMs],
   ['a vault pass', { seal: () => never<Seal>() }, { kept: 2 }, END_STEP.filesMs],
-  ['a draft write', { writeSaved: (f: SavedFile) => (f.plainRel === 'a.txt' ? never<SavedOutcome>() : Promise.resolve('written' as const)) }, { kept: 1, lost: 1 }, END_STEP.filesMs],
+  // The answer waits half a second for it, the keys do not.
+  ['a draft write', { writeSaved: (f: SavedFile) => (f.plainRel === 'a.txt' ? never<SavedOutcome>() : Promise.resolve('written' as const)) }, { kept: 1, lost: 1 }, END_STEP.filesMs + 500],
 ])('%s that never returns: the keys go by 12 s, and the answer says what is known', async (_what, over, files, endedAt) => {
   const s = setup({ unwritten: async () => counted([file('a.txt'), file('b.txt')]), ...over });
   const { result, tookMs } = await run(s.deps);
   expect(result.files).toEqual(files);
-  expect(s.at.get('keys')).toBeLessThanOrEqual(endedAt + 5);
+  expect(s.at.get('keys')).toBeLessThanOrEqual(Math.min(endedAt, END_STEP.filesMs) + 5);
   expect(tookMs).toBeLessThanOrEqual(endedAt + 5);
   expect(s.engine.dispose).toHaveBeenCalledTimes(1);
   expect(s.log.indexOf('dispose')).toBeLessThan(s.log.indexOf('keys'));
