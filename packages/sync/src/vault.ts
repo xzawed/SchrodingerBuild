@@ -14,6 +14,7 @@ import {
 } from './fs-util.js';
 import type { KeyRing } from './keyring.js';
 import { RECORD_OVERHEAD_BYTES, RecordError, isSafeRecordPath, openRecord, sealRecord } from './sealed.js';
+import { type Look, sameLook, settledLook } from './unwritten.js';
 
 export const DEFAULT_VAULT_EXCLUDES: readonly string[] = [
   '.venv',
@@ -105,8 +106,10 @@ export interface VaultHost {
 interface VaultEntry {
   fileName: string;
   size: number;
-  /** NaN for a taken-over record that has not been compared with its file yet. */
-  mtimeMs: number;
+  /** The file when it held this content, if its times can be trusted: while they stay, it is not read again. */
+  look?: Look;
+  /** A taken-over record that has not been compared with its file yet. */
+  unseen?: true;
   hash: string;
   version: number;
 }
@@ -119,8 +122,6 @@ function isDamaged(err: RecordError | DecryptionError, data: Buffer): boolean {
   if (err instanceof DecryptionError) return err.code === 'TAMPERED';
   return err.code === 'NOT_ENCRYPTED' && unreadableCode(data) === 'NOT_ENCRYPTED';
 }
-
-const neverCompared = (entry: VaultEntry) => Number.isNaN(entry.mtimeMs);
 
 const joinRel = (dir: string, name: string) => (dir === '' ? name : `${dir}/${name}`);
 const isUnder = (path: string, dir: string) => dir === '' || path.startsWith(`${dir}/`);
@@ -324,13 +325,13 @@ export class IgnoredVault {
     if ((existing !== undefined && !existing.isFile()) || !(await this.host.belongs(rel))) return 'kept';
     if (existing !== undefined) {
       // A new tmpfs holds only what came from the repo, and that does not belong here. So this workspace was in use
-      // before this start (window reload, reconnect), or another program was quicker than this restore. NaN equals no
-      // mtime, so the next update compares the contents. If they differ, nobody may have seen the record's: an earlier
+      // before this start (window reload, reconnect), or another program was quicker than this restore. Without a
+      // look, the next update compares the contents. If they differ, nobody may have seen the record's: an earlier
       // start may have failed to open it. So it is set aside, not written over.
       this.setEntry(rel, {
         fileName,
         size: content.length,
-        mtimeMs: NaN,
+        unseen: true,
         hash: sha256hex(content),
         version: opened.dekVersion,
       });
@@ -341,12 +342,9 @@ export class IgnoredVault {
     this.host.check();
     await atomicWrite(fs, target, content);
     this.host.check();
-    const written = await this.lstat(target);
-    this.host.check();
     const entry: VaultEntry = {
       fileName,
-      size: written?.size ?? content.length,
-      mtimeMs: written?.mtimeMs ?? 0,
+      size: content.length,
       hash: sha256hex(content),
       version: opened.dekVersion,
     };
@@ -389,17 +387,19 @@ export class IgnoredVault {
     // A record sealed under an older version is resealed even when the file did not change: once
     // that version is destroyed, the next start discards the record.
     const current = entry !== undefined && entry.version === keys.active.version;
-    if (current && entry.size === st.size && entry.mtimeMs === st.mtimeMs) return;
+    if (current && entry.look !== undefined && sameLook(entry.look, st)) return;
     const total = this.totalBytes - (entry?.size ?? 0) + st.size;
     if ((entry === undefined && this.index.size >= this.maxFiles) || total > this.maxTotalBytes) {
       await this.remove(rel);
       return this.skip('limit', rel);
     }
+    const at = Date.now();
     const content = await fs.readFile(this.wsAbs(rel));
     this.host.check();
     const hash = sha256hex(content);
+    const look = settledLook(st, hash, at);
     if (current && entry.hash === hash) {
-      this.setEntry(rel, { ...entry, size: st.size, mtimeMs: st.mtimeMs });
+      this.setEntry(rel, { fileName, size: st.size, look, hash, version: entry.version });
       return;
     }
     const { version, key } = keys.active;
@@ -413,15 +413,15 @@ export class IgnoredVault {
       meta: { path: rel },
       content,
     });
-    const unseen = entry !== undefined && neverCompared(entry) && entry.hash !== hash;
+    const unseen = entry?.unseen === true && entry.hash !== hash;
     if (unseen || this.damagedNames.has(fileName)) {
       await this.setAside(fileName);
       // Set aside once, also if the write below fails and is tried again. Its hash still describes the record in place.
-      if (entry !== undefined) this.setEntry(rel, { ...entry, mtimeMs: 0 });
+      if (entry !== undefined) this.setEntry(rel, { ...entry, unseen: undefined, look: undefined });
     }
     await atomicWrite(fs, join(this.config.root, fileName), data, { flush: true });
     this.host.check();
-    this.setEntry(rel, { fileName, size: st.size, mtimeMs: st.mtimeMs, hash, version });
+    this.setEntry(rel, { fileName, size: st.size, look, hash, version });
   }
 
   /**
@@ -495,9 +495,9 @@ export class IgnoredVault {
   private async remove(rel: string): Promise<void> {
     const entry = this.index.get(rel);
     if (entry === undefined) return;
-    if (neverCompared(entry)) {
+    if (entry.unseen === true) {
       await this.setAside(entry.fileName);
-      this.setEntry(rel, { ...entry, mtimeMs: 0 });
+      this.setEntry(rel, { ...entry, unseen: undefined });
     }
     try {
       await this.host.fs.unlink(join(this.config.root, entry.fileName));
