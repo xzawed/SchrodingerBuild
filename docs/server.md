@@ -302,22 +302,22 @@ Compose는 두 컨테이너의 로그를 10MB 파일 5개까지만 둔다. 로�
 | `RootKeyMismatchError: master key ...` | 마스터 키가 모르는 루트 키 id로 감겨 있음(이전 키 없이 재시작), 또는 같은 `ROOT_KEY_ID`에 다른 키 값을 넣음 |
 | `RootKeyMismatchError: no secret sealed with root key <id> opens ...` | 그 id로 봉인된 OTP 비밀·대기 비밀이 하나도 열리지 않음. 메시지가 가리키는 변수(대개 `ROOT_KEY_PREVIOUS`나 `ROOT_KEY_PREVIOUS_FILE`)에 그 id의 진짜 키를 넣는다. 전에 쓰던 키의 백업에서 찾는다. 키가 확실히 맞으면 표 아래의 "깨진 비밀 비우기"로 간다 |
 | `UnknownRootKeyError` | OTP 비밀·대기 비밀이 모르는 루트 키 id로 봉인돼 있음. rewrap이 `rewrapped`/`resealed`/`resealedPending`을 돌려준 뒤에만 이전 키를 뺀다. 메시지의 id를 쓴 적이 없으면 키가 아니라 id가 적힌 자리가 깨진 것이다. 표 아래의 "깨진 비밀 비우기"로 간다 |
-| `EACCES`로 루트 키 파일을 못 읽음 | 컨테이너 uid 1000이 `./secrets/root_key`를 읽는지 |
+| `EACCES`로 루트 키 파일을 못 읽음 | 컨테이너 uid 1000이 메시지에 나온 파일(`./secrets/root_key`, 이전 키도 파일로 주면 그 파일)을 읽는지 |
 | 로그인은 되는데 해제·초대 메일이 없음 | `GET /admin/audit`에서 `mail.send`가 `error`인지. `MAIL_TRANSPORT=smtp`이고 인증을 쓰면 서버가 STARTTLS를 안 하고 `SMTP_SECURE`도 거짓이면 전송은 `ETLS`로 실패한다 |
 | 프록시 뒤에서 전원이 `429` | `TRUST_PROXY=true`는 공개 배포에 쓰지 않는다. 홉 수 또는 프록시 IP/CIDR. 서버가 그 프록시 말고 다른 경로로도 닿으면 홉 수를 쓰면 클라이언트가 `X-Forwarded-For`를 위조할 수 있다 |
 | `pnpm server:start`가 설정을 못 봄 | 프로세스는 `.env`를 자동으로 읽지 않는다. `node --env-file=.env packages/server/dist/main.js`로 띄우거나(README), 셸에 변수를 넣거나, Compose를 쓴다. 첫 관리자도 `node --env-file=.env packages/server/dist/bootstrap.js create-admin ...`로 만든다 |
 
-**깨진 비밀 비우기.** 마스터 키가 이미 새 루트 키로 감겨 있고 이전 키로 봉인된 비밀이 모두 깨졌으면, 키가 맞아도 서버가 뜨지 않는다. id가 적힌 자리가 깨진 값은 하나만 있어도 그렇다. 셸 명령(위 "서버 셸의 명령")도 같은 확인을 거치므로 뜨지 않는다. 서버는 떴는데 비활성 사용자의 깨진 값 때문에 `POST /admin/root-key/rewrap`이 500으로 끝날 때도 여기대로 한다. 데이터베이스를 백업하고, psql에서 그 비밀을 찾아 비운다.
+**깨진 비밀 비우기.** 마스터 키가 이미 새 루트 키로 감겨 있고 이전 키로 봉인된 비밀이 모두 깨졌으면, 키가 맞아도 서버가 뜨지 않는다. id가 적힌 자리가 깨져 모르는 id로 읽히는 값은 하나만 있어도 그렇다. 셸 명령(위 "서버 셸의 명령")도 같은 확인을 거치므로 뜨지 않는다. 서버는 떴는데 비활성 사용자의 깨진 값 때문에 `POST /admin/root-key/rewrap`이 500으로 끝날 때도 여기대로 한다. 데이터베이스를 백업하고, psql에서 그 비밀을 찾아 비운다.
 
 ```sql
-SELECT id, email, disabled_at, substring(totp_secret_enc FROM 1 FOR 1) AS id_length, encode(substring(totp_secret_enc FROM 2 FOR 40), 'escape') AS root_key_id
+SELECT id, email, disabled_at, length(totp_secret_enc) AS bytes, get_byte(totp_secret_enc || '\x00', 0) AS id_length, encode(substring(totp_secret_enc FROM 2 FOR get_byte(totp_secret_enc || '\x00', 0)), 'escape') AS root_key_id
   FROM users WHERE totp_secret_enc IS NOT NULL;
-SELECT id, user_id, substring(pending_totp_secret_enc FROM 1 FOR 1) AS id_length, encode(substring(pending_totp_secret_enc FROM 2 FOR 40), 'escape') AS root_key_id
+SELECT id, user_id, length(pending_totp_secret_enc) AS bytes, get_byte(pending_totp_secret_enc || '\x00', 0) AS id_length, encode(substring(pending_totp_secret_enc FROM 2 FOR get_byte(pending_totp_secret_enc || '\x00', 0)), 'escape') AS root_key_id
   FROM account_links WHERE pending_totp_secret_enc IS NOT NULL;
 UPDATE users SET totp_secret_enc = NULL WHERE id = '<고른 행의 id>';
 UPDATE account_links SET pending_totp_secret_enc = NULL WHERE id = '<고른 행의 id>';
 ```
 
-`id_length`는 루트 키 id의 바이트 수(16진)이고 `root_key_id`는 그 id로 시작한다. 그 뒤의 글자는 암호문이다. 메시지의 id로 읽히는 행만 고른다. rewrap이 실패한 것이면 이전 키의 id로 읽히거나 id가 읽히지 않는 행이다. 그 가운데 누구의 값이 깨졌는지는 서버가 알리지 않는다. 활성 사용자는 로그인이 500으로 끝나는 것으로 안다. 비활성 사용자는 알 길이 없으므로, 그 행들 가운데 `disabled_at`이 있는 것을 모두 비운다.
+`root_key_id`가 서버가 읽은 루트 키 id이고 `id_length`는 그 바이트 수다. ASCII가 아닌 글자는 `\355`처럼 보인다. `id_length`가 0이거나 `bytes`보다 작지 않으면 id를 읽을 수 없는 값이다. 서버가 뜨지 않을 때는 `root_key_id`가 메시지의 id와 똑같은 행만 고른다. `root-1`과 `root-10`은 다른 id다. rewrap이 실패한 것이면 이전 키의 id로 읽히거나 id가 읽히지 않는 행이다. 그 가운데 누구의 값이 깨졌는지는 서버가 알리지 않는다. 활성 사용자는 로그인이 500으로 끝나는 것으로 안다. 비활성 사용자는 알 길이 없으므로, 그 행들 가운데 `disabled_at`이 있는 것을 모두 비운다.
 
 비운 사용자는 OTP를 다시 등록해야 한다. 관리자는 셸의 `reset-admin`으로, 나머지는 관리자 API의 OTP 초기화로 한다. 비활성 사용자는 다시 켤 때 한다. 이전 키를 잘못 넣은 것이라면 비우지 말고 키를 고친다. 비운 값은 되돌릴 수 없다.
