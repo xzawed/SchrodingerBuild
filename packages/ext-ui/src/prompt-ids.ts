@@ -28,6 +28,7 @@ export const MESSAGE_IDS = [
   'stopLiveConfirm',
   'cleanupDone',
   'cleanupFailed',
+  'sessionEndedAlone',
   'detectNotice',
   'workspaceTrustOff',
   'workspaceTrustWriteFailed',

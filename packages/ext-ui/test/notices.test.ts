@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { ApiError, NetworkError } from '@sbuild/edit-client';
-import { END_REASONS, endNotice, failureSummary, forwardingEndReason, isEndSessionReason, loginErrorNotice } from '../src/notices.js';
+import { END_REASONS, endNotice, endNoticeLevel, failureSummary, forwardingEndReason, isEndSessionReason, leftoverNotice, loginErrorNotice } from '../src/notices.js';
 import runFlags from '../src/run-flags.json';
 
 const api = (code: string, status = 401) => new ApiError('login', status, code);
@@ -33,13 +33,45 @@ test('every end reason has its own text, following design 3.5', () => {
   expect([...END_REASONS].sort()).toEqual(
     ['container_gone', 'expired', 'forwarding_unchecked', 'host_forwarding', 'port_exposed', 'revoked', 'stopped', 'unreachable', 'workspace_lost'].sort(),
   );
-  const texts = END_REASONS.map(endNotice);
+  const texts = END_REASONS.map((reason) => endNotice(reason));
   for (const t of texts) expect(t.length).toBeGreaterThan(5);
   expect(new Set(texts).size).toBe(END_REASONS.length);
 
   expect(endNotice('expired')).toContain('편집 키가 만료되었습니다. 다시 인증하면 이어서 작업할 수 있습니다.');
   expect(endNotice('revoked')).toContain('편집 권한이 회수되었습니다.');
   expect(endNotice('unreachable')).toContain('인증 서버에 연결할 수 없어 편집을 잠갔습니다.');
+});
+
+const UNCONFIRMED = '마지막 변경이 저장소에 쓰였는지 확인하지 못했습니다.';
+
+test('end notice sentences: what is in drafts, what is lost, or that it is not known', () => {
+  const kept = '저장한 파일 3개를 저장소에 쓰지 못해 임시본으로 남겼습니다. 다음 편집 시작 때 되살립니다.';
+  for (const reason of END_REASONS) {
+    const plain = endNotice(reason);
+    expect(endNotice(reason, undefined)).toBe(plain);
+    expect(endNotice(reason, { kept: 0, lost: 0 })).toBe(plain);
+    expect(endNotice(reason, { kept: 3, lost: 0 })).toBe(`${plain} ${kept}`);
+    expect(endNotice(reason, { kept: 3, lost: 2 })).toBe(`${plain} ${kept} 2개는 남기지 못했습니다.`);
+    expect(endNotice(reason, { kept: 3, lost: 'unknown' })).toBe(`${plain} ${kept} ${UNCONFIRMED}`);
+    expect(endNotice(reason, { kept: 0, lost: 'unknown' })).toBe(`${plain} ${UNCONFIRMED}`);
+    // Without the first sentence, "2개는" would not say of what.
+    expect(endNotice(reason, { kept: 0, lost: 2 })).toBe(`${plain} 마지막 변경 2개는 저장소에 쓰지 못했고 임시본으로도 남기지 못했습니다.`);
+  }
+});
+
+test('only an end the user asked for, with nothing lost, is no warning', () => {
+  expect(endNoticeLevel('stopped')).toBe('info');
+  expect(endNoticeLevel('stopped', { kept: 3, lost: 0 })).toBe('info');
+  expect(endNoticeLevel('stopped', { kept: 0, lost: 1 })).toBe('warn');
+  expect(endNoticeLevel('stopped', { kept: 0, lost: 'unknown' })).toBe('warn');
+  for (const reason of END_REASONS) if (reason !== 'stopped') expect(endNoticeLevel(reason)).toBe('warn');
+});
+
+test('leftover notice: a container that went without the end flow', () => {
+  expect(leftoverNotice({ syncStarted: false, how: 'removed' })).toEqual({ level: 'info', text: '남은 컨테이너를 정리했습니다.' });
+  expect(leftoverNotice({ syncStarted: true, how: 'removed' })).toEqual({ level: 'warn', text: `남은 컨테이너를 정리했습니다. ${UNCONFIRMED}` });
+  expect(leftoverNotice({ syncStarted: true, how: 'gone' })).toEqual({ level: 'warn', text: `지난 편집 세션이 정상적으로 끝나지 않았습니다. ${UNCONFIRMED}` });
+  expect(leftoverNotice({ syncStarted: false, how: 'gone' })).toBeUndefined();
 });
 
 test('failure summaries keep the error name and function names only', () => {

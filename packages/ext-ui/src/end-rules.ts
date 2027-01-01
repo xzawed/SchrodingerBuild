@@ -1,8 +1,8 @@
 // Time limits and decisions of ending a session. No vscode, so the tests can load it.
-import { END_STEP, parseStopResult } from '@sbuild/ext-protocol';
+import { END_STEP, parseStopResult, type StopResult } from '@sbuild/ext-protocol';
 import { newForeignCount, type CloneScan } from './clone-check.js';
 import type { EndSessionReason } from './notices.js';
-import { activeKey, cloneTrustKey, installAttemptsKey, noticeKey, type CloneTrust } from './state-keys.js';
+import { activeKey, cloneTrustKey, installAttemptsKey, noticeCountsKey, noticeKey, type ActiveRecord, type CloneTrust, type EndCounts } from './state-keys.js';
 
 export const END_SAVE_TIMEOUT_MS = 2_000;
 /** `WS.stop`: the editors' drafts, the last sync, the files it did not write, the keys. */
@@ -170,26 +170,28 @@ export function dropsSessionRecord(decision: ReopenDecision): boolean {
 
 /**
  * Every global state change of the end flow, written as one change (`updateTogether`) after the clone scan, the
- * container count and the prompt: the notice for the clone's local window, the install attempts, the clone's trust
- * and, unless the removal was not confirmed, the session record. Until then nothing is written, so the record and its
+ * container count and the prompt: the notice for the clone's local window with its numbers, the install attempts, the
+ * clone's trust and the session record, dropped or, after a removal that was not confirmed, without `syncStarted`: the
+ * notice has said what is known of the last changes. Until then nothing is written, so the record and its
  * baseline stay if the editor dies in between (M3-B design 5.12). Written in parts, the echo of an earlier part
  * brought the dropped record back (M4 e2e, VS Code 1.149.0).
  */
 export function endStateWrites(p: {
   reason: EndSessionReason;
-  clonePath: string;
+  counts: EndCounts | undefined;
+  record: ActiveRecord;
   containerName: string;
-  cloneId: string;
   trust: CloneTrust;
   decision: ReopenDecision;
 }): Array<readonly [string, unknown]> {
-  const writes: Array<readonly [string, unknown]> = [
-    [noticeKey(p.clonePath), p.reason],
+  const { syncStarted: _, ...record } = p.record;
+  return [
+    [noticeKey(record.clonePath), p.reason],
+    [noticeCountsKey(record.clonePath), p.counts],
     [installAttemptsKey(p.containerName), undefined],
-    [cloneTrustKey(p.cloneId), p.trust],
+    [cloneTrustKey(record.cloneId), p.trust],
+    [activeKey(p.containerName), dropsSessionRecord(p.decision) ? undefined : record],
   ];
-  if (dropsSessionRecord(p.decision)) writes.push([activeKey(p.containerName), undefined]);
-  return writes;
 }
 
 /** Also one that stopped by itself (`workspace_lost`): what it then kept is its answer. */
@@ -197,9 +199,20 @@ export function asksWorkspaceToFinish(reason: EndSessionReason): boolean {
   return reason !== 'container_gone';
 }
 
+/**
+ * What the notice says of the last changes; undefined: nothing. `syncStarted` is the record's: also true in a window that
+ * ends before its own `WS.start`, if an earlier one of this container had sent it.
+ */
+export function endCounts(p: { syncStarted: boolean; reason: EndSessionReason; result: StopResult | undefined }): EndCounts | undefined {
+  if (!p.syncStarted) return undefined;
+  if (p.result === undefined || p.reason === 'container_gone') return { kept: 0, lost: 'unknown' };
+  const { editors, files } = p.result;
+  const lost = files.lost === undefined ? 'unknown' : files.lost + editors.failed;
+  return files.kept === 0 && lost === 0 ? undefined : { kept: files.kept, lost };
+}
+
 /** What `WS.stop` answered, for the log: written and not written, `?` where that is not known. */
-export function finishedLine(raw: unknown): string {
-  const result = parseStopResult(raw);
+export function finishedLine(result: StopResult | undefined): string {
   if (result === undefined) return 'editors=? files=?';
   const { editors, files } = result;
   return `editors=${editors.saved}/${editors.failed} files=${files.kept}/${files.lost ?? '?'}`;

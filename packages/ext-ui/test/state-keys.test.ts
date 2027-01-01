@@ -5,9 +5,12 @@ import {
   editorConfigSeenKey,
   editorConfigUnreadKey,
   folderTrustedNoticeKey,
+  noticeCountsKey,
+  noticeKey,
   noticeShownKey,
   parseActiveRecord,
   parseCloneTrust,
+  parseEndCounts,
   serverConfirmedKey,
   workspaceTrustAskedKey,
 } from '../src/state-keys.js';
@@ -33,6 +36,28 @@ test('parseActiveRecord keeps the number of adopted foreign entries only as a po
   expect(parseActiveRecord({ ...RECORD, foreignAdopted: 3 })).toEqual({ ...RECORD, foreignAdopted: 3 });
   for (const other of [0, -1, 1.5, NaN, '3', true, null, ['a']]) {
     expect(parseActiveRecord({ ...RECORD, foreignAdopted: other })).toEqual(RECORD);
+  }
+});
+
+test('parseActiveRecord keeps syncStarted and leftUnconfirmed only when they are exactly true', () => {
+  const both = { syncStarted: true, leftUnconfirmed: true };
+  expect(parseActiveRecord({ ...RECORD, ...both })).toEqual({ ...RECORD, ...both });
+  for (const other of [false, 'true', 1, null, {}]) {
+    expect(parseActiveRecord({ ...RECORD, syncStarted: other, leftUnconfirmed: other })).toEqual(RECORD);
+  }
+});
+
+test('the numbers of the last end have their own key beside its reason', () => {
+  expect(noticeCountsKey('C:\\src\\A\\')).toBe('sbuild.noticeCounts/c:/src/a');
+  expect(noticeCountsKey('C:\\src\\A').startsWith(noticeKey(''))).toBe(false);
+});
+
+test('parseEndCounts: nothing stored is nothing to say, and a broken value is not confirmed', () => {
+  expect(parseEndCounts(undefined)).toBeUndefined();
+  expect(parseEndCounts({ kept: 3, lost: 1 })).toEqual({ kept: 3, lost: 1 });
+  expect(parseEndCounts({ kept: 3, lost: 'unknown', more: 'src/a.ts' })).toEqual({ kept: 3, lost: 'unknown' });
+  for (const bad of [null, 'x', 3, [], {}, { kept: -1, lost: 0 }, { kept: 1.5, lost: 0 }, { kept: '3', lost: 0 }, { kept: 3 }, { kept: 3, lost: 'src/a.ts' }, { kept: 3, lost: -1 }]) {
+    expect(parseEndCounts(bad)).toEqual({ kept: 0, lost: 'unknown' });
   }
 });
 

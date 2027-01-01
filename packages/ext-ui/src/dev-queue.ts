@@ -15,7 +15,7 @@ import {
 import { DEV_TARGET_STOP_IDS, type StopTextId } from './dev-target-notices.js';
 import { withoutGitPointers } from './host-git.js';
 import { BUTTONS, INPUT_IDS, MESSAGE_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId, type MessageId } from './prompt-ids.js';
-import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from './state-keys.js';
+import { activeKey, detectNoticeKey, installAttemptsKey, noticeCountsKey, noticeKey } from './state-keys.js';
 
 // ---- globalState / SecretStorage keys of the harness (never secrets, except the documented canary) ----
 
@@ -1191,7 +1191,7 @@ function answers(v: unknown, at: string, onlyButtons: boolean): Record<string, s
   return out;
 }
 
-export const STATE_FAMILIES = ['active', 'notice', 'detected', 'installAttempts', 'dev'] as const;
+export const STATE_FAMILIES = ['active', 'notice', 'noticeCounts', 'detected', 'installAttempts', 'dev'] as const;
 export type StateFamily = (typeof STATE_FAMILIES)[number];
 
 function condition(v: unknown, at: string): Condition {
@@ -2274,6 +2274,7 @@ export function parseAccount(raw: unknown, name: string): Account {
 const FAMILY_PREFIX: Readonly<Record<StateFamily, string>> = {
   active: activeKey(''),
   notice: noticeKey(''),
+  noticeCounts: noticeCountsKey(''),
   detected: detectNoticeKey(''),
   installAttempts: installAttemptsKey(''),
   dev: DEV_PREFIX,

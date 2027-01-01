@@ -1,5 +1,5 @@
 import type { ServerClient } from '@sbuild/edit-client';
-import { WS } from '@sbuild/ext-protocol';
+import { WS, parseStopResult, type StopResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { endTrust, scanClone, type CloneScan } from './clone-check.js';
 import { sessionDataDirs } from './container.js';
@@ -14,6 +14,7 @@ import {
   asksWorkspaceToFinish,
   confirmedGone,
   dropsSessionRecord,
+  endCounts,
   endStateWrites,
   endToken,
   finishedLine,
@@ -145,11 +146,13 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
 
   // 3. The workspace extension's end step (session-end design 5.3): unsaved editors become drafts, the clone gets what it
   // does not have yet, the files it did not get become drafts too, and the keys go. Only the counts come back.
+  let result: StopResult | undefined;
   if (asksWorkspaceToFinish(reason)) {
     try {
       const finishing = Promise.resolve(vscode.commands.executeCommand<unknown>(WS.stop)).then((answer) => ({ answer }));
       const done = await withTimeout(finishing, END_WRITE_TIMEOUT_MS);
-      ctx.log(`end: WS.stop ${done === undefined ? 'timed out' : `done ${finishedLine(done.answer)}`}`);
+      result = parseStopResult(done?.answer);
+      ctx.log(`end: WS.stop ${done === undefined ? 'timed out' : `done ${finishedLine(result)}`}`);
     } catch {
       // The container is removed next anyway.
       ctx.log('end: WS.stop failed');
@@ -203,11 +206,12 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   // The only global state write of the end flow, once the slow work and the prompt are done (endStateWrites). The
   // record, with the clone baseline, stays until then: if the editor dies during the scan or the prompt, the next
   // start still compares against it (M3-B design 5.12).
+  const counts = endCounts({ syncStarted: record.syncStarted === true, reason, result });
   const writeState = async (clone: CloneTrust) => {
     if (dropsSessionRecord(decision)) ctx.onRecordDropped?.();
     await updateTogether(
       ctx.ext.globalState,
-      endStateWrites({ reason, clonePath: record.clonePath, containerName: name, cloneId: record.cloneId, trust: clone, decision }),
+      endStateWrites({ reason, counts, record, containerName: name, trust: clone, decision }),
     );
   };
   ctx.log(`clone reopen: ${decision.action}${decision.action === 'ask' ? ` (${decision.count ?? 'unknown'} new)` : ''}`);

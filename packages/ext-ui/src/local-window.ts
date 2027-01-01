@@ -72,7 +72,7 @@ import { OneAtATime, onChoice } from './flow-gate.js';
 import { isRefusedVersion, isRequestableVersion } from './keys.js';
 import { SESSION_NOT_ENDED_TEXT, confirmServer, endStoredSession, obtainToken, tokenCheckFailed } from './login.js';
 import { MAVEN_SETTINGS_SCRIPT, mavenProxySettings } from './maven-settings.js';
-import { endNotice, isEndSessionReason, safeErrorName } from './notices.js';
+import { endNotice, endNoticeLevel, isEndSessionReason, leftoverNotice, safeErrorName } from './notices.js';
 import { detectOnOpen } from './open-detect.js';
 import { readProjectConfigFile, type HostConfigRead } from './project-config-host.js';
 import { cleanupIfGoneWithin } from './repo-apply.js';
@@ -102,8 +102,10 @@ import {
   parseCloneTrust,
   type CloneTrust,
   normalizeClonePath,
+  noticeCountsKey,
   noticeKey,
   parseActiveRecord,
+  parseEndCounts,
   workspaceTrustAskedKey,
   type ActiveRecord,
 } from './state-keys.js';
@@ -214,10 +216,14 @@ async function showPendingNotice(ctx: UiContext, root: string): Promise<void> {
   const key = noticeKey(root);
   const reason = ctx.ext.globalState.get(key);
   if (reason === undefined) return;
-  await ctx.state.write([[key, undefined]]);
+  const counts = parseEndCounts(ctx.ext.globalState.get(noticeCountsKey(root)));
+  await ctx.state.write([
+    [key, undefined],
+    [noticeCountsKey(root), undefined],
+  ]);
   if (!isEndSessionReason(reason)) return;
-  if (reason === 'stopped') void info(ctx, `endNotice.${reason}`, endNotice(reason));
-  else void warn(ctx, `endNotice.${reason}`, endNotice(reason));
+  const show = endNoticeLevel(reason, counts) === 'info' ? info : warn;
+  void show(ctx, `endNotice.${reason}`, endNotice(reason, counts));
 }
 
 /**
@@ -251,6 +257,7 @@ async function checkLeftoverContainers(ctx: UiContext, root: string): Promise<vo
       await hostCleanupAfterCrash(ctx, record);
       await warnForeignAfterCrash(ctx, record);
       await forgetContainer(ctx, name);
+      sayLeftover(ctx, 'sessionEndedAlone', record, 'gone');
       continue;
     }
     if (await attachedElsewhere(ctx, name)) {
@@ -332,6 +339,11 @@ function warnForeignAtStart(ctx: UiContext, count: number, baseline: 'kept' | 'a
   void warn(ctx, 'cloneForeignEntriesAtStart', foreignAtStartText(count, baseline));
 }
 
+function sayLeftover(ctx: UiContext, id: MessageId, record: ActiveRecord | undefined, how: 'removed' | 'gone'): void {
+  const notice = leftoverNotice({ syncStarted: record?.syncStarted === true, how });
+  if (notice !== undefined) void (notice.level === 'info' ? info : warn)(ctx, id, notice.text);
+}
+
 async function cleanupContainer(ctx: UiContext, name: string): Promise<void> {
   if (await removeContainer(name)) {
     // That container's session never reached the end check: compare before its baseline is dropped.
@@ -341,7 +353,7 @@ async function cleanupContainer(ctx: UiContext, name: string): Promise<void> {
       await warnForeignAfterCrash(ctx, record);
     }
     await forgetContainer(ctx, name);
-    void info(ctx, 'cleanupDone', '남은 컨테이너를 정리했습니다.');
+    sayLeftover(ctx, 'cleanupDone', record, 'removed');
   } else {
     void error(ctx, 'cleanupFailed', '컨테이너를 지우지 못했습니다. Docker Desktop이 실행 중인지 확인하세요.');
   }
@@ -866,6 +878,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
   // M3-B design 5.12: foreign entries in the clone before the container runs, as hashes (never names).
   let cloneBaseline: string[] | 'unknown' = 'unknown';
   let foreignAdopted: number | undefined;
+  let leftUnconfirmed = false;
   // A stop of the target's image goes on from step 7 without the target, with its button (M13 design 5.3 step 7).
   for (;;) {
     const projectConfig = start.config;
@@ -1045,6 +1058,8 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         // The clone's lasting record: a session that never reached its end check, or whose check was dismissed, left it
         // untrusted, and its baseline is kept (keptBaseline).
         const stored = cloneTrustFor(parseCloneTrust(ctx.ext.globalState.get(cloneTrustKey(cloneId))), root);
+        // Nothing else will say it: the record of this start takes that one's place.
+        leftUnconfirmed = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)))?.syncStarted === true;
         const leftover = await removeCloneContainers(cloneId);
         if (leftover.removed > 0 || !leftover.gone) ctx.log(`leftover containers: ${leftover.removed} removed, gone=${leftover.gone}`);
         // M7 design 5.8: no unchecked bytes left in the outbox and no host temp file in the clone before this session.
@@ -1166,6 +1181,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
     ...(opts.importPath !== undefined ? { importPending: true as const } : {}),
     cloneBaseline,
     ...(foreignAdopted !== undefined ? { foreignAdopted } : {}),
+    ...(leftUnconfirmed ? { leftUnconfirmed: true as const } : {}),
   };
   await ctx.state.write(startStateWrites(name, record));
   ctx.log(`container ${name} started; switching the window`);

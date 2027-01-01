@@ -85,7 +85,7 @@ import {
   switchesWindow,
 } from '../src/dev-queue.js';
 import { BUTTONS, MESSAGE_IDS, PICK_FOLDER_IDS, isButtonPrompt } from '../src/prompt-ids.js';
-import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from '../src/state-keys.js';
+import { activeKey, detectNoticeKey, installAttemptsKey, noticeCountsKey, noticeKey } from '../src/state-keys.js';
 
 const PROJECT = '0123abcd-0000-4000-8000-000000000001';
 
@@ -544,12 +544,13 @@ describe('globalState summaries', () => {
       activeKey('sbuild-0123456789ab'),
       noticeKey('D:\\src\\secret-project'),
       noticeKey('D:\\src\\other'),
+      noticeCountsKey('D:\\src\\other'),
       detectNoticeKey('D:\\src\\secret-project'),
       installAttemptsKey('sbuild-0123456789ab'),
       'sbuild.dev/progress',
       'unrelated',
     ];
-    expect(countStateFamilies(keys)).toEqual({ active: 1, notice: 2, detected: 1, installAttempts: 1, dev: 1 });
+    expect(countStateFamilies(keys)).toEqual({ active: 1, notice: 2, noticeCounts: 1, detected: 1, installAttempts: 1, dev: 1 });
   });
 });
 
