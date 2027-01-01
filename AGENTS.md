@@ -85,10 +85,10 @@ pnpm test
 - 키 버퍼는 쓴 뒤 `zeroize`한다. 0으로 채운 키로는 암호화하지 않는다.
 - 클론에 쓰는 곳은 `packages/ext-ui/src/repo-apply.ts`뿐이다(M7). 쓰는 항목은 암호화된 이름의 일반 파일과 폴더, `.sbtmp-` 임시 파일이다. 받는 형식(`isEncryptedName`)을 바꾸면 세션 끝 클론 검사(`packages/ext-ui/src/clone-check.ts`)도 바꾼다. 그 검사가 그 밖의 항목을 세션 중에 생긴 낯선 항목으로 본다. `runArgs`의 `/repo` 마운트에서 `readonly`를 빼지 않는다.
 - 충돌 표시 쓰기는 엔진 큐를 거친다(`writeMergeResult`). 큐 밖에서 작업 공간이나 저장소에 쓰면 동기화와 엇갈려, 사용자 편집을 덮거나 충돌 사본을 만든다. 경로 정착과 "지우기"도 같은 큐의 `settlePath`로 한다.
-- 컨테이너 실행 인자는 `runArgs` 하나로만 만든다. `run-flags.json`은 `images/test-images.mjs`도 읽는다.
+- 개발 컨테이너의 실행 인자는 `runArgs` 하나로만 만든다. 환경 이미지를 검사하는 컨테이너(M13)의 인자는 `probeRunArgs`(`packages/ext-ui/src/target-image.ts`) 하나로만 만든다. `run-flags.json`은 `images/test-images.mjs`도 읽는다.
 - M13의 대상 환경(`dev.target`): 빌드 Dockerfile 원문, 빌드 출력, 대상 이름, `dir`·캐시 경로, 파서의 키 경로, 이미지의 `ENV` 값은 출력 창, 로그, 알림, `globalState`, 호스트 파일, 컨테이너 인자·라벨에 넣지 않는다. Dockerfile은 `docker build`의 표준입력으로만, 검사 경로는 검사 컨테이너의 표준입력으로만 넘긴다. 덧층은 확인한 환경 이미지 ID에 붙인 핀으로만 빌드하고(`buildOverlayImage`), 층 확인을 빼지 않으며, 덧층 이미지는 ID로 띄운다. 대상 경로의 tmpfs는 `runArgs`가 `planTargetTmpfs`로 다시 확인한다. 판단은 `packages/ext-ui/src/dev-target.ts`·`target-start.ts`·`target-image.ts`에 있다.
-- 모든 컨테이너는 `--ulimit core=1`로 띄운다(개발 컨테이너는 `run-flags.json`, CLI는 `docker-args.ts`의 `common`). WSL은 VM 안의 코어 덤프를 호스트의 `%TEMP%\wsl-crashes`로 보내고, 커널은 이 파이프 덤프에 한도 0을 적용하지 않는다. 빼거나 0으로 바꾸지 않는다(M5-B2 실측, `docs/operations/plaintext-locations.md`). 컨테이너 안에서 그 한도를 바꾸지 못하게 하는 seccomp 프로필(`scripts/lib/seccomp.mjs`)도 빼지 않는다. 개발 컨테이너는 `runArgs`가, CLI는 `common`이 붙인다.
-- 대소문자를 가리지 않는 호스트에서는 `.git`의 다른 이름(`.GIT`, 8.3 이름 `GIT~1`)이 쓰기 가능한 `/repo`를 거쳐 호스트 `.git`에 닿는다. `.git` 마운트를 바꾸면 `dotGitAliases`의 마운트도 같이 바꾼다(`packages/ext-ui/src/container.ts`, M3-B 최종 검토에서 실측).
+- 모든 컨테이너는 `--ulimit core=1`로 띄운다(개발 컨테이너는 `run-flags.json`, 환경 이미지 검사는 `probeRunArgs`, CLI는 `docker-args.ts`의 `common`). WSL은 VM 안의 코어 덤프를 호스트의 `%TEMP%\wsl-crashes`로 보내고, 커널은 이 파이프 덤프에 한도 0을 적용하지 않는다. 빼거나 0으로 바꾸지 않는다(M5-B2 실측, `docs/operations/plaintext-locations.md`). 컨테이너 안에서 그 한도를 바꾸지 못하게 하는 seccomp 프로필(`scripts/lib/seccomp.mjs`)도 빼지 않는다. 개발 컨테이너는 `runArgs`가, 환경 이미지 검사는 `probeRunArgs`가, CLI는 `common`이 붙인다.
+- 대소문자를 가리지 않는 호스트에서는 `.git`의 다른 이름(`.GIT`, 8.3 이름 `GIT~1`)이 `/repo`를 거쳐 호스트 `.git`에 닿는다. M7부터 `/repo`가 읽기 전용이라 그 이름으로도 쓸 수 없지만, 다른 이름의 읽기 전용 마운트는 둘째 층으로 남긴다(M7 설계 5.9). 빼지 않는다. `.git` 마운트를 바꾸면 `dotGitAliases`의 마운트도 같이 바꾼다(`packages/ext-ui/src/container.ts`, M3-B 최종 검토에서 실측).
 - M4의 호스트 git(상태, 객체, 해결 표시)은 `host-git.ts`로만 부른다. 막음과 `--no-optional-locks`(상태), 상태와 쓰기 앞에서 필터를 이름별로 끄는 것(`filtersOff`, CLI의 `cloneHead`도 같다)을 빼지 않는다. 작업 트리 파일의 내용을 읽는 호출을 더하면 거기에도 붙인다.
 - 편집기가 신뢰하지 않은 폴더에서는 사용자가 시작하기 전에 그 폴더에서 git을 돌리지 않는다(`.git/config` 파일 하나만 바깥에서 `git config --file`로 읽는다). 로컬 창이 열릴 때의 판단은 `packages/ext-ui/src/open-detect.ts`에 있다.
 - 컨테이너 확장은 Machine 설정과 상관없이 호스트의 git 설정을 복사하고 SSH·GPG 에이전트를 넘길 수 있다(Cursor는 프로필의 첫 세션). 막는 것은 연결 직후와 10초마다의 `HOST_FORWARD_CLEANUP_SCRIPT`이고, 남으면 세션을 끝낸다. 설정만 믿고 이 정리를 빼지 않는다.
@@ -114,6 +114,7 @@ pnpm test
 - 리뷰를 요청하기 전(draft를 풀기 전)에 타입 검사, 빌드, 시험을 실제로 돌리고 그 숫자를 PR 본문에 적는다. 돌리지 못한 검사는 그렇다고 적는다.
 - PowerShell에서는 `gh`의 PR 본문과 댓글을 `--body-file`로 넘긴다(따옴표 문제). 병합은 `gh pr merge <N> --merge`. 그다음 그 브랜치를 기준(base)으로 한 열린 PR을 모두 병합한 PR의 기준으로 바꾸고(`gh pr edit <M> --base <N의 baseRefName>`), `git push origin --delete <브랜치>`로 원격 브랜치를 지운 뒤 로컬 worktree와 브랜치를 지운다. 기준 브랜치가 지워진 열린 PR은 GitHub가 닫는다(병합된 PR의 머리 브랜치일 때만 기준을 대신 바꿔 준다). 닫은 PR의 브랜치를 지울 때도 그 브랜치를 기준으로 한 열린 PR의 기준을 먼저 닫은 PR의 기준으로 바꾼다. `--delete-branch`는 쓰지 않는다. gh가 로컬 브랜치를 먼저 지우다 worktree 때문에 실패하면 원격 브랜치가 남는다.
 - 동작을 바꾸면 같은 PR에서 `docs/`와 `.env.example`을 고친다. 루트 문서(README, CONTRIBUTING, SECURITY)는 영어 원문과 `*.ko.md`를 함께 고친다. 설계·운영 문서와 사용자에게 보이는 문구는 한국어이고, 코드·식별자·주석은 영어다.
+- 릴리스를 게시하기 전에 고정한 판(베이스 이미지, 도구, seccomp 기본 프로필)을 점검한다(`docs/operations/image-updates.md`). 게시의 조건과 순서는 `docs/superpowers/specs/2026-12-11-phase1-completion-roadmap-design.md` 10.1이다.
 - 임시 스크립트와 측정 산출물은 커밋하지 않는다(`.env`, `secrets/`, `dist/`, `*.vsix`는 이미 무시된다).
 
 ## 병렬 작업

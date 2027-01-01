@@ -161,7 +161,7 @@ LABEL io.sbuild.dev-image=1 io.sbuild.lang=<devImage>
 WORKDIR /workspace
 ```
 
-- **`tini`:** 기본 이미지의 `/usr/bin/tini`는 동적 링크다. 덧층은 Debian `tini` 꾸러미의 `/usr/bin/tini-static`을 `/usr/bin/tini`로 둔다. 진입점은 지금처럼 `runArgs`가 고정한다. **[구현자 재량]** 정적 `tini`의 출처(위의 단계, 체크섬을 건 tini 릴리스 등). 출처는 고정돼야 하고 덧층 태그에 들어가야 한다. **[M13 스파이크]** 위의 단계로 한다. Debian `tini` `0.19.0-3+b8`을 설치하고 `/usr/bin/tini-static`의 SHA-256을 아키텍처별 고정값과 맞춘다(값은 계획의 "덧층" 줄, 7.1).
+- **`tini`:** 기본 이미지의 `/usr/bin/tini`는 동적 링크다. 덧층은 Debian `tini` 꾸러미의 `/usr/bin/tini-static`을 `/usr/bin/tini`로 둔다. 진입점은 지금처럼 `runArgs`가 고정한다. **[구현자 재량]** 정적 `tini`의 출처(위의 단계, 체크섬을 건 tini 릴리스 등). 출처는 고정돼야 하고 덧층 태그에 들어가야 한다. **[M13 스파이크]** 위의 단계로 한다. Debian `tini` `0.19.0-3+b8`을 설치하고 `/usr/bin/tini-static`의 SHA-256을 아키텍처별 고정값과 맞춘다(값은 계획의 "덧층" 줄, 7.1). **[2026-12-27 구현]** `apt`는 `snapshot.debian.org`의 날짜가 정해진 저장소만 읽고 그 판을 이름으로 설치한다. 보통 저장소는 꾸러미를 다시 빌드하면 옛 판을 치워, 체크섬이 맞는 파일을 더는 받을 수 없게 되기 때문이다. 바이너리와 체크섬은 그대로다.
 - **`FROM`:** 5.4에서 확인한 환경 이미지의 ID(`docker image inspect`가 돌려주는 다이제스트)를 가리킨다. 그사이 CLI가 `--rebuild-env`로 태그를 옮겨도 확인한 이미지 위에 얹는다. containerd 이미지 저장소에서 그 ID는 출처 첨부를 담은 인덱스 다이제스트라, 층이 같아도 빌드마다 달라질 수 있다(5.4). 스파이크 S1은 그 다이제스트를 `FROM`에 쓸 수 있는지 보고, 쓸 수 없으면 설정 다이제스트로 덧층 태그를 정하고 만든 뒤 부모를 확인하는 방법을 정한다. **[M13 스파이크]** `<환경 태그>@<Id>`는 containerd 이미지 저장소에서만 풀리고, 기존 저장소(`overlay2`)에서는 어떤 `@<Id>` 꼴도 레지스트리로 가서 실패한다(Bugbot 지적 뒤 측정). 그래서 빌드마다 그 ID에 무작위 이름의 태그(핀, `sbuild-envpin-<p8>:<16 hex>`)를 붙여 전역 `ARG BASE_IMAGE`로 넘기고, 빌드가 끝나면 핀만 지운다. 핀은 두 저장소 모두에서 확인한 이미지를 가리키고, 그사이 환경 태그가 옮겨 가도 옛 이미지다. 덧층의 층이 확인한 이미지의 층으로 시작하는지 빌드 뒤와, 덧층 태그가 이미 있을 때 본다. 아니면 그 덧층 태그를 지우고 멈춘다. 설정 다이제스트로 하는 방법은 쓰지 않는다(7.1, 값은 계획의 "덧층" 줄).
 - **로그인 셸의 `PATH`:** Debian의 `/etc/profile`은 root의 `PATH`를 기본값으로 되돌린다(M3-B 5.3, `images/image-checks.mjs:17–18`). 편집기 서버는 로그인 셸로 사용자 환경을 읽으므로, 이미지의 `ENV PATH`(`/usr/local/cargo/bin` 등)가 확장 호스트에서 빠진다. `sbuild-path.sh`는 정적인 공개 스크립트로, 컨테이너가 시작될 때의 `PATH`(PID 1의 환경)를 되살린다. 이미지의 `PATH` 값을 호스트 파일에 쓰지 않으려는 것이다(그 값은 사용자 Dockerfile의 내용이다). **[구현자 재량]** 스크립트의 꼴. 스파이크 S2가 Debian·Ubuntu 베이스에서 `bash -lc`로 확인한다.
 - **`HOME=/root`:** 정리 스크립트, Maven 설정(`maven-settings.ts`), 편집기 서버 폴더(`/root/.cursor-server`, `/root/.vscode-server`)가 `/root`를 쓴다. 빌드 이미지가 `HOME`을 다른 곳으로 두었어도 덧층이 되돌린다.
@@ -188,9 +188,11 @@ WORKDIR /workspace
 **검사 컨테이너:** 덧층 이미지가 편집기 컨테이너가 될 수 있는지 띄우기 전에 본다. 검사의 입력은 덧층 ID와 고른 대상의 `build.caches`·`writable` 경로다. **[구현자 재량]** 같은 입력의 결과를 기억할지(수 초라 매번 돌려도 된다).
 
 - `docker run --rm`으로, 마운트 없음, `--network none`, `--read-only`, `--tmpfs /tmp`, `--ulimit core=1`, `sbuild`의 seccomp 프로필, `--user 0:0`, `--entrypoint /bin/sh`, 고정 `PATH`, 라벨 `io.sbuild=1`·`io.sbuild.project`, 고정 스크립트 하나(`-c`). 경로 목록은 스크립트가 아니라 표준입력으로 준다(경로는 `schrodinger.yml`의 값이라 컨테이너 인자에 넣지 않는다). 출력은 고정 코드 줄과 경로의 순번뿐이고, 그 밖의 줄은 무시한다. 시간 상한 60초 **[구현자 재량]**.
+  - **[2026-12-27 구현]** `--tmpfs /tmp`를 뺐다. 스크립트는 파일을 쓰지 않는데, 이 tmpfs가 이미지의 `/tmp` 아래 내용을 가려 그 아래 경로의 `hidden`을 놓쳤다.
+  - **[2026-12-27 구현]** 검사가 끝까지 돌지 못하면(Docker 오류, 상한, 읽을 수 없는 결과) `devTargetUnsupported`에 "확인하지 못함"(`unverified`) 문구를 쓴다. 이미지가 맞지 않는다고 적지 않는다.
 - `/bin/sh`가 없어 시작하지 못하면 코드 `no-shell`로 본다.
 - 보는 것(목록은 S1로 확정한다):
-  - **libc:** musl 로더(`/lib/ld-musl-*.so.1`)면 `musl`. glibc 로더가 있고 판이 편집기 서버의 하한(VS Code 원격 요구 2.28) 이상이면 통과, 아래면 `glibc-old`. 둘 다 알 수 없으면 `libc-unknown`. `/etc/os-release`로 판단하지 않는다.
+  - **libc:** musl 로더(`/lib/ld-musl-*.so.1`)면 `musl`. glibc 로더가 있고 판이 편집기 서버의 하한(VS Code 원격 요구 2.28) 이상이면 통과, 아래면 `glibc-old`. 둘 다 알 수 없으면 `libc-unknown`. `/etc/os-release`로 판단하지 않는다. **[2026-12-27 구현]** musl인지는 검사를 돌리는 `/bin/sh` 자신이 매핑한 로더(`/proc/$$/maps`)로 정한다. glibc 이미지에도 `musl` 꾸러미의 로더 파일이 있을 수 있기 때문이다. 정적 셸이라 매핑한 로더가 없을 때만 로더 파일로 정한다.
   - **`libstdc++`:** 편집기 서버의 Node가 요구한다. 없으면 `missing:libstdc++`.
   - **`sbuild` 스크립트가 쓰는 도구:** 고정 환경으로 찾는 `ls`, `cat`, `date`, `stat -c %Y`, `grep -E`·`grep -o`, `tr`, `cut`, `rm`, `mkdir`, `touch`, `head`, `timeout`, 소수 `sleep 0.2`(`images/common/sbuild-watch`, `LIVENESS_SCRIPT`, `HOST_FORWARD_CLEANUP_SCRIPT`, `listExtensionsScript`, `machineSettingsScript`, `FIND_VSCODE_SERVER`, 확장 설치의 `timeout`, `bundle-cli.ts:22–23`)와 덧층의 `sbuild-path.sh`가 쓰는 것. 없으면 `missing:<이름>`. 목록은 고정 스크립트에서 뽑아 시험으로 맞춘다 **[구현자 재량: 뽑는 방법]**.
   - **편집기 서버가 요구하는 것:** S1에서 두 편집기가 덧층에 붙을 때 실제로 쓴 것(`tar`, `bash` 등).
