@@ -6,7 +6,7 @@ import { decryptPath, encryptPath } from '@sbuild/crypto';
 import type { SyncEngine, SyncEngineOptions } from '../src/engine.js';
 import type { KeyRing } from '../src/keyring.js';
 import { type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from '../src/repo-writer.js';
-import { nodeFs } from '../src/fs-util.js';
+import { nodeFs, sha256hex } from '../src/fs-util.js';
 import { type SyncedFile, SyncRecord } from '../src/sync-record.js';
 import { DEFAULT_VAULT_EXCLUDES, vaultFileName } from '../src/vault.js';
 import {
@@ -95,6 +95,22 @@ async function recordPath(b: Box): Promise<string> {
 }
 
 describe('the next engine of the same workspace', () => {
+  test('a saved file follows the text its draft names and the clone has, not the recorded one', async () => {
+    const b = await synced({ 'x.txt': 'v0\n', 'same.txt': 's\n' });
+    // The last engine had sent v1 and was gone before the answer. The file was saved once more.
+    await putCipher(b.repo, b.keys, 'x.txt', 'v1\n');
+    await putPlain(b.ws, 'x.txt', 'mine\n');
+
+    const { engine, issues } = startEngine(b, b.keys, { recordDir: b.record, recordQuietMs: NEVER, now, retryDelaysMs: [] });
+    await engine.adoptBases([{ plainRel: 'x.txt', bases: ['v0\n', 'v1\n'].map((text) => sha256hex(Buffer.from(text))) }]);
+    await engine.initialLoad();
+    await engine.fullRescan();
+
+    const expected = { 'same.txt': 's\n', 'x.txt': 'mine\n' };
+    expect(await sides(b)).toEqual({ ws: expected, repo: expected });
+    expect(issues).toEqual([]);
+  });
+
   test('files nobody edited follow what the repo changed, deleted and renamed meanwhile', async () => {
     const b = await synced({ 'a.txt': 'old a\n', 'b.txt': 'b\n', 'dir/c.txt': 'c\n', 'dir/sub/d.txt': 'd\n', 'same.txt': 's\n' });
     await putCipher(b.repo, b.keys, 'a.txt', 'new a\n');

@@ -212,12 +212,13 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   // The only global state write of the end flow, once the slow work and the prompt are done (endStateWrites). The
   // record, with the clone baseline, stays until then: if the editor dies during the scan or the prompt, the next
   // start still compares against it (M3-B design 5.12).
-  const counts = countsToSay(
-    parseEndCounts(ctx.ext.globalState.get(noticeCountsKey(record.clonePath))),
-    endCounts({ syncStarted: record.syncStarted === true, reason, result }),
-  );
   const writeState = async (clone: CloneTrust) => {
     if (dropsSessionRecord(decision)) ctx.onRecordDropped?.();
+    // Read only now: another window may have opened the clone and shown the waiting numbers while the prompt was open.
+    const counts = countsToSay(
+      parseEndCounts(ctx.ext.globalState.get(noticeCountsKey(record.clonePath))),
+      endCounts({ syncStarted: record.syncStarted === true, reason, result }),
+    );
     await updateTogether(
       ctx.ext.globalState,
       endStateWrites({ reason, counts, record, containerName: name, trust: clone, decision }),

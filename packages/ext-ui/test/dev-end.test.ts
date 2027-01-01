@@ -1,5 +1,9 @@
-import { describe, expect, it, test } from 'vitest';
-import { BarWatch, endNoticeFlags, pickLabel } from '../src/dev-end.js';
+import { spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, test } from 'vitest';
+import { BarWatch, COUNT_TEXT_SCRIPT, endNoticeFlags, pickLabel } from '../src/dev-end.js';
 import { endNotice, leftoverNotice, type EndSessionReason } from '../src/notices.js';
 import { BUTTONS } from '../src/prompt-ids.js';
 import { statusText, type UiState } from '../src/status.js';
@@ -43,4 +47,32 @@ test('a pick of the stop is chosen by its button id; any other pick by its label
   expect(pickLabel('endWritingChoice', 'dismiss')).toBeUndefined();
   expect(pickLabel('endWritingChoice', undefined)).toBeUndefined();
   expect(pickLabel('devImage', 'node')).toBe('node');
+});
+
+// `sh` and `grep` of a container; CI runs it on Linux.
+describe.skipIf(process.platform === 'win32')('COUNT_TEXT_SCRIPT', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'sbuild-count-'));
+  });
+  afterEach(() => rm(dir, { recursive: true, force: true }));
+  const count = (path: string, env = process.env) => {
+    const r = spawnSync('sh', ['-c', COUNT_TEXT_SCRIPT, 'sh', 'a.b', path], { encoding: 'utf8', env });
+    return { status: r.status, files: r.stdout.trim() };
+  };
+
+  it('counts the files below a folder that hold the text as it is', async () => {
+    expect(count(dir)).toEqual({ status: 0, files: '0' });
+    await mkdir(join(dir, 'sub'));
+    await writeFile(join(dir, 'one'), 'x a.b\na.b\n');
+    await writeFile(join(dir, 'sub', 'two'), 'a.b');
+    await writeFile(join(dir, 'other'), 'aXb\n');
+    expect(count(dir)).toEqual({ status: 0, files: '2' });
+  });
+
+  it('a search that failed is no count', async () => {
+    expect(count(join(dir, 'missing')).status).toBe(2);
+    await writeFile(join(dir, 'grep'), '#!/bin/sh\nexit 3\n', { mode: 0o755 });
+    expect(count(dir, { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}` })).toEqual({ status: 3, files: '' });
+  });
 });

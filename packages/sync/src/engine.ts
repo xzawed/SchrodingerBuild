@@ -231,6 +231,8 @@ class Yielded extends Error {}
 
 /** A caller of `flushWorkspace` stops waiting for the job this long before its deadline and goes on with the count itself. */
 const FLUSH_COUNT_MS = 1_000;
+/** What `cloneAbove` answers when it took rules. No string: that is a folder, and a folder can have any name. */
+const NEW_RULES = Symbol('new rules');
 /** What the count has found by then is written before it goes on. */
 const FLUSH_SLICE_MS = 100;
 /** The last flush does not wait longer than this for one answer of the host: a minimized window's takes 30 s and more. */
@@ -583,6 +585,8 @@ export class SyncEngine {
     // Not one of them left is no workspace its user cleaned file by file: it is filled again, not emptied in the repo.
     if (!(await this.anyFile(files.map(([plainRel]) => plainRel)))) return;
     for (const [plainRel, entry] of files) {
+      // From `adoptBases`: what the clone has now, which the last engine may have sent without knowing of it.
+      if (this.state.has(plainRel)) continue;
       // Nobody can decrypt the repo's copy any more: without an entry the workspace's text replaces it.
       if (this.unavailable.size > 0 && (await this.unavailableAt(entry.repoRel))) continue;
       this.state.set(plainRel, entry);
@@ -850,6 +854,7 @@ export class SyncEngine {
     const { todo, checked, missed } = this.seal;
     let again = false;
     let old: string[] | undefined;
+    const stuck: string[] = [];
     return vault.lent(host, async () => {
       do {
         if (zeroed()) return false;
@@ -881,15 +886,20 @@ export class SyncEngine {
         old ??= [...vault.paths()].filter((path) => !checked.has(path) && !missed.has(path));
         const path = old.pop();
         if (path !== undefined) {
-          await vault.pruneOne(path).catch(() => undefined);
-          checked.add(path);
+          try {
+            await vault.pruneOne(path);
+            checked.add(path);
+          } catch {
+            stuck.push(path);
+          }
           continue;
         }
-        if (missed.size === 0 || again) return true;
-        // Another program may have had the file open.
+        if ((missed.size === 0 && stuck.length === 0) || again) return true;
+        // Another program may have had the file open. A record that stays brings back a file the user deleted.
         again = true;
         await this.sleep(this.retryDelaysMs[0] ?? 0);
         todo.push(...missed);
+        old.push(...stuck.splice(0));
       } while (performance.now() < this.seal.until);
       return false;
     });
@@ -1158,7 +1168,7 @@ export class SyncEngine {
             // A .gitignore just sent, or saved meanwhile: it may let in what comes next.
             if (this.rulesDirty || this.rulesStale) await this.reloadRulesSafe();
             const above = await this.cloneAbove(rel, seen);
-            if (above === 'rules') {
+            if (above === NEW_RULES) {
               // Judged and counted anew.
               this.scan.again();
               continue sending;
@@ -1208,19 +1218,22 @@ export class SyncEngine {
     if (this.state.has(plainRel) || (dir !== '' && this.isIgnored(dir, true))) return false;
     asked.add(dir);
     const repoRel = this.encryptRel(plainRel, false);
-    if (repoRel === undefined || (await this.inRepo(repoRel)) === undefined) return false;
+    if (repoRel === undefined) return false;
+    // Tried again like any look at the repo: a rule that is missed lets a file into the repo that it leaves out.
+    const found = await this.retry(() => this.lstat(this.repoAbs(repoRel)));
+    if (!found.ok || found.value === undefined) return false;
     await this.reverseSafe(repoRel);
     await this.reloadRulesSafe();
     return this.state.has(plainRel);
   }
 
   /**
-   * What the repo has above `plainRel`, each folder looked at once. `rules`: a .gitignore the engine did not know of,
+   * What the repo has above `plainRel`, each folder looked at once. `NEW_RULES`: a .gitignore the engine did not know of,
    * taken now. A path: the folder whose place a file has in the repo. That is for the two of them to settle, and a write
    * below it is refused until then.
    */
-  private async cloneAbove(plainRel: string, seen: { folders: Set<string>; rules: Set<string> }): Promise<string | undefined> {
-    if (await this.takeRulesOf('', seen.rules)) return 'rules';
+  private async cloneAbove(plainRel: string, seen: { folders: Set<string>; rules: Set<string> }): Promise<string | typeof NEW_RULES | undefined> {
+    if (await this.takeRulesOf('', seen.rules)) return NEW_RULES;
     for (let at = plainRel.indexOf('/'); at !== -1; at = plainRel.indexOf('/', at + 1)) {
       const dir = plainRel.slice(0, at);
       if (!seen.folders.has(dir)) {
@@ -1230,7 +1243,7 @@ export class SyncEngine {
         if (!st.isDirectory()) return dir;
         seen.folders.add(dir);
       }
-      if (await this.takeRulesOf(dir, seen.rules)) return 'rules';
+      if (await this.takeRulesOf(dir, seen.rules)) return NEW_RULES;
     }
     return undefined;
   }

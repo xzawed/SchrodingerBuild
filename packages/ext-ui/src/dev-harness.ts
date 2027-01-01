@@ -17,7 +17,7 @@ import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs, reloadCanceled } from './container.js';
 import { GIT_EMPTY_HOOKS } from './container-window.js';
 import { valueEquals, variableEquals } from './dev-debug.js';
-import { BarWatch, endNoticeFlags, pickLabel } from './dev-end.js';
+import { BarWatch, COUNT_TEXT_SCRIPT, endNoticeFlags, pickLabel } from './dev-end.js';
 import { formatLogLine, stepRecord } from './dev-log.js';
 import {
   commitPlantThere,
@@ -2104,8 +2104,7 @@ class Harness {
   private async countText(step: Extract<Step, { step: 'countText' }>): Promise<Result> {
     const name = this.containerName();
     if (name === undefined) return { ok: false, error: 'NoContainer' };
-    const script = 'test -d "$2" && grep -rlF -e "$1" -- "$2" | wc -l';
-    const r = await captureOutput(['docker', 'exec', name, 'sh', '-c', script, 'sh', step.text, `/workspace/${step.dir}`], 120_000);
+    const r = await captureOutput(['docker', 'exec', name, 'sh', '-c', COUNT_TEXT_SCRIPT, 'sh', step.text, `/workspace/${step.dir}`], 120_000);
     const files = r.code === 0 && /^\s*[0-9]{1,7}\s*$/.test(r.stdout) ? Number(r.stdout) : undefined;
     return { ok: files !== undefined && (step.expect === undefined || files === step.expect), files: files ?? null };
   }

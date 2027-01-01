@@ -41,3 +41,14 @@ export function pickLabel(id: PickId, answer: string | undefined): string | unde
   if (id !== 'endWritingChoice') return answer;
   return isWriteOutChoice(answer) ? BUTTONS.endWriting[answer] : undefined;
 }
+
+/**
+ * `sh -c` script of `countText`: how many files below `$2` hold `$1`. Of a pipeline `sh` gives only the last status, so a
+ * search that failed would have counted as 0 files.
+ */
+export const COUNT_TEXT_SCRIPT = [
+  'found=$(grep -rlF -e "$1" -- "$2")',
+  's=$?',
+  '[ "$s" -le 1 ] || exit "$s"',
+  'if [ -z "$found" ]; then echo 0; else printf "%s\\n" "$found" | wc -l; fi',
+].join('\n');
