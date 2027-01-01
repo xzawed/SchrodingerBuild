@@ -373,6 +373,42 @@ test('a delete that fails among others is tried again', async () => {
   expect(issues).toEqual([]);
 });
 
+test.each([
+  ['once', 1],
+  // The writer refuses for good: nothing is asked for without an end, the next rescan does it.
+  ['every time', 50],
+])('a folder replaced by a file, when a delete below it fails %s', async (_what, times) => {
+  const { pair, keys, save, remove, go, writer, engine } = await behind({ 'k/a.txt': 'a\n', 'k/b.txt': 'b\n' });
+  await remove('k');
+  await save('k', 'a file now\n');
+  const refused = encryptPath(keys.nameKey, 'k/a.txt');
+  writer.nextFor(refused, ...Array(times).fill({ kind: 'failed' }));
+
+  await go();
+
+  if (times === 1) {
+    expect((await listTree(pair.repo)).sort()).toEqual([encryptPath(keys.nameKey, 'first.txt'), encryptPath(keys.nameKey, 'k')].sort());
+    expect((await decryptAt(pair.repo, keys, 'k')).text).toBe('a file now\n');
+  } else {
+    expect(await listTree(pair.repo)).toContain(refused);
+    expect(writer.calls.length).toBeLessThan(20);
+  }
+  expect(engine.stats().conflicts).toBe(0);
+});
+
+test('a folder that could not be pruned with its last file is pruned also when the workspace keeps it', async () => {
+  const { pair, keys, remove, go, writer, issues } = await behind({ 'dir/one.txt': '1\n', 'b.txt': 'b\n' });
+  await remove('dir/one.txt');
+  await remove('b.txt');
+  writer.nextFor(encryptPath(keys.nameKey, 'dir'), { kind: 'failed' });
+
+  await go();
+
+  expect(await foldersOf(pair.repo)).toEqual([]);
+  expect(await foldersOf(pair.ws)).toEqual(['dir']);
+  expect(issues).toEqual([]);
+});
+
 test('a file made again keeps its folder', async () => {
   const { pair, keys, save, remove, go, ops, issues } = await behind({ 'dir/one.txt': '1\n', 'dir/two.txt': '2\n' });
   await remove('dir/one.txt');
