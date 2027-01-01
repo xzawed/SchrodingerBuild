@@ -22,6 +22,7 @@ import {
   UntitledSeen,
   asksWorkspaceToFinish,
   confirmedGone,
+  countsToSay,
   endCounts,
   endToken,
   finishedLine,
@@ -229,6 +230,21 @@ describe('the end step of the workspace', () => {
   });
 });
 
+// After an unconfirmed removal no folder is open, so the notice waits. The container may be opened again before that.
+describe('countsToSay', () => {
+  it('an end that has nothing to say keeps what no window has said yet', () => {
+    expect(countsToSay(undefined, undefined)).toBeUndefined();
+    expect(countsToSay({ kept: 2, lost: 1 }, undefined)).toEqual({ kept: 2, lost: 1 });
+    expect(countsToSay(undefined, { kept: 2, lost: 1 })).toEqual({ kept: 2, lost: 1 });
+  });
+
+  it('two ends: what either lost is lost, and only the last one knows what is in drafts', () => {
+    expect(countsToSay({ kept: 5, lost: 1 }, { kept: 2, lost: 3 })).toEqual({ kept: 2, lost: 4 });
+    expect(countsToSay({ kept: 5, lost: 'unknown' }, { kept: 2, lost: 3 })).toEqual({ kept: 2, lost: 'unknown' });
+    expect(countsToSay({ kept: 5, lost: 1 }, { kept: 0, lost: 'unknown' })).toEqual({ kept: 0, lost: 'unknown' });
+  });
+});
+
 describe('endCounts', () => {
   const answer = (saved: number, failed: number, kept: number, lost?: number) => ({ editors: { saved, failed }, files: { kept, ...(lost === undefined ? {} : { lost }) } });
   const unknown = { kept: 0, lost: 'unknown' };
@@ -355,8 +371,9 @@ describe('reopenDecision', () => {
     ];
     expect(endStateWrites({ ...p, decision: { action: 'open' } })).toEqual([...common, [activeKey('sbuild-x'), undefined]]);
     expect(endStateWrites({ ...p, decision: { action: 'ask', count: 2 } })).toEqual([...common, [activeKey('sbuild-x'), undefined]]);
-    // The notice has the numbers: whoever removes the container later does not warn again.
+    // The notice has the numbers, and this window said what it was told: whoever removes the container later does not warn again.
     expect(endStateWrites({ ...p, decision: { action: 'stay' } })).toEqual([...common, [activeKey('sbuild-x'), record]]);
+    expect(endStateWrites({ ...p, record: { ...p.record, leftUnconfirmed: true }, decision: { action: 'stay' } })).toEqual([...common, [activeKey('sbuild-x'), record]]);
 
     const counts = { kept: 2, lost: 'unknown' } as const;
     expect(endStateWrites({ ...p, counts, decision: { action: 'open' } })[1]).toEqual([noticeCountsKey('C:\\w\\a'), counts]);

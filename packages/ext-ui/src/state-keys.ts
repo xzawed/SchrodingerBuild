@@ -57,6 +57,11 @@ export interface ActiveRecord {
   leftUnconfirmed?: true;
 }
 
+/** Whether the record's container, or the one before it, went without anybody saying what became of the last changes. */
+export function endUnconfirmed(record: ActiveRecord | undefined): boolean {
+  return record?.syncStarted === true || record?.leftUnconfirmed === true;
+}
+
 /** What the end of a session has to say about saved files (session-end design 5.5). */
 export interface EndCounts {
   /** Saved files that are in drafts instead of the clone. */

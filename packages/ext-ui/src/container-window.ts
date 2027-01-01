@@ -565,7 +565,7 @@ export class ContainerWindow {
     }
 
     if (record.leftUnconfirmed === true) {
-      const notice = leftoverNotice({ syncStarted: true, how: 'gone' });
+      const notice = leftoverNotice({ unconfirmed: true, how: 'gone' });
       if (notice !== undefined) void ctx.prompts.message('sessionEndedAlone', notice.level, `SchrodingerBuild: ${notice.text}`, undefined);
     }
 

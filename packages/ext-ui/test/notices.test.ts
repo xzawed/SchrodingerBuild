@@ -68,10 +68,10 @@ test('only an end the user asked for, with nothing lost, is no warning', () => {
 });
 
 test('leftover notice: a container that went without the end flow', () => {
-  expect(leftoverNotice({ syncStarted: false, how: 'removed' })).toEqual({ level: 'info', text: '남은 컨테이너를 정리했습니다.' });
-  expect(leftoverNotice({ syncStarted: true, how: 'removed' })).toEqual({ level: 'warn', text: `남은 컨테이너를 정리했습니다. ${UNCONFIRMED}` });
-  expect(leftoverNotice({ syncStarted: true, how: 'gone' })).toEqual({ level: 'warn', text: `지난 편집 세션이 정상적으로 끝나지 않았습니다. ${UNCONFIRMED}` });
-  expect(leftoverNotice({ syncStarted: false, how: 'gone' })).toBeUndefined();
+  expect(leftoverNotice({ unconfirmed: false, how: 'removed' })).toEqual({ level: 'info', text: '남은 컨테이너를 정리했습니다.' });
+  expect(leftoverNotice({ unconfirmed: true, how: 'removed' })).toEqual({ level: 'warn', text: `남은 컨테이너를 정리했습니다. ${UNCONFIRMED}` });
+  expect(leftoverNotice({ unconfirmed: true, how: 'gone' })).toEqual({ level: 'warn', text: `지난 편집 세션이 정상적으로 끝나지 않았습니다. ${UNCONFIRMED}` });
+  expect(leftoverNotice({ unconfirmed: false, how: 'gone' })).toBeUndefined();
 });
 
 test('failure summaries keep the error name and function names only', () => {
