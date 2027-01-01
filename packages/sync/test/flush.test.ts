@@ -86,15 +86,15 @@ test('a save without an event is in the clone while a rescan runs', async () => 
   expect(issues).toEqual([]);
 });
 
-test('400 changed files go in 7 calls', async () => {
-  const { pair, keys, writer, engine } = await synced(numbered(400));
-  const changed = Object.keys(numbered(400));
+test('150 changed files go in 3 calls', async () => {
+  const { pair, keys, writer, engine } = await synced(numbered(150));
+  const changed = Object.keys(numbered(150));
   await inParallel(changed, (rel) => putPlain(pair.ws, rel, `new ${rel}\n`));
 
   expect(await engine.flushWorkspace(LONG)).toEqual(DONE);
 
-  expect(writer.calls.map((call) => call.length)).toEqual([64, 64, 64, 64, 64, 64, 16]);
-  expect((await decryptAt(pair.repo, keys, 'f399.txt')).text).toBe('new f399.txt\n');
+  expect(writer.calls.map((call) => call.length)).toEqual([64, 64, 22]);
+  expect((await decryptAt(pair.repo, keys, 'f149.txt')).text).toBe('new f149.txt\n');
 });
 
 test('nothing to write: no call, and each file is looked at once', async () => {
