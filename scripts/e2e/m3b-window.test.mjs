@@ -3,12 +3,12 @@
 // for a profile that does not exist, so it finds and touches no window.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { followWindows, markReached, mayMinimize, minutes, sameLaunch, setMinimized, windowChanges, windowHelper } from './m3b-window.mjs';
+import { followWindows, markLabel, markReached, mayMinimize, minutes, sameLaunch, setMinimized, windowChanges, windowHelper } from './m3b-window.mjs';
 
 const START = { count: 0, windows: new Map() };
 /** Runs `looks` (each a list of [handle, minimized]) through windowChanges, one every 2 s. */
@@ -247,11 +247,26 @@ test('minimize refuses a profile launched with --keep-behind', () => {
   assert.equal(mayMinimize([watching(false), watching(true)]), false);
 });
 
+test('minimize refuses it also before the watch has looked for the first time', () => {
+  assert.equal(mayMinimize([{ type: 'editorWindow', event: 'launched', keepBehind: true }]), false);
+  assert.equal(mayMinimize([{ type: 'editorWindow', event: 'launched', keepBehind: false }]), true);
+});
+
 test('a name whose folder would hold the folder of another profile is refused', () => {
   const command = (name) => spawnSync(process.execPath, [fileURLToPath(new URL('./m3b.mjs', import.meta.url)), 'minimize-window', '--profile', name], { encoding: 'utf8' });
   // Editors are told by the folder `<name>-ud` in their command line: `x1-ud-ud` holds `x1-ud`.
   assert.match(command('x1-ud').stderr, /--profile: /);
   assert.match(command('no-such-profile').stderr, /no profile no-such-profile/);
+});
+
+test('--after-mark refuses a label that the log hides: the wait would never end', () => {
+  // dev-log.ts writes what looks like a token as `[redacted]`.
+  const source = readFileSync(new URL('../../packages/ext-ui/src/dev-log.ts', import.meta.url), 'utf8');
+  assert.match(source, /const TOKEN_LIKE = \/\^\[A-Za-z0-9_-\]\{32,\}\$\/;/);
+  for (const fine of ['m-ready', 'a'.repeat(31), `${'a'.repeat(31)}.b`]) assert.equal(markLabel(fine), fine);
+  for (const hidden of ['a'.repeat(32), 'se-e3-before-the-window-is-minimized']) assert.throws(() => markLabel(hidden), /after-mark/, hidden);
+  // Nor one that no `mark` step can have.
+  for (const wrong of ['', 'two words', 'x'.repeat(65), true]) assert.throws(() => markLabel(wrong), /after-mark/, String(wrong));
 });
 
 const mark = (label, more = {}) => ({ type: 'step', step: 'mark', label, ok: true, ...more });

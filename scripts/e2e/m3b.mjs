@@ -37,7 +37,7 @@ import { WINDOW_RECORD, agentHostVerdict, endWatchShortfalls, harnessEntries, un
 import { processRoots } from './m3b-procs.mjs';
 import { profileSettings } from './m3b-profile.mjs';
 import { pinnedVersion, render } from './m3b-render.mjs';
-import { followWindows, markReached, mayMinimize, minutes, sameLaunch, setMinimized, windowHelper } from './m3b-window.mjs';
+import { followWindows, markLabel, markReached, mayMinimize, minutes, sameLaunch, setMinimized, windowHelper } from './m3b-window.mjs';
 
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
 if (MAJOR < 22 || (MAJOR === 22 && MINOR < 5)) {
@@ -115,8 +115,13 @@ function profile(name) {
 
 /** `--max-min`, or so many minutes without it. */
 function maxMs(o, fallback) {
+  return usable(() => minutes(o['max-min'], fallback));
+}
+
+/** What an option reads as; one that cannot be used ends the command. */
+function usable(read) {
   try {
-    return minutes(o['max-min'], fallback);
+    return read();
   } catch (err) {
     return fail(err.message);
   }
@@ -382,7 +387,7 @@ function watchWindows(p, { keepBehind, over = () => undefined }) {
   const { log } = runFiles(p);
   const helper = windowHelper(p.ud);
   let ending;
-  const record = (entry) => appendFileSync(log, `${JSON.stringify({ ts: new Date().toISOString(), type: WINDOW_RECORD, ...entry })}\n`);
+  const record = (entry) => recordWindow(log, entry);
   // A log folder that is gone (someone cleaned up) ends the watch, not the driver.
   const done = followWindows({ ask: helper.ask, record, over: () => (over() === 'now' ? 'now' : (ending ?? over())), keepBehind, sleep })
     .catch(() => undefined)
@@ -398,6 +403,10 @@ function watchWindows(p, { keepBehind, over = () => undefined }) {
       helper.close();
     },
   };
+}
+
+function recordWindow(log, entry) {
+  appendFileSync(log, `${JSON.stringify({ ts: new Date().toISOString(), type: WINDOW_RECORD, ...entry })}\n`);
 }
 
 /** The same watch in a process of its own, for a launch that does not wait. It ends with the queue or with the editor. */
@@ -427,7 +436,7 @@ async function setWindow(o, minimized) {
   const entries = () => readLog(runFiles(p).log);
   const refuse = () => minimized && !mayMinimize(entries()) && fail(`${p.name} was launched with --keep-behind, which brings a minimized window back`);
   refuse();
-  const label = o['after-mark'];
+  const label = o['after-mark'] === undefined ? undefined : usable(() => markLabel(o['after-mark']));
   if (label !== undefined && !(await markReached({ entries, label, limitMs: maxMs(o, 30), sleep }))) fail(`the queue did not reach the mark ${label}`);
   // A watch started during the wait counts too.
   refuse();
@@ -509,6 +518,8 @@ async function launch(o) {
   writeFileSync(queueFile, queue);
   const same = sameLaunch(queueFile);
   rmSync(log, { force: true });
+  const keepBehind = o['keep-behind'] === true;
+  recordWindow(log, { event: 'launched', keepBehind });
   const args = ['--user-data-dir', p.ud, '--extensions-dir', p.ext, ...(o.a11y === true ? ['--force-renderer-accessibility'] : []), clonePath];
   const child = spawn(editor.exe, args, {
     detached: true,
@@ -517,7 +528,6 @@ async function launch(o) {
   });
   child.unref();
   say(`launched ${meta.editor} for ${p.name}; log ${log}`);
-  const keepBehind = o['keep-behind'] === true;
   if (o['no-wait'] === true) {
     const watch = [...process.execArgv, fileURLToPath(import.meta.url), 'watch-window', '--profile', p.name, ...(keepBehind ? ['--keep-behind'] : [])];
     // Its working folder is not the caller's: a folder a process works in cannot be deleted on Windows.

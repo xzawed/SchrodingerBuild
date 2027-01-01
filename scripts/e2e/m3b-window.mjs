@@ -121,9 +121,12 @@ export async function setMinimized({ ask, minimized, sleep }) {
   throw new Error(`a window is still ${minimized ? 'not ' : ''}minimized`);
 }
 
-/** Whether the run's window may be minimized: a watch with `keepBehind` would bring it back within two seconds. */
+/**
+ * Whether the run's window may be minimized: a watch with `keepBehind` would bring it back within two seconds. The launch says
+ * so itself (`launched`): the watch records nothing before its first look.
+ */
 export function mayMinimize(entries) {
-  return !entries.some((e) => e.type === WINDOW_RECORD && e.event === 'watching' && e.keepBehind === true);
+  return !entries.some((e) => e.type === WINDOW_RECORD && ['launched', 'watching'].includes(e.event) && e.keepBehind === true);
 }
 
 /**
@@ -143,6 +146,16 @@ export async function markReached({ entries, label, limitMs, sleep, now = Date.n
     if (log.some((e) => e.type === 'step' && e.step === 'mark' && e.ok === true && e.label === label)) return true;
     if (log.some((e) => e.type === 'queueDone' || e.type === 'queueInvalid') || now() - startedAt >= limitMs) return false;
   }
+}
+
+/**
+ * The label of `--after-mark`. The harness's log writes 32 or more letters, digits, `_` and `-` as `[redacted]` (dev-log.ts),
+ * so the wait for such a mark would only end at its limit.
+ */
+export function markLabel(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(value)) throw new Error('--after-mark: the label of a mark step');
+  if (/^[A-Za-z0-9_-]{32,}$/.test(value)) throw new Error('--after-mark: the log hides a label of 32 or more letters, digits, _ and -; use a shorter one');
+  return value;
 }
 
 /** `--max-min` in milliseconds. Anything but a number above 0 is an error: a wait for NaN never ends. */
