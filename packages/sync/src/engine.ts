@@ -1464,7 +1464,7 @@ export class SyncEngine {
     const abs = this.wsAbs(plainRel);
     await atomicWrite(this.fs, this.wsAbs(copy), seen);
     this.check();
-    this.forced.set(copy, { original: plainRel, kept: new Set() });
+    this.noteMoved(copy, { original: plainRel, kept: new Set() });
     const st = await this.lstat(abs);
     this.check();
     if (!st?.isFile() || (await this.stillHolds(abs, sha256hex(seen)))) return;
@@ -1484,7 +1484,7 @@ export class SyncEngine {
     await this.fs.rename(this.wsAbs(plainRel), this.wsAbs(copy));
     this.check();
     // Also for what was a file when the conflict was found: a folder may have taken its place since.
-    this.forced.set(copy, this.movedEntry(plainRel, copy));
+    this.noteMoved(copy, this.movedEntry(plainRel, copy));
     for (const key of [...this.state.keys()]) if (isAtOrUnder(key, plainRel)) this.state.delete(key);
     if (repo.dir) {
       await this.reverseDir(repoRel, plainRel);
@@ -1494,6 +1494,12 @@ export class SyncEngine {
       if (written === 'changed') this.enqueueRepo(repoRel);
     }
     this.finishConflict(plainRel, copy);
+  }
+
+  /** `forced` stays in the order of the moves (`movedFrom`), also when the name of a copy that is gone is used again. */
+  private noteMoved(copy: string, moved: MovedEntry): void {
+    this.forced.delete(copy);
+    this.forced.set(copy, moved);
   }
 
   /** Read before the state forgets the folder's files. */
