@@ -39,7 +39,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 
 `X-Schrodinger-Client`가 `extension`, `cli`, `container` 중 하나일 때만 감사 로그의 `client`에 그 값이 남는다. 그 외에는 `unknown`이다.
 
-오류 본문은 `{"error":"<CODE>"}`이고, 요청 검증 실패(Zod, 없는 감사 id)만 `message`를 더한다. Fastify 자체의 4xx(잘못된 JSON, 빈 JSON 바디, 지원하지 않는 Content-Type, 너무 큰 바디)는 본문을 인용할 수 있어 상태 코드에 맞는 코드만 남긴다. 깨진 URL의 400과 100자가 넘는 경로 변수의 414는 Fastify가 라우트에 닿기 전에 답하므로 본문의 모양이 다르고 요청한 경로가 들어 있다. 5xx는 `{"error":"INTERNAL"}`이고, 서버 로그에는 이름·코드·스택만 남는다(pg 오류는 접속 문자열을 품을 수 있다).
+오류 본문은 `{"error":"<CODE>"}`이고, 요청 검증 실패(Zod, 없는 감사 id)만 `message`를 더한다. Fastify 자체의 4xx(잘못된 JSON, 빈 JSON 바디, 지원하지 않는 Content-Type, 너무 큰 바디)는 본문을 인용할 수 있어 상태 코드에 맞는 코드만 남긴다. 깨진 URL의 400과 100자가 넘는 경로 변수의 414는 Fastify가 라우트에 닿기 전에 답하므로 본문의 모양이 다르고 요청한 경로가 들어 있다. 5xx는 `{"error":"INTERNAL"}`이고, 서버 로그에는 이름·코드·스택만 남는다(pg 오류는 접속 문자열을 품을 수 있다). 스택의 첫 줄에는 오류 메시지가 들어 있다.
 
 | HTTP | `error` | 의미 |
 |---|---|---|

@@ -194,6 +194,25 @@ describe('account lockout', { timeout: 30_000 }, () => {
     expect(await sentMail()).toEqual([]);
   });
 
+  test('a disabled account checks its own hash once, and only the audit row tells a wrong password', async () => {
+    const storedHash = await passwordHashOf(t, user.id);
+    await t.deps.pool.query('UPDATE users SET disabled_at = now() WHERE id = $1', [user.id]);
+
+    const wrong = await wrongPassword();
+    const right = await login(user, totpCode(user.totpSecret));
+
+    for (const res of [wrong, right]) {
+      expect(res.statusCode).toBe(401);
+      expect(res.json()).toEqual({ error: 'INVALID_CREDENTIALS' });
+    }
+    expect(vi.mocked(verifyPassword).mock.calls).toEqual([
+      [`${user.password}!`, storedHash],
+      [user.password, storedHash],
+    ]);
+    expect((await audits('login')).map((r) => r.detail)).toEqual([{ reason: 'bad_password' }, { reason: 'disabled' }]);
+    expect(await lockRow()).toMatchObject({ failed_password_count: 0, failed_totp_count: 0, locked_at: null });
+  });
+
   test('a user who is both disabled and pending is denied as disabled', async () => {
     await t.deps.pool.query('UPDATE users SET disabled_at = now(), password_hash = NULL WHERE id = $1', [user.id]);
     expect((await login(user, totpCode(user.totpSecret))).json()).toEqual({ error: 'INVALID_CREDENTIALS' });
