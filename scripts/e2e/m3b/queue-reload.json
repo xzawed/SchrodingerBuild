@@ -1,0 +1,417 @@
+{
+  "runId": "m3b-reload-{{startMs}}",
+  "importSource": "{{fixture:node}}",
+  "defaults": {
+    "importConfirm": "import"
+  },
+  "steps": [
+    {
+      "step": "connect",
+      "window": "local",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}"
+    },
+    {
+      "step": "command",
+      "window": "local",
+      "id": "sbuild.importCode",
+      "account": "dev1",
+      "answers": {
+        "devImage": "node"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "messageShown",
+        "id": "importDone"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e01-caps",
+      "argv": [
+        "sh",
+        "-c",
+        "[ \"$(grep -h ^CapEff /proc/[0-9]*/status | sort -u | tr -d \"[:space:]\")\" = CapEff:00000000200405fb ]"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e01-no-new-privs",
+      "argv": [
+        "sh",
+        "-c",
+        "[ \"$(grep -h ^NoNewPrivs /proc/[0-9]*/status | sort -u | tr -d \"[:space:]\")\" = NoNewPrivs:1 ]"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e01-pids-max",
+      "argv": [
+        "sh",
+        "-c",
+        "[ \"$(cat /sys/fs/cgroup/pids.max)\" = 16384 ]"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "config",
+        "user.name",
+        "sbuild-e2e"
+      ]
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "config",
+        "user.email",
+        "sbuild-e2e@example.invalid"
+      ]
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "config",
+        "commit.gpgsign",
+        "false"
+      ]
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r/a.txt",
+      "content": "a1\n"
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r/b.txt",
+      "content": "b1\n"
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r/c.txt",
+      "content": "c1\n"
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r/d.txt",
+      "content": "d1\n"
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r/e.txt",
+      "content": "e1\n"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 3000
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "add",
+        "-A"
+      ]
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "commit",
+        "-m",
+        "reload base"
+      ]
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r/a.txt",
+      "content": "a2\n"
+    },
+    {
+      "step": "deleteFile",
+      "window": "container",
+      "path": "r/b.txt"
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r/e.txt",
+      "content": "e2\n"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 3000
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "add",
+        "-A"
+      ]
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "commit",
+        "-m",
+        "reload next"
+      ]
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 3000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "reload-ready"
+    },
+    {
+      "step": "command",
+      "window": "container",
+      "id": "workbench.action.reloadWindow"
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "r/a.txt",
+        "sha256": "0111f7554519f7126c570c154b894f1fbcddf4faa126f6d644b974dab6c77411"
+      },
+      "timeoutMs": 60000,
+      "continueOnFail": true
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "r/b.txt",
+        "sha256": "e10a1287bfc72ab847878fa7737ea038aa327a3920d6c8c28b8e6484e013e913"
+      },
+      "timeoutMs": 60000,
+      "continueOnFail": true
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "r/c.txt",
+        "sha256": "17c9806e2f789e7654fc220254a3eb6dab6910eb9d6c44506ed1479c695f50f8"
+      },
+      "timeoutMs": 60000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "reload-d-gone",
+      "argv": [
+        "sh",
+        "-c",
+        "test ! -e /workspace/r/d.txt"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 5000
+    },
+    {
+      "step": "conflictCopies",
+      "window": "container",
+      "path": "r/a.txt"
+    },
+    {
+      "step": "conflictCopies",
+      "window": "container",
+      "path": "r/b.txt"
+    },
+    {
+      "step": "conflictCopies",
+      "window": "container",
+      "path": "r/c.txt"
+    },
+    {
+      "step": "conflictCopies",
+      "window": "container",
+      "path": "r/d.txt"
+    },
+    {
+      "step": "conflictCopies",
+      "window": "container",
+      "path": "r/e.txt"
+    },
+    {
+      "step": "treeDigest",
+      "window": "container",
+      "root": "workspace"
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "reload-changed"
+    },
+    {
+      "step": "command",
+      "window": "container",
+      "id": "workbench.action.reloadWindow"
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 5000
+    },
+    {
+      "step": "treeDigest",
+      "window": "container",
+      "root": "workspace"
+    },
+    {
+      "step": "conflictCopies",
+      "window": "container",
+      "path": "r/a.txt"
+    },
+    {
+      "step": "conflictCopies",
+      "window": "container",
+      "path": "r/e.txt"
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e01-caps",
+      "argv": [
+        "sh",
+        "-c",
+        "[ \"$(grep -h ^CapEff /proc/[0-9]*/status | sort -u | tr -d \"[:space:]\")\" = CapEff:00000000200405fb ]"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e01-no-new-privs",
+      "argv": [
+        "sh",
+        "-c",
+        "[ \"$(grep -h ^NoNewPrivs /proc/[0-9]*/status | sort -u | tr -d \"[:space:]\")\" = NoNewPrivs:1 ]"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e01-pids-max",
+      "argv": [
+        "sh",
+        "-c",
+        "[ \"$(cat /sys/fs/cgroup/pids.max)\" = 16384 ]"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "reload-same"
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r/a.txt",
+      "content": "a3\n"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 3000
+    },
+    {
+      "step": "repoVersion",
+      "window": "container",
+      "path": "r/a.txt"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    }
+  ]
+}
