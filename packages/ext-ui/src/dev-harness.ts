@@ -109,13 +109,11 @@ import {
   expectedStopOpens,
   startStepResult,
   switchesWindow,
-  noticeReasonValue,
   parseAccount,
   parseJsonText,
   parseQueue,
   pathHasPlainSegment,
   resumeAt,
-  stateFamilyOf,
   stepAnswers,
   summarizePing,
   summarizeRepoVersions,
@@ -132,7 +130,6 @@ import {
   type DevEndReason,
   type FixtureLang,
   type GitSummaryCounts,
-  type GitSummaryExpect,
   type HostDataDir,
   type M4Channel,
   type PathScanOptions,
@@ -153,7 +150,7 @@ import { readSbuildConfig } from './repo.js';
 import { activeKey, parseActiveRecord } from './state-keys.js';
 import { base32Decode, hotp, planTotpStep } from './totp.js';
 
-const SBUILD_COMMANDS = ['sbuild.connect', 'sbuild.startEditing', 'sbuild.stopEditing', 'sbuild.logout', 'sbuild.rekey', 'sbuild.importCode'];
+const SBUILD_COMMANDS = ['sbuild.connect', 'sbuild.startEditing', 'sbuild.startEditingWithoutTarget', 'sbuild.stopEditing', 'sbuild.logout', 'sbuild.rekey', 'sbuild.importCode'];
 const LANGUAGE_EXTENSIONS = ['golang.go', 'detachhead.basedpyright', 'rust-lang.rust-analyzer', 'vitest.explorer', 'llvm-vs-code-extensions.vscode-clangd', 'redhat.java', 'muhammad-sammy.csharp'];
 const DEFAULT_SWITCH_TIMEOUT_MS = 60_000;
 const WS_CALL_TIMEOUT_MS = 20_000;
@@ -501,16 +498,16 @@ function tabKind(input: unknown): string {
   return 'other';
 }
 
-/**
- * Comparison tabs whose `side` (`head`, `ours`: left; `theirs`: right) is a `sbuild-git:` document, in every group.
- * `key` is in memory only (it holds plaintext paths); `active` is the active tab of the active group.
- */
 /** M10: plain (not diff) tabs of `uri`, in every group. */
 function plainTabs(uri: vscode.Uri): number {
   const key = uri.toString();
   return allTabs().filter((t) => t.input instanceof vscode.TabInputText && t.input.uri.toString() === key).length;
 }
 
+/**
+ * Comparison tabs whose `side` (`head`, `ours`: left; `theirs`: right) is a `sbuild-git:` document, in every group.
+ * `key` is in memory only (it holds plaintext paths); `active` is the active tab of the active group.
+ */
 function gitDiffTabs(side: 'head' | 'ours' | 'theirs' | 'index'): Array<{ key: string; side: vscode.Uri; active: boolean }> {
   const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
   const out: Array<{ key: string; side: vscode.Uri; active: boolean }> = [];
@@ -938,17 +935,12 @@ class Harness {
 
   private async execute(step: Step): Promise<Result> {
     switch (step.step) {
-      case 'login':
-        return this.login(step.account, step.server, step.expectError);
       case 'connect':
         return this.connect(step.projectId);
       case 'startEditing':
         return this.startEditing(step.account, step.expectStop, expectedStopOpens(step, this.queue.defaults));
       case 'stopEditing':
         return this.stopEditing();
-      case 'closeWindow':
-        await vscode.commands.executeCommand('workbench.action.closeWindow');
-        return { ok: true };
       case 'wait':
         await sleep(step.ms);
         return { ok: true, ms: step.ms };
@@ -1077,8 +1069,6 @@ class Harness {
         return this.workspaceBytes(step.expect);
       case 'probe':
         return this.probe();
-      case 'stateCheck':
-        return this.stateCheck();
       case 'waitFor':
         return this.waitFor(step.condition, step.timeoutMs, step.pollMs ?? 1000);
       case 'hostGit':
@@ -1121,21 +1111,6 @@ class Harness {
         return this.plantHistory();
       case 'unplantHistory':
         return this.unplantHistory();
-    }
-  }
-
-  private async login(name: string, server: string | undefined, expectError: string | undefined): Promise<Result> {
-    const account = await this.loadAccount(name);
-    const client = new ServerClient(server ?? account.server);
-    const otp = await this.nextOtp(name, account);
-    try {
-      const tokens = await client.login(account.email, account.password, otp);
-      // Login only; no edit session. Revoke the refresh token family right away.
-      await client.logout(tokens.refreshToken).catch(() => {});
-      return { ok: expectError === undefined, loggedIn: true };
-    } catch (err) {
-      const fields = errorFields(err);
-      return { ok: expectError !== undefined && fields.code === expectError, loggedIn: false, ...fields };
     }
   }
 
@@ -1706,8 +1681,9 @@ class Harness {
     }
   }
 
-  /** `testing.runAll` returns when the run ends; results stay in the editor (no stable API reads them). */
   /**
+   * `testing.runAll` returns when the run ends; results stay in the editor (no stable API reads them).
+   *
    * Opens the Testing view first: some test controllers (Go, rust-analyzer) resolve their tests only when it is shown.
    * `testResultFiles` counts the run records the editor added to this workspace's storage (`testResults/`, M3-B S6).
    * `testing.runAll` runs only the tests the editor has found, so the step passes only when a new record holds a test
@@ -1997,14 +1973,14 @@ class Harness {
 
   /**
    * M5-B3: `docker …` on the host, for what only the outside of the container sees (the Maven cache volume). The value
-   * goes to standard input only; output is discarded, a timeout ends the process. The result is ok and the exit code.
+   * goes to standard input only; output is discarded, a timeout ends the process.
    */
   private async hostCheck(step: Extract<Step, { step: 'hostCheck' }>): Promise<Result> {
     const input = step.stdin === undefined ? undefined : await this.stdinBytes(step.stdin);
-    if (step.stdin !== undefined && input === undefined) return { ok: false, error: 'NoValue' };
+    if (step.stdin !== undefined && input === undefined) return { ok: false, label: step.label, error: 'NoValue' };
     try {
       const exitCode = await exitCodeOf(step.argv, input, step.timeoutMs ?? HOST_CHECK_TIMEOUT_MS);
-      return { ok: exitCode === step.expectExit, exitCode };
+      return { ok: exitCode === step.expectExit, label: step.label, exitCode };
     } finally {
       input?.fill(0);
     }
@@ -2133,36 +2109,8 @@ class Harness {
     return out;
   }
 
-  private async stateCheck(): Promise<Result> {
-    const keys = this.state.keys();
-    const counts = countStateFamilies(keys);
-    const noticeReasons = keys
-      .filter((k) => stateFamilyOf(k) === 'notice')
-      .map((k) => noticeReasonValue(this.state.get(k)))
-      .sort();
-    let tokenPresent: boolean | undefined;
-    try {
-      if (this.window === 'container') {
-        const record = this.activeRecordHere();
-        if (record !== undefined) tokenPresent = (await this.ctx.tokens.get(record.projectId, record.cloneId, record.server)) !== undefined;
-      } else {
-        const root = localRoot();
-        const config = root === undefined ? undefined : await readSbuildConfig(root);
-        if (config?.projectId !== undefined && config.cloneId !== undefined) {
-          // Any stored value counts: after an end that deletes the token nothing may be left.
-          tokenPresent = (await this.ctx.tokens.read(config.projectId, config.cloneId, undefined)) !== undefined;
-        }
-      }
-    } catch {
-      tokenPresent = undefined;
-    }
-    return { ok: true, window: this.window, counts, noticeReasons, tokenPresent };
-  }
-
   private async conditionMet(c: Condition): Promise<boolean> {
     switch (c.kind) {
-      case 'remoteName':
-        return this.window === c.equals;
       case 'stateCount':
         return countStateFamilies(this.state.keys())[c.family] === c.count;
       case 'command':
@@ -3321,8 +3269,10 @@ class Harness {
   }
 }
 
-/** Installs the scripted prompter and starts the queue in the background. No-op without both env vars. */
-/** `endSession` ends this container window's session; it becomes `ctx.devEndSession`. */
+/**
+ * Installs the scripted prompter and starts the queue in the background. No-op without both env vars.
+ * `endSession` ends this container window's session; it becomes `ctx.devEndSession`.
+ */
 export async function installDevHarness(ctx: UiContext, endSession: (reason: EndSessionReason) => Promise<void>): Promise<void> {
   const script = process.env.SBUILD_DEV_SCRIPT;
   const logFile = process.env.SBUILD_DEV_LOG;

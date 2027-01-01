@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { OneAtATime, onChoice } from '../src/flow-gate.js';
 
 function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
@@ -28,10 +28,8 @@ test('OneAtATime refuses a call while one runs, lets the caller say so, and acce
   );
   expect(runs).toBe(1);
   expect(refused).toBe(1);
-  expect(gate.busy).toBe(true);
   held.resolve();
   await first;
-  expect(gate.busy).toBe(false);
   await gate.run(async () => {
     runs++;
   });
@@ -41,7 +39,11 @@ test('OneAtATime refuses a call while one runs, lets the caller say so, and acce
 test('OneAtATime is free again after the flow throws', async () => {
   const gate = new OneAtATime();
   await expect(gate.run(async () => Promise.reject(new Error('x')))).rejects.toThrow('x');
-  expect(gate.busy).toBe(false);
+  let runs = 0;
+  await gate.run(async () => {
+    runs++;
+  });
+  expect(runs).toBe(1);
 });
 
 test('a notification button answered after the flow returned runs outside the gate, so the next start is not ignored', async () => {
@@ -55,7 +57,10 @@ test('a notification button answered after the flow returned runs outside the ga
       }),
     );
   });
-  expect(gate.busy).toBe(false);
+  // Free while the notification is still open.
+  const refused = vi.fn();
+  await gate.run(async () => {}, refused);
+  expect(refused).not.toHaveBeenCalled();
   answer.resolve('연결');
   await new Promise((r) => setTimeout(r, 0));
   expect(startedAgain).toBe(true);

@@ -1,0 +1,60 @@
+# The dev container's contract, measured with real Docker: the watch, the read-only root, the capabilities, the limits.
+# Only the target half of images/test-images.mjs, which builds small images on public ones. The seven language images
+# are measured by hand (pnpm images:test). Not a required check. Run by hand:
+#   gh workflow run image-contract.yml --ref <branch>
+name: Image contract
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - images/**
+      - packages/ext-ui/src/container.ts
+      - packages/ext-ui/src/run-flags.json
+      - packages/ext-ui/src/target-image.ts
+      - packages/ext-ui/src/target-start.ts
+      - scripts/lib/seccomp*
+      - scripts/lib/seccomp/**
+      - scripts/lib/languages.mjs
+      - packages/ext-protocol/src/languages.json
+      - examples/cpp/build.Dockerfile
+      - examples/go/build.Dockerfile
+      - .github/workflows/image-contract.yml
+  # The same list. scripts/ci-workflow.test.mjs holds the two equal.
+  pull_request:
+    paths:
+      - images/**
+      - packages/ext-ui/src/container.ts
+      - packages/ext-ui/src/run-flags.json
+      - packages/ext-ui/src/target-image.ts
+      - packages/ext-ui/src/target-start.ts
+      - scripts/lib/seccomp*
+      - scripts/lib/seccomp/**
+      - scripts/lib/languages.mjs
+      - packages/ext-protocol/src/languages.json
+      - examples/cpp/build.Dockerfile
+      - examples/go/build.Dockerfile
+      - .github/workflows/image-contract.yml
+  workflow_dispatch:
+
+# A pull request from a fork runs its own code here, so the token can only read.
+permissions:
+  contents: read
+
+# As in ci.yml: a newer commit of the same PR cancels the older run, each master push runs to completion.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # The engine decides what the seccomp profile and the default limits mean, so a failure needs its version.
+      - run: docker version
+      - run: node images/test-images.mjs --target

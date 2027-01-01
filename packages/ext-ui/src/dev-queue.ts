@@ -9,11 +9,11 @@ import {
   type HistorySummary,
   type PingResult,
   isBuiltinDevImage,
+  isEncryptedName,
   parseRepoApplyResult,
 } from '@sbuild/ext-protocol';
 import { DEV_TARGET_STOP_IDS, type StopTextId } from './dev-target-notices.js';
 import { withoutGitPointers } from './host-git.js';
-import { isEndSessionReason } from './notices.js';
 import { BUTTONS, INPUT_IDS, MESSAGE_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId, type MessageId } from './prompt-ids.js';
 import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from './state-keys.js';
 
@@ -45,7 +45,6 @@ export interface Position {
   character: number;
 }
 export type Condition =
-  | { kind: 'remoteName'; equals: WindowKind }
   | { kind: 'stateCount'; family: StateFamily; count: number }
   | { kind: 'wsEngineRunning' }
   | { kind: 'command'; id: string }
@@ -124,7 +123,6 @@ export const HOST_GIT_COMMANDS = [
   'worktree',
   'restore',
 ] as const;
-export type HostGitCommand = (typeof HOST_GIT_COMMANDS)[number];
 /**
  * The counts of `WS.gitSummary` a `gitSummary` step can expect; `quickDiffServed` is a lower bound. M10: `renamed` (pairs
  * in the list) and `pairNotices` (rename-pair notices shown this session: the harness cannot see notifications). M11:
@@ -742,7 +740,6 @@ export interface DebugValue {
 
 export type Step = Common &
   (
-    | { step: 'login'; account: string; server?: string; expectError?: string }
     | { step: 'connect'; server: string; projectId: string }
     | {
         step: 'startEditing';
@@ -754,7 +751,6 @@ export type Step = Common &
         expectStop?: StopTextId;
       }
     | { step: 'stopEditing'; switchTimeoutMs?: number }
-    | { step: 'closeWindow'; switchTimeoutMs?: number }
     | { step: 'wait'; ms: number }
     | { step: 'mark'; label: string }
     | { step: 'writeFile'; path: string; content: string }
@@ -880,7 +876,6 @@ export type Step = Common &
     /** `df -B1 --output=size /workspace` in this window's container equals `expect`. */
     | { step: 'workspaceBytes'; expect: number }
     | { step: 'probe' }
-    | { step: 'stateCheck' }
     | { step: 'waitFor'; condition: Condition; timeoutMs: number; pollMs?: number }
     // ---- M4 (design chapter 8) ----
     /**
@@ -1034,7 +1029,6 @@ export type Step = Common &
     | { step: 'plantPlainFile' }
     | { step: 'unplantPlainFile' }
   );
-export type StepName = Step['step'];
 
 // ---- M7 (Task 10) ----
 
@@ -1092,7 +1086,6 @@ export class QueueError extends Error {
 
 export const SAFE_NAME = /^[A-Za-z0-9._-]{1,64}$/;
 const COMMAND_ID = /^[A-Za-z0-9._-]{1,128}$/;
-const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const MAX_MS = 60 * 60_000;
 const MAX_CONTENT = 1_000_000;
 /** The most bytes `writeFileBytes` writes (M10 R4's binary files are 4 KiB). */
@@ -1204,9 +1197,6 @@ export type StateFamily = (typeof STATE_FAMILIES)[number];
 function condition(v: unknown, at: string): Condition {
   if (!isObj(v)) throw new QueueError(at);
   switch (v.kind) {
-    case 'remoteName':
-      allowKeys(v, at, ['kind', 'equals']);
-      return { kind: 'remoteName', equals: str(v, 'equals', at, (x) => x === 'local' || x === 'container') as WindowKind };
     case 'stateCount':
       allowKeys(v, at, ['kind', 'family', 'count']);
       return {
@@ -1524,15 +1514,6 @@ function parseStep(v: unknown, at: string): Step {
   };
 
   switch (v.step) {
-    case 'login':
-      keys('account', 'server', 'expectError');
-      return drop({
-        ...common,
-        step: 'login',
-        account: str(v, 'account', at, (x) => SAFE_NAME.test(x)),
-        server: optStr(v, 'server', at, isUrlish),
-        expectError: optStr(v, 'expectError', at, (x) => ERROR_CODE.test(x)),
-      });
     case 'connect':
       keys('server', 'projectId');
       return { ...common, step: 'connect', server: str(v, 'server', at, isUrlish), projectId: str(v, 'projectId', at, isUuidish) };
@@ -1548,9 +1529,8 @@ function parseStep(v: unknown, at: string): Step {
         expectStop: optStr(v, 'expectStop', at, (x) => (EXPECTED_STOP_IDS as readonly string[]).includes(x)) as StopTextId | undefined,
       });
     case 'stopEditing':
-    case 'closeWindow':
       keys('switchTimeoutMs');
-      return drop({ ...common, step: v.step, switchTimeoutMs: switchTimeoutMs() });
+      return drop({ ...common, step: 'stopEditing', switchTimeoutMs: switchTimeoutMs() });
     case 'wait':
       keys('ms');
       return { ...common, step: 'wait', ms: int(v, 'ms', at, 0, MAX_MS) };
@@ -1773,7 +1753,6 @@ function parseStep(v: unknown, at: string): Step {
     case 'untitledCount':
     case 'cleanup':
     case 'probe':
-    case 'stateCheck':
       keys();
       return { ...common, step: v.step };
     case 'waitFor':
@@ -2234,7 +2213,7 @@ export function expectedStopOpens(step: Step, defaults: Readonly<Record<string, 
 /**
  * Whether a step replaces this window, so the harness records it as pending before running it and the next window
  * resumes after it. A start opens the container window, unless its expected stop is dismissed (M13); so does the start
- * without the target (M13 design 5.10). A stop opens the local window; closing a window ends this one.
+ * without the target (M13 design 5.10). A stop opens the local window.
  */
 export function switchesWindow(step: Step, window: WindowKind | 'other', defaults: Readonly<Record<string, string>>): boolean {
   if (step.step === 'startEditing') return window === 'local' && expectedStopOpens(step, defaults) !== false;
@@ -2242,7 +2221,7 @@ export function switchesWindow(step: Step, window: WindowKind | 'other', default
   // The same session goes on in the window that comes back: a new engine in the same container.
   if (step.step === 'command' && step.id === 'workbench.action.reloadWindow') return window === 'container';
   if (step.step === 'stopEditing' || step.step === 'endNow') return window === 'container';
-  return step.step === 'closeWindow';
+  return false;
 }
 
 /**
@@ -2300,7 +2279,7 @@ const FAMILY_PREFIX: Readonly<Record<StateFamily, string>> = {
   dev: DEV_PREFIX,
 };
 
-export function stateFamilyOf(key: string): StateFamily | undefined {
+function stateFamilyOf(key: string): StateFamily | undefined {
   return STATE_FAMILIES.find((f) => key.startsWith(FAMILY_PREFIX[f]));
 }
 
@@ -2312,11 +2291,6 @@ export function countStateFamilies(keys: readonly string[]): Record<StateFamily,
     if (f !== undefined) counts[f] += 1;
   }
   return counts;
-}
-
-/** Notice values are end reasons; anything else is reported as `other`. */
-export function noticeReasonValue(value: unknown): string {
-  return isEndSessionReason(value) ? value : 'other';
 }
 
 // ---- step results ------------------------------------------------------------------------------
@@ -2333,12 +2307,9 @@ export function summarizePing(r: PingResult | undefined): Record<string, unknown
   };
 }
 
-/** Lowercase base32 (no padding) long enough to be an encrypted path segment. */
-export const ENCRYPTED_NAME = /^[a-z2-7]{27,255}$/;
-
 /** True when any `/`-separated segment is not an encrypted name. */
 export function pathHasPlainSegment(rel: string): boolean {
-  return rel.split('/').some((seg) => !ENCRYPTED_NAME.test(seg));
+  return rel.split('/').some((seg) => !isEncryptedName(seg));
 }
 
 export interface RepoVersionRow {

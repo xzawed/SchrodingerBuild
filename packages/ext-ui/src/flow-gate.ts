@@ -4,10 +4,6 @@
 export class OneAtATime {
   #busy = false;
 
-  get busy(): boolean {
-    return this.#busy;
-  }
-
   async run(flow: () => Promise<void>, refused?: () => void): Promise<void> {
     if (this.#busy) {
       refused?.();

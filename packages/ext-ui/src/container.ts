@@ -9,6 +9,7 @@ import {
   IMPORT_ROOT,
   MAX_IGNORED_MAX_BYTES,
   OUTBOX_ROOT,
+  PING_DEADLINE_MS,
   REPO_ROOT,
   WORKSPACE_ROOT,
   BUILTIN_DEV_IMAGES,
@@ -427,8 +428,11 @@ export function sessionDataDirs(ids: { projectId: string; cloneId: string }): { 
  */
 export const WATCH_ENTRYPOINT = '/usr/bin/tini';
 export const WATCH_COMMAND = ['--', '/usr/local/bin/sbuild-watch'] as const;
-/** sbuild-watch stops the container once the alive file is this old (or, without one, the container). */
-export const ALIVE_TIMEOUT_SEC = 290;
+/**
+ * sbuild-watch stops the container once the alive file is this old (or, without one, the container). The workspace
+ * extension locks itself after the same silence.
+ */
+export const ALIVE_TIMEOUT_SEC = PING_DEADLINE_MS / 1000;
 
 /**
  * Fixed `sh -c` script: refreshes the watch's alive file while the workspace extension is installed, which in Cursor
@@ -464,13 +468,17 @@ export const FIXED_EXEC_ENV: readonly string[] = [
  * entries it removed and how many are still there afterwards: anything left (a socket it could not remove, one
  * outside those folders) ends the session (fail closed, security review). The third number is 1 when a credential folder
  * of VS Code's agent host was there, removed or not: a connection made before stays open (agent host block design 4).
+ * It prints nothing when it could not look at every process: at the container's limit on tasks (`run-flags.json`) the
+ * shell cannot start `tr` and `grep`, and an empty list is not a clean one. `end` closes a whole list; an entry's line
+ * begins with its name, so no value can read as it.
  */
 export const HOST_FORWARD_CLEANUP_SCRIPT = [
   'n=0',
   'left=0',
   'fwd=0',
+  'lists=0',
   'files="/root/.gitconfig /root/.config/git/config /root/.ssh/known_hosts /root/.docker/config.json /root/.gnupg/S.gpg-agent /root/.gnupg/S.gpg-agent.* /tmp/cursor-remote-ssh-*.sock /tmp/vscode-ssh-auth-*.sock /tmp/vscode-remote-containers-*.js"',
-  "socks() { for e in /proc/[0-9]*/environ; do tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-; done; }",
+  "socks() { for e in /proc/[0-9]*/environ; do tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)='; done; echo end; }",
   'for f in $files; do if [ -e "$f" ] || [ -L "$f" ]; then rm -f -- "$f" && n=$((n+1)); fi; done',
   // VS Code 1.149.0+'s agent host: git.sock and ssh-agent.sock in /tmp/vscode-ah-fwd-*, links to forwarded sockets in
   // other /tmp/vscode-ah-* folders, and the GPG agent in GnuPG's socket folder (agent host forwarding plan). The same
@@ -481,14 +489,15 @@ export const HOST_FORWARD_CLEANUP_SCRIPT = [
   'for p in /tmp/vscode-ah-*; do if [ -e "$p" ] || [ -L "$p" ]; then rm -rf -- "$p" 2>/dev/null && n=$((n+1)); fi; done',
   // One path per line, read as one word (a path may hold a space; Grok review). A here-document keeps the loop in
   // this shell (so the counts survive) without a temp file in /tmp that container code could replace.
-  'while IFS= read -r v; do case "$v" in /tmp/*|/root/*|/run/*) if [ -S "$v" ] || [ -L "$v" ]; then rm -f -- "$v" && n=$((n+1)); fi;; esac; done <<SBUILD_SOCKS',
+  'while IFS= read -r v; do if [ "$v" = end ]; then lists=$((lists+1)); continue; fi; v=${v#*=}; case "$v" in /tmp/*|/root/*|/run/*) if [ -S "$v" ] || [ -L "$v" ]; then rm -f -- "$v" && n=$((n+1)); fi;; esac; done <<SBUILD_SOCKS',
   '$(socks)',
   'SBUILD_SOCKS',
   'for f in $files; do if [ -e "$f" ] || [ -L "$f" ]; then left=$((left+1)); fi; done',
   'for p in /tmp/vscode-ah-* /root/.gnupg/S.*; do if [ -e "$p" ] || [ -L "$p" ]; then left=$((left+1)); fi; done',
-  'while IFS= read -r v; do if [ -n "$v" ] && { [ -S "$v" ] || [ -L "$v" ]; }; then left=$((left+1)); fi; done <<SBUILD_SOCKS',
+  'while IFS= read -r v; do if [ "$v" = end ]; then lists=$((lists+1)); continue; fi; v=${v#*=}; if [ -n "$v" ] && { [ -S "$v" ] || [ -L "$v" ]; }; then left=$((left+1)); fi; done <<SBUILD_SOCKS',
   '$(socks)',
   'SBUILD_SOCKS',
+  '[ "$lists" = 2 ] || exit 1',
   'echo "$n $left $fwd"',
 ].join('\n');
 
@@ -625,9 +634,6 @@ export function localPortHostVerdict(value: unknown): 'ok' | 'exposed' {
   return value === undefined || value === 'localhost' ? 'ok' : 'exposed';
 }
 
-/** `/workspace` tmpfs size when `dev.memory` is absent; `run-flags.json` holds the same value (2g). */
-export const DEFAULT_WORKSPACE_BYTES = 2 * 1024 ** 3;
-
 // Dependency caches (M3-B design 5.6, D7): fixed names on fixed paths, so a compile cache or a language-server
 // index can never be put on a disk volume. Each language entry in languages.ts holds the paths of its caches;
 // test/languages.test.ts pins every name to its path.
@@ -694,9 +700,9 @@ function caseVariants(name: string): string[] {
 /**
  * Other names of the clone's `.git` on a case-insensitive host (Windows NTFS, macOS APFS): its case variants, and
  * the Windows 8.3 short names `GIT~1`–`GIT~9` in every case (the host folds `git~1` onto `GIT~1`). In the container
- * they reach the host `.git` through the writable `/repo` mount (M3-B final review, measured: writes and a config
- * rewrite through `.GIT`, `.Git` and `GIT~1` succeeded), so each one the host resolves to `.git` gets the same
- * read-only mount. A case-sensitive host resolves none of them.
+ * they reach the host `.git` through the `/repo` mount, so each one the host resolves to `.git` gets the same
+ * read-only mount (M3-B final review, measured while `/repo` was writable). Since M7 `/repo` is read-only itself; these
+ * mounts are kept as a second layer (M7 design 5.9). A case-sensitive host resolves none of them.
  */
 export const DOT_GIT_ALIAS_CANDIDATES: readonly string[] = [
   ...caseVariants('.git').filter((n) => n !== '.git'),
