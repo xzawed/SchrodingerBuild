@@ -134,6 +134,21 @@ test('once the keys are gone no further file begins', async () => {
   expect(s.drafts.writeSaved).toHaveBeenCalledTimes(8);
 });
 
+test('a step that begins late has that much less time for everything', async () => {
+  const s = setup({
+    editors: ['a', 'b'].map((name) => ({ plainRel: name, text: 'typed' })),
+    write: () => never(),
+    flush: () => never(),
+    unwritten: async () => counted([file('a.txt')]),
+    writeSaved: () => never(),
+  });
+  const { tookMs } = await run({ ...s.deps, elapsedMs: 2_500 });
+  expect(s.at.get('flush')).toBe(END_STEP.editorsMs - 2_500);
+  expect(s.engine.flushWorkspace.mock.calls[0][0].timeoutMs).toBe(END_STEP.flushMs - END_STEP.editorsMs);
+  expect(s.at.get('dispose')).toBe(END_STEP.flushMs - 2_500);
+  expect(Math.round(tookMs)).toBe(END_STEP.filesMs - 2_500);
+});
+
 test('without the host: no flush, the first saved file starts within 1 s, and the keys go by the shorter limit', async () => {
   const s = setup({ host: false, flush: () => never(), unwritten: async () => counted([file('a.txt'), file('b.txt')]), writeSaved: (f) => (f.plainRel === 'a.txt' ? never() : Promise.resolve('written')) });
   const { result, tookMs } = await run(s.deps);
