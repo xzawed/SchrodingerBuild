@@ -4,6 +4,7 @@ import {
   cloneTrustKey,
   editorConfigSeenKey,
   editorConfigUnreadKey,
+  endUnconfirmed,
   folderTrustedNoticeKey,
   noticeCountsKey,
   noticeKey,
@@ -45,6 +46,15 @@ test('parseActiveRecord keeps syncStarted and leftUnconfirmed only when they are
   for (const other of [false, 'true', 1, null, {}]) {
     expect(parseActiveRecord({ ...RECORD, syncStarted: other, leftUnconfirmed: other })).toEqual(RECORD);
   }
+});
+
+test('an end that nobody confirmed: the sync had started, or the record took the place of one where it had', () => {
+  const record = { ...RECORD, kind: 'cursor' as const };
+  expect(endUnconfirmed(undefined)).toBe(false);
+  expect(endUnconfirmed(record)).toBe(false);
+  expect(endUnconfirmed({ ...record, syncStarted: true })).toBe(true);
+  // The editor died before the new container window said it.
+  expect(endUnconfirmed({ ...record, leftUnconfirmed: true })).toBe(true);
 });
 
 test('the numbers of the last end have their own key beside its reason', () => {

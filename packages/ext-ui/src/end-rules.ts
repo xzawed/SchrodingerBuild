@@ -171,8 +171,8 @@ export function dropsSessionRecord(decision: ReopenDecision): boolean {
 /**
  * Every global state change of the end flow, written as one change (`updateTogether`) after the clone scan, the
  * container count and the prompt: the notice for the clone's local window with its numbers, the install attempts, the
- * clone's trust and the session record, dropped or, after a removal that was not confirmed, without `syncStarted`: the
- * notice has said what is known of the last changes. Until then nothing is written, so the record and its
+ * clone's trust and the session record, dropped or, after a removal that was not confirmed, without `syncStarted` and
+ * `leftUnconfirmed`: the notices say what is known of the last changes. Until then nothing is written, so the record and its
  * baseline stay if the editor dies in between (M3-B design 5.12). Written in parts, the echo of an earlier part
  * brought the dropped record back (M4 e2e, VS Code 1.149.0).
  */
@@ -184,7 +184,7 @@ export function endStateWrites(p: {
   trust: CloneTrust;
   decision: ReopenDecision;
 }): Array<readonly [string, unknown]> {
-  const { syncStarted: _, ...record } = p.record;
+  const { syncStarted: _, leftUnconfirmed: __, ...record } = p.record;
   return [
     [noticeKey(record.clonePath), p.reason],
     [noticeCountsKey(record.clonePath), p.counts],
@@ -197,6 +197,15 @@ export function endStateWrites(p: {
 /** Also one that stopped by itself (`workspace_lost`): what it then kept is its answer. */
 export function asksWorkspaceToFinish(reason: EndSessionReason): boolean {
   return reason !== 'container_gone';
+}
+
+/**
+ * `pending`: the numbers of an earlier end that no window has shown yet. That is so after an unconfirmed removal, which
+ * opens no folder, if the container is then opened again. Without this its next end would clear or replace them.
+ */
+export function countsToSay(pending: EndCounts | undefined, counts: EndCounts | undefined): EndCounts | undefined {
+  if (pending === undefined || counts === undefined) return counts ?? pending;
+  return { kept: counts.kept, lost: pending.lost === 'unknown' || counts.lost === 'unknown' ? 'unknown' : pending.lost + counts.lost };
 }
 
 /**

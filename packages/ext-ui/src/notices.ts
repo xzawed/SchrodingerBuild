@@ -58,8 +58,8 @@ export function writeOutNotice(view: WriteOutView): string {
 }
 
 /** A container that went without the end flow: removed from here, or (`gone`) it had stopped by itself. Undefined: nothing to say. */
-export function leftoverNotice(p: { syncStarted: boolean; how: 'removed' | 'gone' }): { level: 'info' | 'warn'; text: string } | undefined {
-  if (!p.syncStarted) return p.how === 'removed' ? { level: 'info', text: '남은 컨테이너를 정리했습니다.' } : undefined;
+export function leftoverNotice(p: { unconfirmed: boolean; how: 'removed' | 'gone' }): { level: 'info' | 'warn'; text: string } | undefined {
+  if (!p.unconfirmed) return p.how === 'removed' ? { level: 'info', text: '남은 컨테이너를 정리했습니다.' } : undefined;
   const what = p.how === 'removed' ? '남은 컨테이너를 정리했습니다.' : '지난 편집 세션이 정상적으로 끝나지 않았습니다.';
   return { level: 'warn', text: `${what} ${UNCONFIRMED}` };
 }
