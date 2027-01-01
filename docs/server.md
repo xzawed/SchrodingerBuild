@@ -2,7 +2,7 @@
 
 `packages/server`는 조직 하나당 프로세스 하나다. 기동하면 환경 변수를 검사하고, 루트 키를 읽고, 마이그레이션을 적용하고, 마스터 키가 없으면 만들고(있으면 현재 또는 이전 루트 키로 풀리는지 확인하고), 이름 키가 없는 프로젝트에 이름 키를 만들고, 봉인된 OTP·대기 비밀이 현재 또는 이전 루트 키로 풀리는지 확인한 뒤 포트를 연다. 이 중 하나라도 실패하면 프로세스는 종료한다. Compose는 재시작 정책을 켜기 전까지(아래 "헬스, 정리, 종료") 그 종료를 재시작하지 않는다.
 
-이 문서는 서버가 노출하는 HTTP와, 그 앞단을 붙일 때 어긋나기 쉬운 제약만 적는다. 에디터 확장의 동작은 [`extension.md`](extension.md)에 있다. 로컬 실행과 온프레미스 배포 절차는 [`README.md`](../README.md)에 있다.
+이 문서는 서버가 노출하는 HTTP와, 그 앞단을 붙일 때 어긋나기 쉬운 제약만 적는다. 에디터 확장의 동작은 [`extension.md`](extension.md)에 있다. 로컬 실행은 [`README.md`](../README.md)에, 직접 운영하는 서버의 배포·백업·복원·업그레이드는 [`operations/deploy-server.md`](operations/deploy-server.md)에 있다.
 
 환경 변수의 목록과 기본값은 [`.env.example`](../.env.example)이 기준이다. 계정 복구를 누가 언제 쓰는지의 운영 절차는 [`operations/account-recovery.md`](operations/account-recovery.md)에 있다.
 
@@ -23,7 +23,7 @@
 - 액세스 토큰은 현재 루트 키에서 HKDF-SHA256(`access-token-v1`)으로 뽑은 키의 HS256 JWT다. `sub`는 사용자 id, `role`은 `admin` 또는 `developer`, `sep`은 발급 때 사용자의 세션 세대(`users.session_epoch`)다. 다만 요청마다 DB에서 사용자를 다시 읽어 권한은 DB의 `role`로 판단하고, 사용자가 없으면 `401 INVALID_TOKEN`, 비활성이면 `401 USER_DISABLED`, 세대가 DB와 다르면 `401 INVALID_TOKEN`이다. `sep`이 없거나 정수가 아닌 토큰도 `401 INVALID_TOKEN`이다. 루트 키를 바꾸면 이미 발급한 액세스 토큰은 즉시 무효다. 리프레시 토큰은 랜덤 32바이트(base64url)이고 DB에는 SHA-256만 있으므로, 루트 키 교체 후에도 유효 기간 안이면 `POST /auth/refresh`로 새 액세스 토큰을 받는다.
 - 리프레시 토큰의 만료는 로그인 때 DB 시각부터 `REFRESH_TOKEN_TTL_SEC`(기본 8시간)이다. 갱신은 그 시각을 늘리지 않고, 방금 쓴 토큰의 `expires_at`을 새 토큰에 복사한다.
 - 한 번 쓴 리프레시 토큰을 다시 내면 `401 REFRESH_REUSED`이고, 그 가족 전체가 폐기된다. 그 뒤에는 그 가족의 가장 최근 토큰도 `REFRESH_REUSED`다. 로그아웃이나 관리자 세션 폐기로 폐기된 토큰을 다시 내면 `401 INVALID_TOKEN`이다.
-- 세션 폐기(관리자 `sessions/revoke`, 초기화, 초대 재발급, 비활성화)는 그 사용자의 세션 세대를 올리고, 리프레시 토큰과 편집 세션을 모두 폐기한다. 감사 `detail`에는 `revoked`(아직 쓸 수 있던 리프레시 토큰 수)와 `editSessionsRevoked`가 남는다.
+- 세션 폐기(관리자 `sessions/revoke`, 초기화, 초대 재발급, 비활성화)는 그 사용자의 세션 세대를 올리고, 리프레시 토큰과 편집 세션을 모두 폐기한다. 감사 `detail`에는 `revoked`(아직 쓸 수 있던 리프레시 토큰 수)와 `editSessionsRevoked`가 남는다. 이미 내준 데이터 키와 이름 키는 거두지 못하고, 비활성화가 아니면 키를 바꾸지도 배포 자격 증명을 폐기하지도 않는다. 로그인을 도둑맞았을 때의 순서는 [`operations/account-recovery.md`](operations/account-recovery.md)에 있다.
   - 세대가 바뀌므로 이미 발급된 액세스 토큰도 즉시 `401 INVALID_TOKEN`이다. 비활성화는 사용자 재조회에서 먼저 `USER_DISABLED`가 되고, 다시 활성화해도 그 전 토큰은 `INVALID_TOKEN`으로 남는다. 관리자가 자기 자격 증명을 초기화하면 그 요청에 쓴 액세스 토큰도 끝난다.
   - 폐기와 겹친 편집 세션 발급은 트랜잭션 안에서 세대를 다시 보고 `401 INVALID_TOKEN`으로 거부된다(감사 `edit_session.issue` denied, `reason: sessions_revoked`).
   - 로그아웃은 그 리프레시 가족만 폐기하고 세대를 올리지 않는다. 같은 사용자의 다른 액세스 토큰은 그대로다.
@@ -218,7 +218,7 @@ curl -sS http://127.0.0.1:8080/projects \
 
 이어 읽는 동안 아직 끝나지 않은 요청의 행은 빠질 수 있다. 행은 그 트랜잭션이 끝나야 보이는데 `at`은 시작한 시각이라, 이미 지나온 쪽에 뒤늦게 나타난다. 모두 옮겨 두려면 다 읽은 뒤에, 읽기 시작한 때보다 몇 분 앞의 시각을 `since`로 주어 그 뒤의 행을 끝까지 다시 읽고, 이미 받은 행은 `id`로 거른다. 다음에 이어 받을 때도 같다. 끝나는 데 그 몇 분보다 오래 걸린 요청의 행은 이렇게도 빠진다.
 
-비활성화는 그 계정의 미사용 링크를 무효로 하고, 그 사람이 만든 살아 있는 배포 자격 증명을 폐기하고(`revokeReason`은 `creator_disabled`), 멤버이던 프로젝트와 배포 자격 증명을 만든 적이 있는 프로젝트의 데이터 키를 돌린 뒤 세션을 끊는다. 비밀번호와 OTP 자체는 지우지 않는다. 다시 활성화하면 멤버십, 비밀번호, OTP는 그대로이고, 폐기한 배포 자격 증명은 되살아나지 않는다. 키를 돌린 프로젝트의 이전 버전은 `readonly`로 남아 멤버에게 계속 나간다. 그 버전을 파기하면 서버가 더는 내주지 않지만, 그 사람이 이미 받아 간 키는 그대로다. 파기는 재암호화와 다시 봉인하기가 끝난 뒤에 한다([`offboarding.md`](operations/offboarding.md) "남은 개발자의 재암호화").
+비활성화는 그 계정의 미사용 링크를 무효로 하고, 그 사람이 만든 살아 있는 배포 자격 증명을 폐기하고(`revokeReason`은 `creator_disabled`), 멤버이던 프로젝트와 배포 자격 증명을 만든 적이 있는 프로젝트의 데이터 키를 돌린 뒤 세션을 끊는다. 비밀번호와 OTP 자체는 지우지 않는다. 다시 활성화하면 멤버십, 비밀번호, OTP는 그대로이고, 폐기한 배포 자격 증명은 되살아나지 않는다. 키를 돌린 프로젝트의 이전 버전은 `readonly`로 남아 멤버에게 계속 나간다. 그 버전을 파기하면 서버가 더는 내주지 않지만, 그 사람이 이미 받아 간 키는 그대로다. 파기하기 전의 데이터베이스 백업에도 남아 있다. 파기는 재암호화와 다시 봉인하기가 끝난 뒤에 한다([`offboarding.md`](operations/offboarding.md) "남은 개발자의 재암호화").
 
 데이터 키의 파기는 `rekeyRequired`를 본다. 켜져 있으면 아직 옛 키로 암호화된 파일이 저장소에 있을 수 있어서다. 꺼져 있다고 안전한 것은 아니다. 재암호화한 커밋이 올라가지 않았거나 다른 브랜치에 옛 키의 파일이 남은 것을 서버는 알 수 없다. 파기하기 전에 볼 것은 [`offboarding.md`](operations/offboarding.md) "파기하기 전에 확인할 것"에 있다. 감사 `dek.destroy`의 `detail`은 `{ version }`이고, 재암호화 전에 `force`로 파기했으면 `forced: true`가 붙는다. 두 409는 `result=denied`로 남고 `reason`은 `active` 또는 `rekey_required`다.
 
