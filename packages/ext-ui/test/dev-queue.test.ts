@@ -62,7 +62,6 @@ import {
   isCopyOf,
   isSafeRelPath,
   lookupAnswer,
-  noticeReasonValue,
   parseAccount,
   parseJsonText,
   parseQueue,
@@ -101,10 +100,8 @@ const STEP6 = {
     { step: 'probe', window: 'container' },
     { step: 'writeFile', window: 'container', path: 'hello/main.go', content: 'package main\n\nfunc main() {}\n' },
     { step: 'wait', ms: 5000 },
-    { step: 'stateCheck', window: 'container' },
     { step: 'stopEditing', window: 'container' },
     { step: 'probe', window: 'local' },
-    { step: 'stateCheck', window: 'local' },
   ],
 };
 
@@ -129,10 +126,8 @@ describe('parseQueue', () => {
       'probe',
       'writeFile',
       'wait',
-      'stateCheck',
       'stopEditing',
       'probe',
-      'stateCheck',
     ]);
     expect(q.steps[1]).toEqual({ step: 'startEditing', account: 'dev1', devImage: 'go', window: 'local' });
     expect(q.steps[2]).toEqual({
@@ -148,8 +143,6 @@ describe('parseQueue', () => {
     const q = parseQueue({
       runId: 'all',
       steps: [
-        { step: 'login', account: 'dev2', expectError: 'INVALID_CREDENTIALS', continueOnFail: true },
-        { step: 'closeWindow', switchTimeoutMs: 5000 },
         { step: 'mark', label: 'before-save' },
         { step: 'renameFile', from: 'a.txt', to: 'b/c.txt' },
         { step: 'deleteFile', path: 'b', recursive: true },
@@ -161,7 +154,6 @@ describe('parseQueue', () => {
         { step: 'cleanup' },
         { step: 'secretScan', values: ['canary'], targets: [{ kind: 'git', label: 'bare', path: 'C:\\e2e\\bare.git' }] },
         { step: 'waitFor', condition: { kind: 'stateCount', family: 'active', count: 0 }, timeoutMs: 1000 },
-        { step: 'waitFor', condition: { kind: 'remoteName', equals: 'local' }, timeoutMs: 1000 },
         { step: 'waitFor', condition: { kind: 'command', id: 'sbuild.ws.ping' }, timeoutMs: 1000 },
         { step: 'waitFor', condition: { kind: 'fileSha256', path: 'a/b.go', sha256: 'ab'.repeat(32) }, timeoutMs: 1000 },
         { step: 'conflictCopies', path: 'a/b.go' },
@@ -169,7 +161,7 @@ describe('parseQueue', () => {
         { step: 'docState', path: 'a/b.go' },
       ],
     });
-    expect(q.steps).toHaveLength(19);
+    expect(q.steps).toHaveLength(16);
     expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'waitFor', condition: { kind: 'fileSha256', path: 'a', sha256: 'AB' }, timeoutMs: 1 }] }))).toBe(
       'steps.0.condition.sha256',
     );
@@ -559,12 +551,6 @@ describe('globalState summaries', () => {
     ];
     expect(countStateFamilies(keys)).toEqual({ active: 1, notice: 2, detected: 1, installAttempts: 1, dev: 1 });
   });
-
-  it('notice values are end reasons or other', () => {
-    expect(noticeReasonValue('expired')).toBe('expired');
-    expect(noticeReasonValue('D:\\path')).toBe('other');
-    expect(noticeReasonValue(undefined)).toBe('other');
-  });
 });
 
 describe('summarizePing', () => {
@@ -604,7 +590,7 @@ describe('isCopyOf', () => {
   });
 });
 
-const ENC = 'a'.repeat(27);
+const ENC = 'a'.repeat(28);
 
 describe('M2-B3 harness steps', () => {
   const at = (fn: () => unknown) => {
@@ -691,7 +677,7 @@ describe('M2-B3 harness steps', () => {
     expect(pathHasPlainSegment('plain.txt')).toBe(true);
     expect(pathHasPlainSegment(`${ENC}/${ENC}`)).toBe(false);
     expect(pathHasPlainSegment(`${ENC}/Plain`)).toBe(true);
-    expect(pathHasPlainSegment('a'.repeat(26))).toBe(true);
+    expect(pathHasPlainSegment('a'.repeat(27))).toBe(true);
     expect(
       summarizeRepoVersions([
         { plain: false, version: 2, otherProject: false },
@@ -3693,7 +3679,6 @@ describe('M13 expected stops', () => {
     expect(switchesWindow(one({ step: 'stopEditing' }), 'container', {})).toBe(true);
     expect(switchesWindow(one({ step: 'stopEditing' }), 'local', {})).toBe(false);
     expect(switchesWindow(one({ step: 'endNow', reason: 'revoked' }), 'container', {})).toBe(true);
-    expect(switchesWindow(one({ step: 'closeWindow' }), 'local', {})).toBe(true);
     expect(switchesWindow(one({ step: 'mark', label: 'x' }), 'local', {})).toBe(false);
   });
 

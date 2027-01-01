@@ -44,12 +44,6 @@ export async function readNoFollow(path: string): Promise<Buffer> {
   }
 }
 
-/**
- * Decrypts the clone at `cipherRoot` into `plainRoot`. Files are written 0644 and folders 0755: file
- * format v1 has no executable bit. A file that does not decrypt (name or content, another project's,
- * no key, not encrypted) is counted, the walk goes on, and any count fails the whole tree: a build on
- * part of the source would quietly give a wrong result. Errors carry counts only.
- */
 /** What `sbuild test` keeps of the source it decrypted, to tell a report from a copy of the source (M12 design 5.4). */
 export interface SourceRecord {
   /** Plaintext paths relative to the plaintext root. */
@@ -58,6 +52,12 @@ export interface SourceRecord {
   hashes: Set<string>;
 }
 
+/**
+ * Decrypts the clone at `cipherRoot` into `plainRoot`. Files are written 0644 and folders 0755: file
+ * format v1 has no executable bit. A file that does not decrypt (name or content, another project's,
+ * no key, not encrypted) is counted, the walk goes on, and any count fails the whole tree: a build on
+ * part of the source would quietly give a wrong result. Errors carry counts only.
+ */
 export async function decryptTree(p: {
   cipherRoot: string;
   plainRoot: string;

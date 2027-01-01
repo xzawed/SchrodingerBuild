@@ -18,6 +18,7 @@ import {
   isRepoPath,
   parseGitState,
 } from '@sbuild/ext-protocol';
+import { TEMP_PREFIX } from './clone-check.js';
 
 export interface ParsedStatus {
   entries: GitEntry[];
@@ -35,8 +36,6 @@ const CHANGE_XY = /^[.MTADRC]{2}$/;
 const RENAME_SCORE = /^[RC]\d{1,3}$/;
 /** Gitlinks and symlinks: the engine syncs neither, so the container has nothing to compare them with. */
 const SPECIAL_MODES = new Set(['160000', '120000']);
-/** The engine's atomic-write temp names (`.sbtmp-…`), the same rule as `clone-check.ts`. */
-const TEMP_PREFIX = '.sbtmp-';
 const FILE_MODES: ReadonlySet<string> = new Set(['100644', '100755']);
 
 /** `X` of a record (HEAD to index); `undefined` for a letter an ordinary record does not carry. */

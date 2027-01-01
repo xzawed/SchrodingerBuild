@@ -443,7 +443,7 @@ export async function activateLocalWindow(ctx: UiContext): Promise<void> {
   await checkLeftoverContainers(ctx, root);
   const protectedRepo = await showDetectNotice(ctx, root);
   if (protectedRepo) {
-    ctx.status.text = statusText({ kind: 'local', protectedRepo });
+    ctx.status.text = statusText({ kind: 'local' });
     ctx.status.tooltip = 'SchrodingerBuild: 편집 시작';
     ctx.status.command = 'sbuild.startEditing';
     ctx.status.show();
