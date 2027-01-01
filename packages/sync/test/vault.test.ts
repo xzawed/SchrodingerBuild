@@ -549,7 +549,7 @@ test(`a rule anchored to a folder still applies when it was moved away inside a 
 test('a conflict copy name that is free again and used again counts as the newest move', async () => {
   const sub = 'n'.repeat(130);
   const now = () => new Date('2027-01-01T01:02:03Z');
-  const { t, keys, engine, issues } = await vaulted({ gitignore: `/app/${sub}/.env\n`, now });
+  const { t, keys, engine, issues } = await vaulted({ gitignore: `/app/${sub}/.env\n/app/first.log\n`, now });
   const replaced = async (folder: string) => {
     const repoRel = encryptPath(keys.nameKey, folder);
     await fsp.rm(join(t.repo, repoRel), { recursive: true });
@@ -559,6 +559,8 @@ test('a conflict copy name that is free again and used again counts as the newes
   };
   const outer = 'app.sbuild-conflict-20270101T010203Z';
   await touch(engine, t, 'app/first.js', 'first\n');
+  // Only in the workspace, or the folder would give way to the file without a copy.
+  await touch(engine, t, 'app/first.log', 'first\n');
   await replaced('app');
   // The user removes both and makes the folder again within the same second.
   for (const rel of [outer, 'app']) {
@@ -1167,6 +1169,22 @@ test('a failed restore leaves earlier records untouched for the rest of the sess
   expect(await records(t)).toEqual([name]);
   expect(await fsp.readFile(join(t.ignored, name))).toEqual(before);
   expect(existsSync(join(t.repo, encryptPath(keys.nameKey, '.env')))).toBe(false);
+});
+
+test('an ignored file below a synced folder does not make a conflict when a file replaces the folder; its record goes with the next rescan', async () => {
+  const { t, keys, engine, issues } = await vaulted({ gitignore: '.env\n' });
+  await touch(engine, t, 'app/a.txt', 'a\n');
+  await touch(engine, t, 'app/.env', 'TOKEN=abc\n');
+  expect(await records(t)).toEqual([vaultFileName(keys.nameKey, 'app/.env')]);
+
+  await fsp.rm(join(t.ws, 'app'), { recursive: true });
+  await touch(engine, t, 'app', 'now a file\n');
+
+  expect(issues).toEqual([]);
+  expect((await decryptAt(t.repo, keys, 'app')).text).toBe('now a file\n');
+  await engine.fullRescan();
+  expect(await records(t)).toEqual([]);
+  expect(await listTree(t.ws)).toEqual(['.gitignore', 'app']);
 });
 
 test('an ignored-file event processed before restore writes no record; the restore adopts it', async () => {

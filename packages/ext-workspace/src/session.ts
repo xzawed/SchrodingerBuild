@@ -844,6 +844,8 @@ export interface ControllerDeps {
   draftsRoot?: string;
   ignoredRoot?: string;
   importRoot?: string;
+  /** The engine's folder for the record of what was last synced (`syncRecordDir`); without it no record is kept. */
+  recordRoot?: string;
   /** Default `existsSync`. A missing drafts or vault folder turns that feature off for the session; a missing import folder fails the import. */
   rootExists?(path: string): boolean;
   /** The workspace's schrodinger.yml text; undefined if there is none. */
@@ -1107,6 +1109,7 @@ export class WorkspaceController {
         projectId,
         keys,
         onIssue: (issue) => reporter.report(issue),
+        ...(this.deps.recordRoot === undefined ? {} : { recordDir: this.deps.recordRoot }),
         // A full rescan and a rekey send their writes in batches (M7 Task 5).
         ...(repoWriter === undefined ? {} : { repoWriter, batch: { maxOps: REPO_BATCH_OPS, maxBytes: REPO_BATCH_BYTES } }),
       });

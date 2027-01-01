@@ -420,10 +420,10 @@ test('a file with the content it had before it became a folder on both sides is 
   engine.enqueueWorkspace('app');
   await engine.idle();
   await engine.fullRescan();
-  // The repo still had the folder: the file is kept as a conflict copy, not taken for the synced one.
-  expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'app' }]);
-  const copy = (await fsp.readdir(pair.ws)).find((name) => name.startsWith('app.sbuild-conflict-'))!;
-  expect((await decryptAt(pair.repo, keys, copy)).text).toBe('old file\n');
+  // Not taken for the file synced before the folders: it replaces the repo folder, which is as synced.
+  expect(issues).toEqual([]);
+  expect((await decryptAt(pair.repo, keys, 'app')).text).toBe('old file\n');
+  expect(await listTree(pair.ws)).toEqual(['app']);
 });
 
 test('a folder made where the repo deleted the synced file does not keep the record of the file', async () => {
@@ -458,9 +458,9 @@ test('a folder made where the repo deleted the synced file does not keep the rec
   again.engine.enqueueWorkspace('app');
   await again.engine.idle();
   await again.engine.fullRescan();
-  expect(again.issues).toEqual([{ code: 'CONFLICT', plainRel: 'app' }]);
-  const copy = (await fsp.readdir(again.pair.ws)).find((name) => name.startsWith('app.sbuild-conflict-'))!;
-  expect((await decryptAt(again.pair.repo, again.keys, copy)).text).toBe('old file\n');
+  expect(again.issues).toEqual([]);
+  expect((await decryptAt(again.pair.repo, again.keys, 'app')).text).toBe('old file\n');
+  expect(await listTree(again.pair.ws)).toEqual(['app']);
 });
 
 test('a new repo file below a folder deleted in the workspace still arrives', async () => {

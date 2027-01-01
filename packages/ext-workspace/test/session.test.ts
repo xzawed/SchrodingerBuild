@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { decryptFile, encryptPath, zeroize } from '@sbuild/crypto';
+import { decryptFile, encryptFile, encryptPath, zeroize } from '@sbuild/crypto';
 import {
   DEFAULT_IGNORED_MAX_BYTES,
   MAX_DESTROYED_VERSIONS,
@@ -1450,7 +1450,7 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
 
   /** `ws`: a workspace that is already in use (window reload); without it the session gets a new, empty one. */
   const session = async (
-    opts: { ws?: string; engine?: (o: SyncEngineOptions) => EngineLike; writer?: RepoWriter; yml?: string; rescanIntervalMs?: number } = {},
+    opts: { ws?: string; engine?: (o: SyncEngineOptions) => EngineLike; writer?: RepoWriter; yml?: string; rescanIntervalMs?: number; record?: string } = {},
   ) => {
     const ws = opts.ws ?? join(root, `ws${++made}`);
     await mkdir(ws, { recursive: true });
@@ -1467,6 +1467,7 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
       outboxRoot: root,
       readProjectConfig: async () => opts.yml,
       rescanIntervalMs: opts.rescanIntervalMs,
+      ...(opts.record === undefined ? {} : { recordRoot: opts.record }),
       ...(opts.writer === undefined ? {} : { createRepoWriter: () => opts.writer! }),
     });
     return { ctl, ws };
@@ -1478,6 +1479,13 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
     const { plaintext } = decryptFile({ data: await readFile(path), relPath: plainRel, getKey: () => Buffer.alloc(32, 2) });
     return plaintext.toString('utf8');
   };
+  /** Host git: a pulled file, and one the pull deleted. */
+  const putClone = (plainRel: string, text: string) =>
+    writeFile(
+      join(repo, encryptPath(nameKey, plainRel)),
+      encryptFile({ key: Buffer.alloc(32, 2), projectId: PROJECT, dekVersion: 1, relPath: plainRel, plaintext: Buffer.from(text) }),
+    );
+  const removeClone = (plainRel: string) => rm(join(repo, encryptPath(nameKey, plainRel)));
   const draftNames = () => readdir(drafts);
   /** A writer to the clone that answers with `answer`, or writes when that gives nothing. */
   const writer = (answer: (w: RepoWrite) => RepoWriteResult | undefined | Promise<RepoWriteResult | undefined>): RepoWriter => {
@@ -1508,11 +1516,46 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
     }
     keys.dispose();
   };
-  return { ignored, session, writer, cloneText, draftNames, saveDrafts, repoRel: (rel: string) => encryptPath(nameKey, rel) };
+  return { root, ignored, session, writer, cloneText, putClone, removeClone, draftNames, saveDrafts, repoRel: (rel: string) => encryptPath(nameKey, rel) };
 }
 
 /** For the tests that run three or four sessions with real files: a loaded PC took over 5 s. */
 const REAL_SESSIONS_MS = 30_000;
+
+test('real engine: after a window reload the files nobody edited follow the repo, and deleted ones stay deleted', async () => {
+  const clone = await realClone({ 'a.txt': 'a', 'b.txt': 'b', 'c.txt': 'c', 'd.txt': 'd' });
+  const record = join(clone.root, 'record');
+  const first = await clone.session({ record });
+  await first.ctl.start(startArgs(1));
+  await first.ctl.stop();
+
+  // Between the two extension hosts: the host pulls a change and a deletion, and the user edits one file and deletes one.
+  await clone.putClone('a.txt', 'pulled');
+  await clone.removeClone('b.txt');
+  await writeFile(join(first.ws, 'c.txt'), 'edited');
+  await rm(join(first.ws, 'd.txt'));
+
+  const second = await clone.session({ ws: first.ws, record });
+  const result = await second.ctl.start(startArgs(1));
+  expect(result.issues).toBe(0);
+  expect(onlyNumbers(result)).toBe(true);
+  expect((await readdir(first.ws)).sort()).toEqual(['a.txt', 'c.txt']);
+  expect(await readFile(join(first.ws, 'a.txt'), 'utf8')).toBe('pulled');
+  expect(await clone.cloneText('c.txt')).toBe('edited');
+  expect(await clone.cloneText('b.txt')).toBeUndefined();
+  expect(await clone.cloneText('d.txt')).toBeUndefined();
+  await second.ctl.stop();
+});
+
+test('without a record folder the engine is not told of one', async () => {
+  const seen: SyncEngineOptions[] = [];
+  const { ctl, createEngine } = await fakeController();
+  await ctl.start(startArgs(1));
+  seen.push(...createEngine.mock.calls.map(([o]) => o));
+  await ctl.stop();
+  expect(seen).toHaveLength(1);
+  expect('recordDir' in seen[0]).toBe(false);
+});
 
 const draftCopies = async (ws: string) => (await readdir(ws)).filter((name) => name.includes('.sbuild-draft-'));
 

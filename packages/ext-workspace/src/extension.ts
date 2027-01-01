@@ -31,6 +31,7 @@ import { HostRepoWriter, REPO_APPLY_TIMEOUT_MS, callHost } from './host-repo-wri
 import { GLOB_EXCLUDE, GLOB_TIMEOUT_MS, activateLate, activationEventsOf, isGlobPattern } from './late-activation.js';
 import { registerGitScm } from './git-scm.js';
 import { registerHistoryView } from './history-view.js';
+import { syncRecordDir } from './record-folder.js';
 import {
   CleanHashes,
   type DocSnapshot,
@@ -280,6 +281,7 @@ export function activate(context: vscode.ExtensionContext): void {
   let headMoved = (): void => {};
   const ctl = new WorkspaceController({
     createEngine: (opts) => new SyncEngine(opts),
+    recordRoot: syncRecordDir(),
     // M7: /repo is read-only here; the UI extension applies the engine's writes to the clone.
     createRepoWriter: () =>
       new HostRepoWriter({
