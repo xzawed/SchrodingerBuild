@@ -1171,6 +1171,45 @@ test('a walk of the repo looks once at each file and not at the folders above it
   expect(await looks(() => engine.fullRescan())).toBeLessThan(20 + 30);
 });
 
+test('a walk does not look for what is gone from both sides', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const repoRel = await putCipher(pair.repo, keys, 'd/gone.txt', 'g\n');
+  await putCipher(pair.repo, keys, 'd/stays.txt', 's\n');
+  const ffs = faultyFs();
+  const { engine, issues } = startEngine(pair, keys, { fs: ffs.fs });
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'd/gone.txt', 'saved again\n');
+  await engine.fullRescan();
+  await fsp.rm(join(pair.ws, 'd/gone.txt'));
+  await engine.fullRescan();
+  expect(await listTree(pair.repo)).toHaveLength(1);
+  ffs.calls.length = 0;
+
+  await engine.fullRescan();
+
+  const gone = [join(pair.repo, repoRel), join(pair.ws, 'd/gone.txt')];
+  expect(ffs.calls.filter((c) => gone.includes(c.paths[0]))).toEqual([]);
+  expect(issues).toEqual([]);
+});
+
+test('a folder the host brings back is made again once the deletes of its files are through', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putCipher(pair.repo, keys, 'd/a.txt', 'a\n');
+  const { engine } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'd/a.txt', 'saved again\n');
+  await engine.fullRescan();
+  await fsp.rm(join(pair.ws, 'd'), { recursive: true });
+  await engine.fullRescan();
+  await fsp.mkdir(join(pair.repo, encryptPath(keys.nameKey, 'd')), { recursive: true });
+
+  await engine.fullRescan();
+
+  expect(await fsp.readdir(join(pair.ws, 'd'))).toEqual([]);
+});
+
 test('a repo folder that a link replaces during the walk takes no file from the workspace', async () => {
   const pair = await tmpPair();
   const keys = makeKeys();
@@ -1178,16 +1217,16 @@ test('a repo folder that a link replaces during the walk takes no file from the 
   const empty = await tmpDir();
   const folder = join(pair.repo, encryptPath(keys.nameKey, 'lib'));
   let armed = false;
-  const readdir = (async (path: string, ...rest: []) => {
-    const names = await nodeFs.readdir(path, ...rest);
-    if (armed && path === folder) {
+  // As the walk comes to the first file: the folder has been looked at and its names are read.
+  const lstat = (async (path: string) => {
+    if (armed && dirname(path) === folder) {
       armed = false;
       await fsp.rename(folder, join(empty, 'old'));
       await fsp.symlink(empty, folder, 'junction');
     }
-    return names;
-  }) as SyncFs['readdir'];
-  const { engine, issues } = startEngine(pair, keys, { fs: { ...nodeFs, readdir } });
+    return nodeFs.lstat(path);
+  }) as SyncFs['lstat'];
+  const { engine, issues } = startEngine(pair, keys, { fs: { ...nodeFs, lstat } });
   await engine.initialLoad();
   armed = true;
 
