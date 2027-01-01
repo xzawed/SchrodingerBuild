@@ -143,6 +143,7 @@ M1 서버의 비어 있는 부분 두 가지를 채운다. 둘 다 인터넷에 
   - 비밀번호 기준을 높게 둔 이유: 이메일만 아는 사람이 남의 계정을 쉽게 잠그지 못하게 하면서, 비밀번호 추측도 계정 단위로 막기 위한 절충이다. 이메일만 알아도 20번 틀리면 잠글 수 있다는 점은 감수한다.
   - 존재하지 않는 이메일, 등록 대기 계정, 비활성 계정, OTP 재사용 거부는 세지 않는다.
   - IP와 무관하게 계정 기준으로 센다. 기존 IP 단위 제한은 그대로 둔다.
+  - **[M16 구현, 2026-12-27] [요청자 결정 2026-12-27]** 비밀번호는 맞고 OTP가 틀린 로그인은 두 횟수를 함께 올린다. 기준값, 잠기는 조건, 세지 않는 것은 위와 같다. 서로 다른 비밀번호를 이어 보낼 때 잠기는 때가 비밀번호가 맞았는지와 상관없게 하려는 것이다. OTP는 숫자 6자리가 아니면 계정을 찾기 전에 400으로 거부하고 세지 않는다. 근거와 남는 한계는 [M16 설계](2026-12-27-m16-server-hardening-design.md) 6장에 있다.
 - **잠기는 순간 [결정]:** 등록된 이메일로 잠금 해제 링크를 보낸다.
   - 메일 본문에는 "본인이 시도한 것이 아니라면 관리자에게 알려 비밀번호 재설정을 요청하라"는 안내를 넣는다. 사용자가 직접 비밀번호를 바꾸는 기능은 이번 범위가 아니다(2.2).
   - 같은 계정에 해제 메일을 보내는 것은 15분에 한 번으로 제한한다. 공격자가 반복해서 잠가 메일 폭탄을 만드는 것을 막기 위해서다.
@@ -222,7 +223,7 @@ M1 서버의 비어 있는 부분 두 가지를 채운다. 둘 다 인터넷에 
 - `link.verify` `{purpose, step}`, 결과는 ok/denied. 두 번째 확인 수단 성공과 실패를 기록한다
 - `link.use` `{purpose}`: 흐름 완료
 - `link.invalidate` `{purpose, reason: attempts|superseded|disabled}`
-- `account.lock` `{kind: password|totp, failedCount}`
+- `account.lock` `{kind: password|totp, failedCount}`: 닿은 기준과 그 횟수. 둘 다 닿았으면 `totp`
 - `account.unlock` `{via: email|admin}`
 - `account.relock` `{reason: window_expired|failures}`: 해제 창 만료는 스케줄러가 1분마다 검사해 기록한다
 - `user.enable`, `credential.reset` `{targetUserId, kind: totp|password|all}`

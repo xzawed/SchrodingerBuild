@@ -79,6 +79,35 @@ describe('HTTP auth', () => {
     }
   });
 
+  test('a login whose OTP is not six digits returns 400 and leaves no trace on the account', async () => {
+    const { app, deps, createUser } = await start();
+    const user = await createUser('developer');
+    const login = (totp: string) =>
+      app.inject({ method: 'POST', url: '/auth/login', payload: { email: user.email, password: user.password, totp } });
+
+    for (const totp of ['', '      ', '12345', '1234567', '12345a', '-12345', '\uff11\uff12\uff13\uff14\uff15\uff16', '1 '.repeat(20)]) {
+      const res = await login(totp);
+      expect(res.statusCode, JSON.stringify(totp)).toBe(400);
+      expect(res.json().error, JSON.stringify(totp)).toBe('BAD_REQUEST');
+      if (totp.trim() !== '') expect(res.body, JSON.stringify(totp)).not.toContain(totp);
+    }
+    const { rows } = await deps.pool.query('SELECT failed_password_count, failed_totp_count FROM users WHERE id = $1', [user.id]);
+    expect(rows).toEqual([{ failed_password_count: 0, failed_totp_count: 0 }]);
+    expect((await deps.pool.query(`SELECT 1 FROM audit_log WHERE action = 'login'`)).rowCount).toBe(0);
+  });
+
+  test('a login ignores white space in the OTP, which authenticator apps show in groups', async () => {
+    const { app, createUser } = await start();
+    const user = await createUser('developer');
+    const code = totpCode(user.totpSecret);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/auth/login',
+      payload: { email: user.email, password: user.password, totp: ` ${code.slice(0, 3)} ${code.slice(3)}\n` },
+    });
+    expect(res.statusCode).toBe(200);
+  });
+
   test('login with control characters in the email returns 400, and ignores whitespace around it', async () => {
     const { app, createUser } = await start();
     const user = await createUser('developer', 'dev@test.local');
