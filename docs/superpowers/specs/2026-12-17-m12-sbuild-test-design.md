@@ -116,7 +116,7 @@ targets:
 3. **로그인과 토큰:** 용도 `build` 토큰이다. **[설계자 판단]** 소스를 풀려면 DEK와 이름 키가 필요하고, 그것을 주는 용도는 `build`뿐이다. `test` 용도를 더하면 마이그레이션(위험 high)이고 권한은 같다. 그래서 서버 감사에는 시험도 `build`로 남는다(L4).
 4. **설정 읽기:** 대상을 고르고 `test`가 있는지 본다. 없으면 볼륨을 만들기 전에 2로 끝내고 로그아웃한다.
 5. **볼륨:** `sbuild-build-<id>`(종류 `build`, 상한 `build.memory`). 정리 규칙(`cleanup.ts:5`)을 바꾸지 않으려고 종류를 새로 만들지 않는다.
-6. **도우미(`test` 모드):** 키 틀(5.4)을 넘기고 CLI는 자기 키 사본을 지운다. 도우미는 출력 폴더의 실제 경로를 `/reports`로 붙인다(`/sealed` 대신). 시험 컨테이너에는 클론도 출력 폴더도 붙이지 않는다(A4). `buildRunArgs`가 붙이는 바인드는 감시 바이너리 하나뿐이다(`guard.kind === 'bind'`일 때 `/.sbuild/sbuild-guard`에 읽기 전용, `packages/cli/src/docker-args.ts:108–111`. `kind: 'volume'`이면 호스트 바인드가 없다). 시험은 그것만 있는지 확인한다.
+6. **도우미(`test` 모드):** 키 틀(5.4)을 넘기고 CLI는 자기 키 사본을 지운다. 도우미는 출력 폴더의 실제 경로를 `/reports`로 붙인다(`/sealed` 대신). 시험 컨테이너에는 클론도 출력 폴더도 붙이지 않는다(A4). `buildRunArgs`가 붙이는 바인드는 감시 바이너리 하나뿐이다(`/.sbuild/sbuild-guard`에 읽기 전용, `packages/cli/src/docker-args.ts`의 `guardMount`. 감시를 볼륨으로 붙이는 갈래는 2026-12-27에 지웠다). 시험은 그것만 있는지 확인한다.
 7. **환경 이미지:** `build.dockerfile`로, 빌드와 같은 태그 규칙과 `--rebuild-env`.
 8. 도우미의 `ready`를 기다린다.
 9. **시험 컨테이너:** `buildRunArgs`에 `test.command`를 준다. 감시, 읽기 전용 루트, 권한 없음, seccomp, `--ulimit core=1`, 로그 드라이버 `none`, 라벨이 빌드와 같다. 출력은 화면에 그대로 나온다. 감시는 자식의 표준입력을 `/dev/null`로 둔다(`packages/cli/guard`). 시험이 표준입력을 읽으면 바로 EOF를 본다.

@@ -6,11 +6,12 @@
 // such an entry only after that commit. This runs the same scanner against the same baseline on an interval and warns
 // with a count. It never writes the baseline or the clone's trust record, and the end check still runs as before.
 import { newForeignCount, type CloneScan } from './clone-check.js';
+import { END_CLONE_SCAN_TIMEOUT_MS } from './end-rules.js';
 import { safeErrorName } from './notices.js';
 
 export const SESSION_SCAN_INTERVAL_MS = 30_000;
-/** Same as the end check (`END_CLONE_SCAN_TIMEOUT_MS`). A walk past it reports `timeout` and keeps nothing it found. */
-export const SESSION_SCAN_TIMEOUT_MS = 10_000;
+/** Same as the end check. A walk past it reports `timeout` and keeps nothing it found. */
+export const SESSION_SCAN_TIMEOUT_MS = END_CLONE_SCAN_TIMEOUT_MS;
 
 /** Counts only: never a path, a name or a digest. */
 export function sessionScanNotice(count: number | undefined): {

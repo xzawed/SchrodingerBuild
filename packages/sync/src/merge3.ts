@@ -1,11 +1,12 @@
 import { diff3Merge } from 'node-diff3';
+import { type Clock, lineDiffLimit, matchLines } from './line-diff.js';
 
 /** `merge`: two sections per conflict. `diff3`: adds the base section. */
 export type MergeStyle = 'merge' | 'diff3';
 
 /** Per-side size limit. The merge runs synchronously in the extension host. */
 export const MAX_MERGE_BYTES = 1024 * 1024;
-/** Per-side line limit; the cost of the line diff grows with the line count. */
+/** Per-side line limit; the cost of the line diff grows with the line count. What a few repeated lines cost is bounded in time. */
 export const MAX_MERGE_LINES = 50_000;
 /** Names after the markers: ASCII, independent of the file encoding. */
 export const MERGE_LABELS = { ours: 'HEAD', base: 'base', theirs: 'incoming' } as const;
@@ -53,12 +54,14 @@ export function splitLines(text: string): string[] {
 /**
  * Three-way merge of UTF-8 text. Lines keep their own line ends; marker lines
  * use the line end of the first line of `ours`. A missing `base` is empty.
+ * `too-complex`: too many lines, or the comparisons did not end within `LINE_DIFF_MAX_MS`.
  */
 export function merge3(p: {
   base?: Buffer;
   ours: Buffer;
   theirs: Buffer;
   style: MergeStyle;
+  now?: Clock;
 }): Merge3Result {
   const base = p.base ?? Buffer.alloc(0);
   const sides = [base, p.ours, p.theirs];
@@ -72,6 +75,12 @@ export function merge3(p: {
   ];
   if ([baseLines, oursLines, theirsLines].some((l) => l.length > MAX_MERGE_LINES)) {
     return { kind: 'too-complex' };
+  }
+  // The library compares each side with the base and cannot be stopped. The same comparisons with a limit come first:
+  // where they end in time, the library's do too. Usual texts pay some milliseconds for it.
+  const late = lineDiffLimit(p.now);
+  for (const side of [oursLines, theirsLines]) {
+    if (matchLines(baseLines, side, late) === undefined) return { kind: 'too-complex' };
   }
 
   const eol = oursLines[0]?.endsWith('\r\n') ? '\r\n' : '\n';

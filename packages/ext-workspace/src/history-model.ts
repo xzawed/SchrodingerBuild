@@ -60,7 +60,7 @@ export interface HistoryHost {
 }
 
 export type HistoryError =
-  | { error: 'no-session' | 'unknown-commit' | 'busy' | 'failed' | 'bad-path' }
+  | { error: 'no-session' | 'not-ready' | 'unknown-commit' | 'busy' | 'failed' | 'bad-path' }
   | { error: 'unavailable'; why: HistoryUnavailableReason };
 
 /** The host's statuses, and R for a rename pair this container found (M10): not a protocol value. */
@@ -150,7 +150,10 @@ function withPairs(files: readonly HistoryFile[], result: PairResult): HistoryPa
   return { files: out, renamed: result.pairs.length, ...(result.skipped === undefined ? {} : { skipped: result.skipped }), waitingKeys: result.waitingKeys };
 }
 
-/** The engine never syncs these (sync's `neverSynced`); a history entry with such a name is only counted. */
+/**
+ * The engine never syncs these (sync's `neverSynced`); a history entry with such a name is only counted. A second check:
+ * the engine's `decryptRepoPath` already gives no name for them.
+ */
 function isForbiddenName(plainRel: string): boolean {
   const segments = plainRel.split('/');
   return segments.includes('.git') || segments[segments.length - 1].startsWith('.sbtmp-');

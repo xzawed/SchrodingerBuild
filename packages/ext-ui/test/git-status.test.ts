@@ -167,6 +167,11 @@ test('a copy record adds only the new path', () => {
   expect(parsePorcelainV2(out).entries).toEqual([{ kind: 'changed', path: 'copy', index: A, indexMode: F, staged: 'added' }]);
 });
 
+test('entries under another name of .git are skipped and counted', () => {
+  const out = z(ordinary('.M', A, A, 'git~1'), ordinary('.M', A, A, 'git~2'), ordinary('A.', Z, B, 'GIT~9', '000000 100644 100644'), '? a/Git~3/x', '? kept');
+  expect(parsePorcelainV2(out)).toEqual({ skipped: 4, truncated: false, entries: [{ kind: 'untracked', path: 'kept' }] });
+});
+
 test('submodule and symlink entries are skipped and counted', () => {
   const out = z(
     ordinary('.M', A, A, 'link-head', '120000 100644 100644'),
@@ -334,7 +339,6 @@ test('sameFolder compares Windows paths by form and case', () => {
 });
 
 test('operationFrom', () => {
-  expect(operationFrom(new Set(['REBASE_HEAD']))).toBe('rebase');
   expect(operationFrom(new Set(['rebase-merge']))).toBe('rebase');
   expect(operationFrom(new Set(['rebase-apply']))).toBe('rebase');
   expect(operationFrom(new Set(['CHERRY_PICK_HEAD']))).toBe('cherry-pick');
@@ -342,6 +346,9 @@ test('operationFrom', () => {
   expect(operationFrom(new Set(['MERGE_HEAD']))).toBe('merge');
   expect(operationFrom(new Set(['HEAD', 'index', 'AUTO_MERGE', 'ORIG_HEAD']))).toBe('none');
   expect(operationFrom(new Set())).toBe('none');
+  // `git rebase --quit` leaves this file behind: no rebase is in progress without its folder.
+  expect(operationFrom(new Set(['REBASE_HEAD']))).toBe('none');
+  expect(operationFrom(new Set(['REBASE_HEAD', 'MERGE_HEAD']))).toBe('merge');
   // More than one: the higher row of the table wins.
   expect(operationFrom(new Set(['MERGE_HEAD', 'rebase-merge']))).toBe('rebase');
   expect(operationFrom(new Set(['MERGE_HEAD', 'REVERT_HEAD', 'CHERRY_PICK_HEAD']))).toBe('cherry-pick');

@@ -17,8 +17,10 @@ export interface JobIds {
   createdAtSec: number;
 }
 
-/** The guard binary: a host file bound read-only, or a volume that holds it. */
-export type GuardMount = { kind: 'bind'; source: string } | { kind: 'volume'; source: string };
+/** The guard binary: a host file, bound read-only. */
+export interface GuardMount {
+  source: string;
+}
 
 export const DEFAULT_PORT_BIND = '127.0.0.1';
 // @sbuild/targets (rules.ts) owns GUARD_DIR, so isMountPath keeps every other mount off the guard's target.
@@ -114,12 +116,8 @@ function tmpfs(paths: string[]): string[] {
 }
 
 function guardMount(guard: GuardMount): string[] {
-  if (guard.kind === 'bind') {
-    checkHostPath(guard.source, 'guard');
-    return ['--mount', mountSpec([['type', 'bind'], ['source', guard.source], ['target', GUARD_PATH], ['readonly']])];
-  }
-  checkName(guard.source, 'guard');
-  return ['--mount', mountSpec([['type', 'volume'], ['source', guard.source], ['target', GUARD_DIR], ['readonly']])];
+  checkHostPath(guard.source, 'guard');
+  return ['--mount', mountSpec([['type', 'bind'], ['source', guard.source], ['target', GUARD_PATH], ['readonly']])];
 }
 
 /** The guard is the entrypoint under --init; the command runs as its child after `--`. */
