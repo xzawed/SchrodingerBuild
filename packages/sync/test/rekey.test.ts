@@ -597,3 +597,35 @@ test.each(['readdir', 'readFile'] as const)(
     expect(engine.stats().repoWrites).toBe(0);
   },
 );
+
+// ---- A flush cuts a long job short (session-end design 5.2) ---------------------------------
+
+test('a running rekey ends at the next file, a queued one never starts, and one asked for after the cut runs', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  for (let i = 0; i < 10; i++) await putCipher(pair.repo, keys, `f${i}.txt`, `${i}\n`);
+  const gated = gatedFs();
+  const { engine, issues } = startEngine(pair, keys, { fs: gated.fs });
+  await engine.initialLoad();
+  await rotate(engine);
+  await putPlain(pair.ws, 'f9.txt', 'edited\n');
+  const gate = gated.arm('readFile', (p) => p.startsWith(pair.repo));
+  const caught = (err: unknown) => err;
+  const running = engine.rekeyRepo().catch(caught);
+  const queued = engine.rekeyRepo().catch(caught);
+  await gate.held;
+
+  const flush = engine.flushWorkspace({ timeoutMs: 20_000 });
+  const asked = engine.rekeyRepo();
+  gate.release();
+
+  expect(await running).toBeInstanceOf(LongJobInterruptedError);
+  expect(await queued).toBeInstanceOf(LongJobInterruptedError);
+  expect(await flush).toEqual({ files: [], deleted: [], complete: true });
+  const { rewritten, current } = await asked;
+  // The cut left most of the files for it: at most the one in hand, and the flush's, had the new version already.
+  expect(rewritten).toBeGreaterThanOrEqual(8);
+  expect(rewritten + current).toBe(10);
+  expect(await decryptAt(pair.repo, keys, 'f9.txt')).toEqual({ text: 'edited\n', version: 2 });
+  expect(issues).toEqual([]);
+});

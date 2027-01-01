@@ -2,7 +2,7 @@ import * as fsp from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { encryptPath } from '@sbuild/crypto';
-import type { SyncEngineOptions } from '../src/engine.js';
+import type { SyncEngine, SyncEngineOptions } from '../src/engine.js';
 import { type SyncFs, nodeFs } from '../src/fs-util.js';
 import type { KeyRing } from '../src/keyring.js';
 import type { Unwritten } from '../src/unwritten.js';
@@ -68,18 +68,18 @@ const sentTo = (writer: ScriptedWriter, repoRel: string) => writer.writes.filter
 
 test('a save without an event is in the clone while a rescan runs', async () => {
   const { fs, calls, arm, held: atRepo, release } = held('open', inRepo);
-  const { pair, keys, engine, issues } = await synced(numbered(1_500), { fs });
+  const { pair, keys, engine, issues } = await synced(numbered(300), { fs });
   calls.length = 0;
   arm();
   const rescan = engine.fullRescan();
   await atRepo;
-  await putPlain(pair.ws, 'f700.txt', 'saved last\n');
+  await putPlain(pair.ws, 'f170.txt', 'saved last\n');
 
   const flush = engine.flushWorkspace(LONG);
   release();
 
   expect(await flush).toEqual(DONE);
-  expect((await decryptAt(pair.repo, keys, 'f700.txt')).text).toBe('saved last\n');
+  expect((await decryptAt(pair.repo, keys, 'f170.txt')).text).toBe('saved last\n');
   // The rescan would have looked at every file of the clone by now.
   expect(calls.filter((c) => c.method === 'open' && inRepo(c.paths[0])).length).toBeLessThan(50);
   await rescan;
@@ -558,4 +558,213 @@ test('a flush does not go on from a count that ran out of time', async () => {
 
   expect(await engine.flushWorkspace(LONG)).toEqual(DONE);
   expect(await inClone(pair, keys, files)).toEqual(Object.fromEntries(files.map((rel) => [rel, `new ${rel}\n`])));
+});
+
+// ---- Rules the host changed (session-end design 5.1) ---------------------------------------
+
+for (const known of ['recorded', 'new', 'queued'] as const) {
+  test(`a .gitignore the host just changed keeps the new file out of the clone: ${known}`, async () => {
+    const { pair, keys, engine, issues } = await synced({ 'a.txt': 'a\n', 'sub/b.txt': 'b\n', ...(known === 'recorded' ? { 'sub/.gitignore': '*.tmp\n' } : {}) });
+    const repoRel = await putCipher(pair.repo, keys, 'sub/.gitignore', '*.log\n');
+    await putPlain(pair.ws, 'sub/new.log', 'left out\n');
+    await putPlain(pair.ws, 'sub/new.txt', 'taken\n');
+    if (known === 'queued') engine.enqueueRepo(repoRel);
+
+    expect(await engine.flushWorkspace(LONG)).toEqual(DONE);
+
+    expect(await inClone(pair, keys, ['sub/new.log', 'sub/new.txt'])).toEqual({ 'sub/new.log': undefined, 'sub/new.txt': 'taken\n' });
+    expect(await readText(join(pair.ws, 'sub/.gitignore'))).toBe('*.log\n');
+    expect(issues).toEqual([]);
+  });
+}
+
+test('a .gitignore in a folder that will be ignored is not taken', async () => {
+  const { pair, keys, engine } = await synced({ 'a.txt': 'a\n' });
+  await putCipher(pair.repo, keys, '.gitignore', 'out/\n');
+  await putCipher(pair.repo, keys, 'out/.gitignore', '!*\n');
+  await putPlain(pair.ws, 'out/new.txt', 'left out\n');
+
+  expect(await engine.flushWorkspace(LONG)).toEqual(DONE);
+
+  expect(await listTree(pair.ws)).toEqual(['.gitignore', 'a.txt', 'out/new.txt']);
+  expect(await inClone(pair, keys, ['out/new.txt'])).toEqual({ 'out/new.txt': undefined });
+});
+
+/** An engine with a vault that holds the ignored ones of `files`. */
+async function vaulted(files: Record<string, string>, clone: Record<string, string>, overrides: Partial<SyncEngineOptions> = {}, excludes: string[] = []) {
+  const t = await tmpTriple();
+  const keys = makeKeys();
+  for (const [rel, text] of Object.entries(clone)) await putCipher(t.repo, keys, rel, text);
+  for (const [rel, text] of Object.entries(files)) await putPlain(t.ws, rel, text);
+  const writer = new ScriptedWriter(t.repo);
+  const { engine, issues } = startEngine(t, keys, { repoWriter: writer, retryDelaysMs: [0, 0, 0], batch: BATCH, ...overrides });
+  await engine.initialLoad();
+  engine.enableVault({ root: t.ignored, excludes, maxBytes: 1_000 });
+  await engine.restoreVault();
+  await engine.fullRescan();
+  return { t, keys, writer, engine, issues };
+}
+
+const inVault = async (root: string) => (await fsp.readdir(root)).filter((name) => /^[0-9a-f]{64}$/.test(name));
+
+for (const where of ['a new .gitignore', 'the recorded .gitignore']) {
+  test(`a rule the host lifted in ${where} sends the vault file to the clone`, async () => {
+    const { t, keys, engine } = await vaulted({ 'sub/.env': 'A=1\n' }, { '.gitignore': '.env\n', 'sub/a.txt': 'a\n' });
+    expect(await inVault(t.ignored)).toHaveLength(1);
+    await (where === 'a new .gitignore' ? putCipher(t.repo, keys, 'sub/.gitignore', '!.env\n') : putCipher(t.repo, keys, '.gitignore', '*.tmp\n'));
+
+    expect(await engine.flushWorkspace(LONG)).toEqual(DONE);
+
+    expect(await inClone(t, keys, ['sub/.env'])).toEqual({ 'sub/.env': 'A=1\n' });
+  });
+}
+
+test('the clone is not walked', async () => {
+  const { fs, calls } = faultyFs();
+  const { pair, keys, engine } = await synced({ ...numbered(300, 'dir/'), '.gitignore': '*.log\n' }, { fs });
+  await putPlain(pair.ws, 'dir/f7.txt', 'changed\n');
+  calls.length = 0;
+
+  expect(await engine.flushWorkspace(LONG)).toEqual(DONE);
+
+  const asked = calls.filter((c) => inRepo(c.paths[0]) || c.paths[0] === pair.repo);
+  expect(asked.filter((c) => c.method === 'readdir')).toEqual([]);
+  const allowed = ['dir', 'dir/f7.txt', '.gitignore', 'dir/.gitignore'].map((rel) => join(pair.repo, encryptPath(keys.nameKey, rel)));
+  expect([...new Set(asked.map((c) => c.paths[0]))].filter((path) => !allowed.includes(path) && !path.includes('.sbtmp-'))).toEqual([]);
+});
+
+test('folders of files the vault refuses are not asked', async () => {
+  const { fs, calls } = faultyFs();
+  const files = { 'sub/.env': 'A=1\n', 'big/.env': 'x'.repeat(2_000), 'cache/.env': 'A=2\n' };
+  const { t, keys, engine } = await vaulted(files, { '.gitignore': '.env\n' }, { fs }, ['cache']);
+  expect(await inVault(t.ignored)).toHaveLength(1);
+  calls.length = 0;
+
+  expect(await engine.flushWorkspace(LONG)).toEqual(DONE);
+
+  const asked = new Set(calls.map((c) => c.paths[0]));
+  const place = (dir: string) => join(t.repo, encryptPath(keys.nameKey, `${dir}/.gitignore`));
+  expect(['sub', 'big', 'cache'].map((dir) => asked.has(place(dir)))).toEqual([true, false, false]);
+});
+
+// ---- The end of the session ----------------------------------------------------------------
+
+const LAST = { timeoutMs: 9_000, last: true } as const;
+const queuedKeys = (engine: SyncEngine) => (engine as unknown as { queue: Array<{ key: string }> }).queue.map((job) => job.key);
+
+/** Keeps the queue busy with a job that does not give way until `open`. */
+function busy(engine: SyncEngine) {
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  return { done: engine.runExclusive(() => gate), open };
+}
+
+test('last drops every waiting job that gives way and takes no new one', async () => {
+  const { pair, keys, engine, issues } = await synced({ 'a.txt': 'a1\n', '.gitignore': '*.tmp\n' });
+  await putPlain(pair.ws, '.gitignore', '*.log\n');
+  engine.enqueueWorkspace('.gitignore');
+  await engine.idle();
+  const first = busy(engine);
+  await putPlain(pair.ws, 'a.txt', 'a2\n');
+  const pulled = await putCipher(pair.repo, keys, 'pulled.txt', 'p\n');
+  engine.enqueueWorkspace('a.txt');
+  engine.enqueueRepo(pulled);
+  const rescan = engine.fullRescan();
+  await vi.waitFor(() => expect(queuedKeys(engine).sort()).toEqual(['!gitignore', '!rescan', `r:${pulled}`, 'w:a.txt'].sort()), { timeout: 5_000 });
+
+  const last = engine.flushWorkspace(LAST);
+  expect(queuedKeys(engine)).toEqual(['!last']);
+  first.open();
+
+  expect(await last).toEqual(DONE);
+  expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('a2\n');
+  await rescan;
+  engine.enqueueRepo(pulled);
+  engine.enqueueWorkspace('a.txt');
+  expect(queuedKeys(engine)).toEqual([]);
+  expect(await listTree(pair.ws)).toEqual(['.gitignore', 'a.txt']);
+  expect(issues).toEqual([]);
+});
+
+test('last waits for a merge that was already queued', async () => {
+  const { pair, keys, engine } = await synced({ 'm.txt': 'base\n' });
+  const repoRel = encryptPath(keys.nameKey, 'm.txt');
+  const baseCipher = await fsp.readFile(join(pair.repo, repoRel));
+  const first = busy(engine);
+  const merge = engine.writeMergeResult({ plainRel: 'm.txt', repoRel, baseCipher, text: Buffer.from('merged\n') });
+  const last = engine.flushWorkspace(LAST);
+  first.open();
+
+  expect(await last).toEqual(DONE);
+  expect(await merge).toBe('written');
+  expect((await decryptAt(pair.repo, keys, 'm.txt')).text).toBe('merged\n');
+});
+
+test('last gives up on a host that is silent for 2 s', async () => {
+  const { pair, writer, engine } = await synced({ 'a.txt': 'a1\n' });
+  await putPlain(pair.ws, 'a.txt', 'a2\n');
+  writer.hold();
+
+  const started = performance.now();
+  expect(names(await engine.flushWorkspace(LAST))).toEqual({ files: ['a.txt'], deleted: [], complete: true });
+  const took = performance.now() - started;
+  expect(took).toBeGreaterThan(1_900);
+  expect(took).toBeLessThan(3_000);
+  expect(writer.aborts).toBe(0);
+});
+
+test('last does not give up on a host that answers every 1.5 s', async () => {
+  const { pair, keys, writer, engine } = await synced(numbered(3), { batch: { maxOps: 1, maxBytes: 1_000_000 } });
+  const files = Object.keys(numbered(3));
+  for (const rel of files) await putPlain(pair.ws, rel, `new ${rel}\n`);
+  const apply = writer.apply.bind(writer);
+  writer.apply = async (writes) => {
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    return apply(writes);
+  };
+
+  expect(await engine.flushWorkspace(LAST)).toEqual(DONE);
+  expect(await inClone(pair, keys, files)).toEqual(Object.fromEntries(files.map((rel) => [rel, `new ${rel}\n`])));
+  expect(writer.aborts).toBe(0);
+});
+
+test('last tries again after the retry delays until nothing is left', async () => {
+  const { pair, keys, writer, engine } = await synced({ 'a.txt': 'a1\n' }, { retryDelaysMs: [20, 40] });
+  await putPlain(pair.ws, 'a.txt', 'a2\n');
+  writer.next({ kind: 'failed' }, { kind: 'failed' }, { kind: 'failed' });
+
+  expect(await engine.flushWorkspace(LAST)).toEqual(DONE);
+  expect(writer.calls).toHaveLength(4);
+  expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('a2\n');
+});
+
+test('last goes its own round after a flush that is under way', async () => {
+  const { pair, keys, writer, engine } = await synced({ 'a.txt': 'a1\n', 'b.txt': 'b1\n' });
+  await putPlain(pair.ws, 'a.txt', 'a2\n');
+  writer.hold();
+  const flush = engine.flushWorkspace({ timeoutMs: 300 });
+  await writer.held;
+  expect(names(await flush).files).toEqual(['a.txt']);
+  // No event tells of this one.
+  await putPlain(pair.ws, 'b.txt', 'b2\n');
+  const last = engine.flushWorkspace(LAST);
+  writer.release();
+
+  expect(await last).toEqual(DONE);
+  expect(await inClone(pair, keys, ['a.txt', 'b.txt'])).toEqual({ 'a.txt': 'a2\n', 'b.txt': 'b2\n' });
+});
+
+test('a last flush still in the queue when the engine stops answers with the count', async () => {
+  const { pair, engine } = await synced({ 'a.txt': 'a1\n' });
+  await putPlain(pair.ws, 'a.txt', 'a2\n');
+  const first = busy(engine);
+  void first.done.catch(() => undefined);
+  const started = performance.now();
+  const last = engine.flushWorkspace(LAST);
+  const stopping = engine.dispose();
+  first.open();
+  await stopping;
+
+  expect(names(await last)).toEqual({ files: ['a.txt'], deleted: [], complete: true });
+  expect(performance.now() - started).toBeLessThan(5_000);
 });

@@ -172,6 +172,11 @@ export class IgnoredVault {
     return skippedAs('too-large') || skippedAs('limit') ? 'never' : 'unrecorded';
   }
 
+  /** The files it holds a record for. */
+  paths(): Iterable<string> {
+    return this.index.keys();
+  }
+
   /** True if the index holds `plainRel` or anything under it. */
   indexes(plainRel: string): boolean {
     if (this.index.has(plainRel)) return true;
