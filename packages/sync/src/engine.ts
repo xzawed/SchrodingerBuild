@@ -1,3 +1,4 @@
+import type { Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   DecryptionError,
@@ -14,7 +15,6 @@ import {
 } from '@sbuild/crypto';
 import { conflictFolderOriginal, draftCopyOriginal, freeCopyName } from './copy-name.js';
 import {
-  TEMP_PREFIX,
   type SyncFs,
   type UnreadableCode,
   atomicWrite,
@@ -35,6 +35,7 @@ import { type ImportResult, importTree } from './import.js';
 import { type KeyRing, isZeroKey } from './keyring.js';
 import { type RepoExpect, type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from './repo-writer.js';
 import { type RecordContent, SyncRecord, type SyncedFile } from './sync-record.js';
+import { type Look, type Unwritten, UnwrittenScan, neverSynced, settledLook } from './unwritten.js';
 import { type ContentRecord, IgnoredVault, type VaultConfig, type VaultRestore } from './vault.js';
 
 export type SyncIssueCode =
@@ -225,6 +226,9 @@ class Stopped extends Error {}
 
 /** The tracked files; `onHeld` hears of every content the repo now holds, `record` of every change. */
 class TrackedFiles extends Map<string, Entry> {
+  /** What a tracked file held when it was last read (`unwritten`). */
+  readonly looks = new Map<string, Look>();
+
   constructor(
     private readonly onHeld: (plainRel: string, plainHash: string) => void,
     private readonly record: SyncRecord | undefined,
@@ -242,7 +246,15 @@ class TrackedFiles extends Map<string, Entry> {
   override delete(plainRel: string): boolean {
     const entry = this.get(plainRel);
     if (entry !== undefined) this.record?.forget(entry.repoRel);
+    this.looks.delete(plainRel);
     return super.delete(plainRel);
+  }
+
+  /** `st` and `at` are from before the read, so a change since then shows in the file's times. */
+  looked(plainRel: string, st: Stats, plainHash: string, at: number): void {
+    const look = this.has(plainRel) ? settledLook(st, plainHash, at) : undefined;
+    if (look === undefined) this.looks.delete(plainRel);
+    else this.looks.set(plainRel, look);
   }
 }
 
@@ -263,10 +275,6 @@ const parentRel = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/')
 const nonceMark = (nonce: string): RepoMark => `nonce:${nonce}`;
 /** Each new look needs another change by the host in a gap of microseconds. */
 const REPO_MARK_ATTEMPTS = 10;
-
-function neverSynced(rel: string): boolean {
-  return rel.split('/').includes('.git') || lastSegment(rel).startsWith(TEMP_PREFIX);
-}
 
 /** A path already in `normalizeRelPath` form: what `decryptPath` gives back, so nothing is rewritten before encrypting. */
 function isCanonicalRel(rel: string): boolean {
@@ -356,7 +364,10 @@ export class SyncEngine {
 
   private readonly queue: Job[] = [];
   private readonly queued = new Set<string>();
+  /** The job `drain` runs now. */
+  private current: string | undefined;
   private pump: Promise<void> | undefined;
+  private readonly scan: UnwrittenScan;
   private idleWaiters: Array<() => void> = [];
   private readonly wakers = new Set<() => void>();
   private gitignoreTimer: ReturnType<typeof setTimeout> | undefined;
@@ -381,8 +392,6 @@ export class SyncEngine {
     repoDeletes: 0,
     workspaceDeletes: 0,
     conflicts: 0,
-    /** Repo writes the writer answered `no-session` (the session was ending); not reported. */
-    repoUnapplied: 0,
   };
 
   constructor(opts: SyncEngineOptions) {
@@ -412,6 +421,20 @@ export class SyncEngine {
       }
       this.batchLimits = { maxOps, maxBytes };
     }
+    this.scan = new UnwrittenScan({
+      fs: this.fs,
+      workspaceRoot: this.workspaceRoot,
+      neverSynced,
+      record: (plainRel) => this.state.get(plainRel),
+      recorded: () => this.state.keys(),
+      exempt: () => this.exemptPaths(),
+      isExempt: (plainRel) => this.isForced(plainRel) || this.waitsForKey(plainRel),
+      movedFrom: (plainRel) => this.movedFrom(plainRel),
+      waiting: () => this.waitingPaths(),
+      sent: () => this.sentHashes(),
+      looks: this.state.looks,
+      stopped: () => this.halted,
+    });
   }
 
   async initialLoad(): Promise<{ files: number }> {
@@ -516,6 +539,8 @@ export class SyncEngine {
     // Marked now, not when the job runs: a walk in progress has already compared the folders it
     // passed, and reloads the rules before its next path.
     if (lastSegment(rel) === GITIGNORE) this.rulesStale = true;
+    // Also after a stop, when no job comes of it any more.
+    this.scan.touch(rel);
     this.schedule(`w:${rel}`, () => this.forwardSafe(rel));
   }
 
@@ -813,6 +838,19 @@ export class SyncEngine {
     return this.halted;
   }
 
+  /**
+   * The workspace files the clone does not hold as they are, and the tracked ones that are gone; also on a stopped
+   * engine and with zeroed keys. Beside the queue: it waits for no job and changes nothing. Once the time is up it
+   * answers `complete: false`, and the next call goes on where it stopped; it starts over with `fresh` or after a
+   * complete count.
+   *
+   * A file whose size and times are those of its last read is not read again. Only writes through a shared memory map
+   * get past that: on a tmpfs the first one to a page changes the times, a later one does not. The rescan reads it.
+   */
+  unwritten(opts: { timeoutMs: number; fresh?: true }): Promise<Unwritten> {
+    return this.scan.count(opts);
+  }
+
   idle(): Promise<void> {
     if (this.pump === undefined && this.queue.length === 0) return Promise.resolve();
     return new Promise((resolve) => this.idleWaiters.push(resolve));
@@ -824,7 +862,6 @@ export class SyncEngine {
     repoDeletes: number;
     workspaceDeletes: number;
     conflicts: number;
-    repoUnapplied: number;
   } {
     return { ...this.counters };
   }
@@ -865,11 +902,13 @@ export class SyncEngine {
     while (this.queue.length > 0 && !this.halted) {
       const job = this.queue.shift()!;
       this.queued.delete(job.key);
+      this.current = job.key;
       try {
         await job.run();
       } catch {
         // Stopped, or a bug already reported as IO_ERROR by attempt().
       }
+      this.current = undefined;
     }
     if (this.halted) this.halt();
     this.pump = undefined;
@@ -878,6 +917,7 @@ export class SyncEngine {
   }
 
   private halt(): void {
+    for (const rel of this.waitingPaths()) this.scan.touch(rel);
     this.queue.length = 0;
     this.queued.clear();
     clearTimeout(this.gitignoreTimer);
@@ -889,6 +929,12 @@ export class SyncEngine {
     this.batchItems.length = 0;
     this.batchBytes = 0;
     for (const wake of [...this.wakers]) wake();
+  }
+
+  /** The workspace paths of the running job, the queued ones and the deferred ones. */
+  private waitingPaths(): string[] {
+    const keys = [...(this.current === undefined ? [] : [this.current]), ...this.queue.map((job) => job.key), ...this.rechecks.keys()];
+    return keys.filter((key) => key.startsWith('w:')).map((key) => key.slice(2));
   }
 
   private flushIdle(): void {
@@ -1015,6 +1061,8 @@ export class SyncEngine {
       this.rulesDirty = true;
       return;
     }
+    // A write whose answer came while the engine stopped: no rescan follows.
+    if (this.halted) return;
     this.rulesStale = true;
     clearTimeout(this.gitignoreTimer);
     this.gitignoreTimer = setTimeout(() => {
@@ -1043,6 +1091,11 @@ export class SyncEngine {
       this.pending.set(version, items);
     }
     items.add(item);
+  }
+
+  private waitsForKey(plainRel: string): boolean {
+    for (const items of this.pending.values()) if (items.has(`w:${plainRel}`)) return true;
+    return false;
   }
 
   private dropPending(match: (item: string) => boolean): void {
@@ -1118,6 +1171,15 @@ export class SyncEngine {
   private isForced(plainRel: string): boolean {
     for (const [copy, moved] of this.forced) if (plainRel === copy || moved.kept.has(plainRel)) return true;
     return false;
+  }
+
+  /** The paths `isForced` and `waitsForKey` are true for. */
+  private *exemptPaths(): Iterable<string> {
+    for (const [copy, moved] of this.forced) {
+      yield copy;
+      yield* moved.kept;
+    }
+    for (const items of this.pending.values()) for (const item of items) if (item.startsWith('w:')) yield item.slice(2);
   }
 
   /**
@@ -1312,18 +1374,19 @@ export class SyncEngine {
   /**
    * The one way the engine changes the repo (M7 design 5.2, 5.6). `ok`: the caller updates its records. `changed`:
    * the target is not what the caller saw and nothing was written. `skipped`: refused (reported here) or the session
-   * is ending (counted here); the caller leaves its records as they are. A failed write throws a retryable error, so
-   * `retry` runs the whole path again with a fresh read.
+   * is ending; the caller leaves its records as they are. A failed write throws a retryable error, so `retry` runs the
+   * whole path again with a fresh read.
+   *
+   * An answer is taken also when the engine stopped meanwhile: the caller updates its records before it checks for the
+   * stop, and `unwritten` goes by them.
    */
   private async writeRepoOne(w: RepoWrite, record?: MarkRecord): Promise<'ok' | 'changed' | 'skipped'> {
     // After the batched writes made before it: the host applies writes in the order the engine made them.
     await this.flushBatch();
+    this.check();
     this.noteSending([w]);
     const results = await this.repoWriter.apply([w]);
     const result = results.length === 1 ? results[0] : { kind: 'failed' as const };
-    // Counted before the check: while the engine stops, check() throws.
-    if (result.kind === 'no-session') this.counters.repoUnapplied++;
-    this.check();
     const outcome = this.writeOutcome(w, record, result);
     if (outcome === 'failed') throw repoWriteFailed();
     return outcome;
@@ -1352,9 +1415,11 @@ export class SyncEngine {
       case 'changed':
         return 'changed';
       case 'rejected':
-        this.report({ code: 'REPO_WRITE_REJECTED', repoRel: w.repoRel });
+        if (!this.halted) this.report({ code: 'REPO_WRITE_REJECTED', repoRel: w.repoRel });
         return 'skipped';
       case 'no-session':
+        // The stop cut the call short: the host may still apply it.
+        if (this.halted) this.remember(w, record, false);
         return 'skipped';
       default:
         return 'failed';
@@ -1393,6 +1458,7 @@ export class SyncEngine {
   /** Sends the batch in one writer call; each write's `settle` runs with its own result, in order. */
   private async flushBatch(): Promise<void> {
     if (this.batchItems.length === 0) return;
+    this.check();
     const items = this.batchItems.splice(0);
     this.batchBytes = 0;
     let results: RepoWriteResult[];
@@ -1404,9 +1470,8 @@ export class SyncEngine {
       results = [];
     }
     if (results.length !== items.length) results = items.map(() => ({ kind: 'failed' }));
-    for (const result of results) if (result.kind === 'no-session') this.counters.repoUnapplied++;
-    this.check();
-    // Every item is settled: the writes were sent and are out of the batch, so one that throws must not drop the rest.
+    // Every item is settled, also when the engine stopped meanwhile (see `writeRepoOne`): the writes were sent and are
+    // out of the batch, so one that throws must not drop the rest.
     let failure: { err: unknown } | undefined;
     items.forEach((item, i) => {
       try {
@@ -1416,6 +1481,7 @@ export class SyncEngine {
       }
     });
     if (failure !== undefined) throw failure.err;
+    this.check();
   }
 
   private batchHas(repoRel: string, under: boolean): boolean {
@@ -1440,6 +1506,18 @@ export class SyncEngine {
         return out;
       }
     }
+  }
+
+  /** Per workspace path, the texts of remembered writes that have no record: the host may have applied them or not. */
+  private sentHashes(): Map<string, string[]> {
+    const sent = new Map<string, string[]>();
+    for (const { afters } of this.unconfirmed.values()) {
+      for (const { record, recorded } of afters) {
+        if (recorded || record?.plainHash === undefined) continue;
+        sent.set(record.plainRel, [...(sent.get(record.plainRel) ?? []), record.plainHash]);
+      }
+    }
+    return sent;
   }
 
   /** `recorded`: the caller updates its records as if the write showed (`unconfirmed`); not for `unanswered`. */
@@ -1717,6 +1795,7 @@ export class SyncEngine {
       if (!this.isForced(plainRel) && (await this.underIgnoredDir(plainRel))) return this.updateVault(plainRel);
     }
     if (!(await this.insideWorkspace(plainRel))) return;
+    const at = Date.now();
     const st = await this.lstat(this.wsAbs(plainRel));
     this.check();
     if (st === undefined) {
@@ -1748,13 +1827,15 @@ export class SyncEngine {
       if (isDir) this.ignoredDirs.add(plainRel);
       return this.updateVault(plainRel);
     }
-    return isDir ? this.forwardDir(plainRel) : this.forwardFile(plainRel);
+    return isDir ? this.forwardDir(plainRel) : this.forwardFile(plainRel, st, at);
   }
 
-  private async forwardFile(plainRel: string): Promise<void> {
+  /** `st`: the file before this read; `at`: the time before that. */
+  private async forwardFile(plainRel: string, st: Stats, at: number): Promise<void> {
     const data = await this.fs.readFile(this.wsAbs(plainRel));
     this.check();
     const hash = sha256hex(data);
+    this.state.looked(plainRel, st, hash, at);
     if (this.state.get(plainRel)?.plainHash === hash) return;
     const repoRel = this.encryptRel(plainRel, true);
     if (repoRel === undefined) return;
