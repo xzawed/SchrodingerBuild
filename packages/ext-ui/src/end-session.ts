@@ -1,5 +1,5 @@
 import type { ServerClient } from '@sbuild/edit-client';
-import { WS } from '@sbuild/ext-protocol';
+import { WS, parseStopResult, type StopResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { endTrust, scanClone, type CloneScan } from './clone-check.js';
 import { sessionDataDirs } from './container.js';
@@ -13,7 +13,9 @@ import {
   END_WRITE_TIMEOUT_MS,
   asksWorkspaceToFinish,
   confirmedGone,
+  countsToSay,
   dropsSessionRecord,
+  endCounts,
   endStateWrites,
   endToken,
   finishedLine,
@@ -27,7 +29,7 @@ import { safeErrorName, type EndSessionReason } from './notices.js';
 import { BUTTONS } from './prompt-ids.js';
 import { cleanupIfGoneWithin } from './repo-apply.js';
 import { updateTogether } from './state-batch.js';
-import type { ActiveRecord, CloneTrust } from './state-keys.js';
+import { noticeCountsKey, parseEndCounts, type ActiveRecord, type CloneTrust } from './state-keys.js';
 
 const MAX_CLOSE_ROUNDS = 200;
 
@@ -145,11 +147,13 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
 
   // 3. The workspace extension's end step (session-end design 5.3): unsaved editors become drafts, the clone gets what it
   // does not have yet, the files it did not get become drafts too, and the keys go. Only the counts come back.
+  let result: StopResult | undefined;
   if (asksWorkspaceToFinish(reason)) {
     try {
       const finishing = Promise.resolve(vscode.commands.executeCommand<unknown>(WS.stop)).then((answer) => ({ answer }));
       const done = await withTimeout(finishing, END_WRITE_TIMEOUT_MS);
-      ctx.log(`end: WS.stop ${done === undefined ? 'timed out' : `done ${finishedLine(done.answer)}`}`);
+      result = parseStopResult(done?.answer);
+      ctx.log(`end: WS.stop ${done === undefined ? 'timed out' : `done ${finishedLine(result)}`}`);
     } catch {
       // The container is removed next anyway.
       ctx.log('end: WS.stop failed');
@@ -205,9 +209,14 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   // start still compares against it (M3-B design 5.12).
   const writeState = async (clone: CloneTrust) => {
     if (dropsSessionRecord(decision)) ctx.onRecordDropped?.();
+    // Read only now: another window may have opened the clone and shown the waiting numbers while the prompt was open.
+    const counts = countsToSay(
+      parseEndCounts(ctx.ext.globalState.get(noticeCountsKey(record.clonePath))),
+      endCounts({ syncStarted: record.syncStarted === true, reason, result }),
+    );
     await updateTogether(
       ctx.ext.globalState,
-      endStateWrites({ reason, clonePath: record.clonePath, containerName: name, cloneId: record.cloneId, trust: clone, decision }),
+      endStateWrites({ reason, counts, record, containerName: name, trust: clone, decision }),
     );
   };
   ctx.log(`clone reopen: ${decision.action}${decision.action === 'ask' ? ` (${decision.count ?? 'unknown'} new)` : ''}`);

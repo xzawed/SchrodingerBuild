@@ -97,7 +97,7 @@ import {
   unrequestableVersions,
   versionsToFetch,
 } from './keys.js';
-import { forwardingEndReason, safeErrorName, type EndSessionReason } from './notices.js';
+import { forwardingEndReason, leftoverNotice, safeErrorName, type EndSessionReason } from './notices.js';
 import { PING_FAILURES_BEFORE_LOST, PING_MS, PING_TIMEOUT_MS, PingRun } from './ping.js';
 import { RepoApplier, noSessionResult } from './repo-apply.js';
 import { BUTTONS } from './prompt-ids.js';
@@ -275,7 +275,7 @@ export class ContainerWindow {
   private constructor(
     private readonly ctx: UiContext,
     readonly name: string,
-    private readonly record: ActiveRecord,
+    private record: ActiveRecord,
   ) {
     this.client = new ServerClient(record.server);
   }
@@ -562,6 +562,11 @@ export class ContainerWindow {
       // Before the checks below: they can end the session, and nothing says it later.
       const text = `SchrodingerBuild: ${foreignAtStartText(record.foreignAdopted, 'adopted')}`;
       void ctx.prompts.message('cloneForeignEntriesAtStart', 'warn', text, undefined);
+    }
+
+    if (record.leftUnconfirmed === true) {
+      const notice = leftoverNotice({ unconfirmed: true, how: 'gone' });
+      if (notice !== undefined) void ctx.prompts.message('sessionEndedAlone', notice.level, `SchrodingerBuild: ${notice.text}`, undefined);
     }
 
     // 1. Start state at the trust boundary
@@ -1025,6 +1030,23 @@ export class ContainerWindow {
     }
   }
 
+  /**
+   * In the record before the first `WS.start` of this container: from then on its workspace may hold what the clone does
+   * not, and whoever finds the record without an end says so. After the echo of this window's last write (`writeLater`),
+   * or that echo would take it out again. Never throws: it is called with keys at hand.
+   */
+  private async noteSyncStart(): Promise<void> {
+    if (this.record.syncStarted === true || this.ending !== undefined) return;
+    const record: ActiveRecord = { ...this.record, syncStarted: true };
+    try {
+      await this.ctx.state.writeLater([[activeKey(this.name), record]], () => this.ending !== undefined);
+    } catch (err) {
+      this.ctx.log(`writing the session record failed: ${errorName(err)}`);
+    }
+    // Not for a start that is never sent: the end would call the last changes unconfirmed.
+    if (this.ending === undefined) this.record = record;
+  }
+
   private async sendInitialKeys(): Promise<boolean> {
     const { projectId } = this.record;
     const scanned = await vscode.commands.executeCommand<unknown>(WS.scanVersions, { projectId });
@@ -1049,6 +1071,7 @@ export class ContainerWindow {
       await this.endForKeyError(err);
       return false;
     }
+    await this.noteSyncStart();
     if (this.ending !== undefined) {
       wipe(current.dek.key, current.nameKey, ...extra.keys.map((k) => k.key));
       return false;
@@ -1267,6 +1290,7 @@ export class ContainerWindow {
     const { ctx, name } = this;
     const record: ActiveRecord = { ...this.record };
     delete record.importPending;
+    this.record = record;
     // A Rust debug notice decided before this write goes with it: one write instead of two within an echo.
     this.importRecordWritten = true;
     const entries: Array<readonly [string, unknown]> = [[activeKey(name), record]];

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { END_STEP, NO_HOST_STEP } from '@sbuild/ext-protocol';
+import { END_STEP, NO_HOST_STEP, parseStopResult } from '@sbuild/ext-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLONE_SCAN_START_TIMEOUT_MS,
@@ -22,6 +22,8 @@ import {
   UntitledSeen,
   asksWorkspaceToFinish,
   confirmedGone,
+  countsToSay,
+  endCounts,
   endToken,
   finishedLine,
   trustOutcome,
@@ -29,7 +31,7 @@ import {
 } from '../src/end-rules.js';
 import { END_REASONS, type EndSessionReason } from '../src/notices.js';
 import { BUTTONS, MESSAGE_IDS } from '../src/prompt-ids.js';
-import { activeKey, cloneTrustKey, installAttemptsKey, noticeKey, type CloneTrust } from '../src/state-keys.js';
+import { activeKey, cloneTrustKey, installAttemptsKey, noticeCountsKey, noticeKey, type ActiveRecord, type CloneTrust } from '../src/state-keys.js';
 
 describe('tokenAtEnd', () => {
   it('says for every end reason what happens to the server session and the stored token', () => {
@@ -223,7 +225,56 @@ describe('the end step of the workspace', () => {
     expect(finishedLine({ editors: { saved: 2, failed: 1 }, files: { kept: 3, lost: 0 } })).toBe('editors=2/1 files=3/0');
     expect(finishedLine({ editors: { saved: 0, failed: 0 }, files: { kept: 3 } })).toBe('editors=0/0 files=3/?');
     for (const raw of [undefined, null, {}, { editors: { saved: 'src/a.ts', failed: 0 }, files: { kept: 0 } }]) {
-      expect(finishedLine(raw)).toBe('editors=? files=?');
+      expect(finishedLine(parseStopResult(raw))).toBe('editors=? files=?');
+    }
+  });
+});
+
+// After an unconfirmed removal no folder is open, so the notice waits. The container may be opened again before that.
+describe('countsToSay', () => {
+  it('an end that has nothing to say keeps what no window has said yet', () => {
+    expect(countsToSay(undefined, undefined)).toBeUndefined();
+    expect(countsToSay({ kept: 2, lost: 1 }, undefined)).toEqual({ kept: 2, lost: 1 });
+    expect(countsToSay(undefined, { kept: 2, lost: 1 })).toEqual({ kept: 2, lost: 1 });
+  });
+
+  it('two ends: what either lost is lost, and only the last one knows what is in drafts', () => {
+    expect(countsToSay({ kept: 5, lost: 1 }, { kept: 2, lost: 3 })).toEqual({ kept: 2, lost: 4 });
+    expect(countsToSay({ kept: 5, lost: 'unknown' }, { kept: 2, lost: 3 })).toEqual({ kept: 2, lost: 'unknown' });
+    expect(countsToSay({ kept: 5, lost: 1 }, { kept: 0, lost: 'unknown' })).toEqual({ kept: 0, lost: 'unknown' });
+  });
+});
+
+describe('endCounts', () => {
+  const answer = (saved: number, failed: number, kept: number, lost?: number) => ({ editors: { saved, failed }, files: { kept, ...(lost === undefined ? {} : { lost }) } });
+  const unknown = { kept: 0, lost: 'unknown' };
+
+  it('says nothing when the clone has everything; editors that became drafts are no loss', () => {
+    expect(endCounts({ syncStarted: true, reason: 'stopped', result: answer(0, 0, 0, 0) })).toBeUndefined();
+    expect(endCounts({ syncStarted: true, reason: 'stopped', result: answer(3, 0, 0, 0) })).toBeUndefined();
+  });
+
+  it('counts the files in drafts, and what is in neither: files, deletes and editors', () => {
+    expect(endCounts({ syncStarted: true, reason: 'revoked', result: answer(1, 0, 4, 0) })).toEqual({ kept: 4, lost: 0 });
+    expect(endCounts({ syncStarted: true, reason: 'expired', result: answer(0, 2, 0, 3) })).toEqual({ kept: 0, lost: 5 });
+    expect(endCounts({ syncStarted: true, reason: 'expired', result: answer(0, 2, 7) })).toEqual({ kept: 7, lost: 'unknown' });
+  });
+
+  it('without an answer, and for a container that vanished, the last changes are not confirmed', () => {
+    for (const reason of END_REASONS) expect(endCounts({ syncStarted: true, reason, result: undefined })).toEqual(unknown);
+    expect(endCounts({ syncStarted: true, reason: 'container_gone', result: answer(0, 0, 0, 0) })).toEqual(unknown);
+  });
+
+  it('a reconnected window that ends before WS.start says unconfirmed: an earlier window had started the sync', () => {
+    // The workspace has no session: it knows no number.
+    expect(endCounts({ syncStarted: true, reason: 'expired', result: answer(0, 0, 0) })).toEqual(unknown);
+    expect(endCounts({ syncStarted: true, reason: 'container_gone', result: undefined })).toEqual(unknown);
+  });
+
+  it('the first window that never started the sync says nothing', () => {
+    for (const reason of END_REASONS) {
+      expect(endCounts({ syncStarted: false, reason, result: undefined })).toBeUndefined();
+      expect(endCounts({ syncStarted: false, reason, result: answer(0, 0, 0) })).toBeUndefined();
     }
   });
 });
@@ -309,15 +360,27 @@ describe('reopenDecision', () => {
   // record back, and a write in that time stored it again (race probe). The end flow writes everything at once.
   it('the end flow changes its keys in one change, the record only when it is dropped', () => {
     const trust: CloneTrust = { baseline: ['h1'], trusted: true, clonePath: 'C:\\w\\a' };
-    const p = { reason: 'stopped', clonePath: 'C:\\w\\a', containerName: 'sbuild-x', cloneId: 'c1', trust } as const;
+    const record: ActiveRecord = { projectId: 'p1', cloneId: 'c1', clonePath: 'C:\\w\\a', kind: 'code', server: 'https://s', cloneBaseline: ['h1'] };
+    const p = { reason: 'stopped', record: { ...record, syncStarted: true }, counts: undefined, containerName: 'sbuild-x', trust } as const;
     const common = [
       [noticeKey('C:\\w\\a'), 'stopped'],
+      // Cleared as well: an earlier session's numbers must not stay beside this reason.
+      [noticeCountsKey('C:\\w\\a'), undefined],
       [installAttemptsKey('sbuild-x'), undefined],
       [cloneTrustKey('c1'), trust],
     ];
     expect(endStateWrites({ ...p, decision: { action: 'open' } })).toEqual([...common, [activeKey('sbuild-x'), undefined]]);
     expect(endStateWrites({ ...p, decision: { action: 'ask', count: 2 } })).toEqual([...common, [activeKey('sbuild-x'), undefined]]);
-    expect(endStateWrites({ ...p, decision: { action: 'stay' } })).toEqual(common);
+    // The notice has the numbers, and this window said what it was told: whoever removes the container later does not warn again.
+    expect(endStateWrites({ ...p, decision: { action: 'stay' } })).toEqual([...common, [activeKey('sbuild-x'), record]]);
+    expect(endStateWrites({ ...p, record: { ...p.record, leftUnconfirmed: true }, decision: { action: 'stay' } })).toEqual([...common, [activeKey('sbuild-x'), record]]);
+
+    // An end before this session's own start has no numbers, and its window may be gone before anyone has read that line.
+    const early = { ...record, leftUnconfirmed: true as const };
+    expect(endStateWrites({ ...p, record: early, decision: { action: 'stay' } })).toEqual([...common, [activeKey('sbuild-x'), early]]);
+
+    const counts = { kept: 2, lost: 'unknown' } as const;
+    expect(endStateWrites({ ...p, counts, decision: { action: 'open' } })[1]).toEqual([noticeCountsKey('C:\\w\\a'), counts]);
   });
 
   it('the clone scan is outside the cleanup budget', () => {

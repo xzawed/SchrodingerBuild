@@ -1,4 +1,5 @@
 import { ApiError, NetworkError } from '@sbuild/edit-client';
+import type { EndCounts } from './state-keys.js';
 
 export type EndSessionReason =
   | 'stopped'
@@ -32,8 +33,31 @@ export function isEndSessionReason(value: unknown): value is EndSessionReason {
   return typeof value === 'string' && (END_REASONS as readonly string[]).includes(value);
 }
 
-/** Shown in the local window after the session ended (design 3.5 for the first three). */
-export function endNotice(reason: EndSessionReason): string {
+const UNCONFIRMED = '마지막 변경이 저장소에 쓰였는지 확인하지 못했습니다.';
+
+/** Shown in the local window after the session ended. `counts`: what the clone did not get (session-end design 5.5). */
+export function endNotice(reason: EndSessionReason, counts: EndCounts = { kept: 0, lost: 0 }): string {
+  const { kept, lost } = counts;
+  const said = [reasonText(reason)];
+  if (kept > 0) said.push(`저장한 파일 ${kept}개를 저장소에 쓰지 못해 임시본으로 남겼습니다. 다음 편집 시작 때 되살립니다.`);
+  if (lost === 'unknown') said.push(UNCONFIRMED);
+  else if (lost > 0) said.push(kept > 0 ? `${lost}개는 남기지 못했습니다.` : `마지막 변경 ${lost}개는 저장소에 쓰지 못했고 임시본으로도 남기지 못했습니다.`);
+  return said.join(' ');
+}
+
+export function endNoticeLevel(reason: EndSessionReason, counts?: EndCounts): 'info' | 'warn' {
+  return reason === 'stopped' && (counts === undefined || counts.lost === 0) ? 'info' : 'warn';
+}
+
+/** A container that went without the end flow: removed from here, or (`gone`) it had stopped by itself. Undefined: nothing to say. */
+export function leftoverNotice(p: { unconfirmed: boolean; how: 'removed' | 'gone' }): { level: 'info' | 'warn'; text: string } | undefined {
+  if (!p.unconfirmed) return p.how === 'removed' ? { level: 'info', text: '남은 컨테이너를 정리했습니다.' } : undefined;
+  const what = p.how === 'removed' ? '남은 컨테이너를 정리했습니다.' : '지난 편집 세션이 정상적으로 끝나지 않았습니다.';
+  return { level: 'warn', text: `${what} ${UNCONFIRMED}` };
+}
+
+/** Design 3.5 for the first three after 'stopped'. */
+function reasonText(reason: EndSessionReason): string {
   switch (reason) {
     case 'stopped':
       return '편집을 종료했습니다. 창이 암호문 보기로 돌아왔습니다.';
