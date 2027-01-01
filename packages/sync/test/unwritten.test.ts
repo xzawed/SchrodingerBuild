@@ -7,7 +7,7 @@ import type { SyncEngine, SyncEngineOptions } from '../src/engine.js';
 import { type SyncFs, nodeFs } from '../src/fs-util.js';
 import { IgnoreRules } from '../src/ignore-rules.js';
 import { KeyRing } from '../src/keyring.js';
-import type { Unwritten } from '../src/unwritten.js';
+import { type CountedEngine, type Unwritten, UnwrittenScan } from '../src/unwritten.js';
 import {
   type Pair,
   ScriptedWriter,
@@ -514,6 +514,47 @@ test('a file that was written meanwhile is not in the answer', async () => {
   expect(writer.writes).toHaveLength(300);
 
   expect(await engine.unwritten(LONG)).toEqual({ files: [], deleted: [], complete: true });
+});
+
+test('a path asked about while a count starts over is judged by rules that are loaded', async () => {
+  const { ws } = await tmpPair();
+  await putPlain(ws, '.gitignore', '*.env\n');
+  await putPlain(ws, 'a.env', 'a\n');
+  const reads: Array<() => void> = [];
+  const readFile = (async (path: string) => {
+    await new Promise<void>((resolve) => reads.push(resolve));
+    return nodeFs.readFile(path);
+  }) as SyncFs['readFile'];
+  const engine: CountedEngine = {
+    fs: { ...nodeFs, readFile },
+    workspaceRoot: ws,
+    neverSynced: () => false,
+    record: () => undefined,
+    recorded: () => [],
+    exempt: () => [],
+    isExempt: () => false,
+    movedFrom: () => undefined,
+    waiting: () => [],
+    sent: () => new Map(),
+    looks: new Map(),
+    stopped: () => true,
+  };
+  const scan = new UnwrittenScan(engine);
+  // The vault asks beside the count (the end step runs both).
+  const asked = scan.leftOut('a.env', false);
+  await expect.poll(() => reads.length).toBe(1);
+  const count = scan.count({ ...LONG, fresh: true });
+  await expect.poll(() => reads.length).toBe(2);
+  reads[0]();
+  await pause(20);
+  for (const open of reads.splice(1)) open();
+  const rest = setInterval(() => reads.splice(0).forEach((open) => open()), 5);
+  try {
+    expect(await asked).toBe(true);
+    expect(names(await count).files).toEqual(['.gitignore']);
+  } finally {
+    clearInterval(rest);
+  }
 });
 
 /** nodeFs that runs `run` once, before the `nth` lstat of a path `match` accepts, counted from `arm`. */
