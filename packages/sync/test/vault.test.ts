@@ -1944,9 +1944,11 @@ test('sealIgnored cut by its limit is not complete and goes on', async () => {
 
   const first = await engine.sealIgnored({ timeoutMs: 60 });
   expect(first).toEqual({ missed: 0, complete: false });
+  expect((await records(t)).length).toBeLessThan(30);
+  // Nor does it go on by itself. Counted from after the limit: Node's timers fire up to a millisecond early, so the
+  // answer can come before it, and one more file begins then. One may be under way.
+  await new Promise((resolve) => setTimeout(resolve, 100));
   const some = (await records(t)).length;
-  expect(some).toBeLessThan(30);
-  // Nor does it go on by itself: one file may have been under way.
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect((await records(t)).length).toBeLessThanOrEqual(some + 1);
   let calls = 1;
