@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { encryptFile, encryptPath } from '@sbuild/crypto';
 import type { SyncEngine, SyncEngineOptions } from '../src/engine.js';
@@ -410,6 +410,25 @@ test('writeMergeResult refuses when the workspace is saved during the catch-up',
   expect(copies).toHaveLength(1);
   expect(await readText(join(pair.ws, copies[0]))).toBe('mine\n');
   await engine.idle();
+});
+
+test('writeMergeResult refuses when the workspace is saved while its text is being written', async () => {
+  const hooks = hookedFs();
+  const { pair, keys, repoRel, repoAbs, wsAbs, engine } = await synced({ fs: hooks.fs });
+  const baseCipher = await fsp.readFile(repoAbs);
+  hooks.after('writeFile', (p) => dirname(p) === pair.ws && basename(p).startsWith('.sbtmp-'), () => fsp.writeFile(wsAbs, 'mine\n'));
+
+  expect(await engine.writeMergeResult({ plainRel: 'a.txt', repoRel, baseCipher, text: MERGED })).toBe('edited');
+
+  expect(hooks.fired()).toBe(true);
+  expect(await fsp.readdir(pair.ws)).toEqual(['a.txt']);
+  expect(await readText(wsAbs)).toBe('mine\n');
+  expect(await fsp.readFile(repoAbs)).toEqual(baseCipher);
+  expect(engine.stats()).toMatchObject({ conflicts: 0, workspaceWrites: 1 });
+  // An ordinary edit from here on.
+  engine.enqueueWorkspace('a.txt');
+  await engine.idle();
+  expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('mine\n');
 });
 
 test.skipIf(process.platform === 'win32')(

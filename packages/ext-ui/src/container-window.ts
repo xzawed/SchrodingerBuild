@@ -951,7 +951,7 @@ export class ContainerWindow {
 
   /**
    * Keys for `versions`: versions the server can never answer are reported unavailable without a
-   * request; the rest go through the gate one by one. 400·404·410 mark that version unavailable, 429
+   * request; the rest go through the gate one by one. The server's own 400·404·410 mark that version unavailable, 429
    * defers the rest to a later ping, 401 propagates, and any other failure skips only that version
    * (it stays pending in the workspace and is asked for again on a later ping).
    */

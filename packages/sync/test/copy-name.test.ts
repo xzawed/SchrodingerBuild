@@ -1,6 +1,6 @@
 import { MAX_NAME_BYTES } from '@sbuild/crypto';
 import { expect, test } from 'vitest';
-import { copyStamp, draftCopyOriginal, freeCopyName, isDraftCopyName } from '../src/copy-name.js';
+import { conflictFolderOriginal, copyStamp, draftCopyOriginal, freeCopyName, isDraftCopyName } from '../src/copy-name.js';
 
 const at = new Date('2026-11-03T01:02:03.456Z');
 
@@ -44,6 +44,19 @@ test('isDraftCopyName knows every name freeCopyName gives a draft copy, cut ones
     expect(isDraftCopyName(await freeCopyName(name, 'conflict', at, async () => false), name)).toBe(false);
     expect(isDraftCopyName(name, name)).toBe(false);
   }
+});
+
+test('conflictFolderOriginal takes the conflict name off the folders above an entry, not off the entry', () => {
+  const stamp = '.sbuild-conflict-20261103T010203Z';
+  expect(conflictFolderOriginal(`app${stamp}/.env`)).toBe('app/.env');
+  expect(conflictFolderOriginal(`a/app${stamp}-2/b/c.txt`)).toBe('a/app/b/c.txt');
+  expect(conflictFolderOriginal(`a${stamp}${stamp}/b${stamp}/c.txt`)).toBe('a/b/c.txt');
+  expect(conflictFolderOriginal(`a${stamp}/c.txt${stamp}`)).toBe(`a/c.txt${stamp}`);
+  expect(conflictFolderOriginal(`a/app${stamp}`)).toBeUndefined();
+  expect(conflictFolderOriginal('a/.env')).toBeUndefined();
+  expect(conflictFolderOriginal('a.sbuild-conflict-2026/.env')).toBeUndefined();
+  expect(conflictFolderOriginal('.sbuild-conflict-20261103T010203Z/.env')).toBeUndefined();
+  expect(conflictFolderOriginal('a.sbuild-draft-20261103T010203Z/.env')).toBeUndefined();
 });
 
 test('draftCopyOriginal takes off one level of a copy of a copy', () => {
