@@ -104,12 +104,20 @@ interface Run {
   since: number;
 }
 
+/** What the callers of one walk need of it; one that joins later can change it. */
+interface Shared {
+  /** The walk waits for keys. */
+  waiting: boolean;
+  /** Some caller shows the result also when the host failed the walk, so it is kept for the links in it. */
+  shown: boolean;
+}
+
 interface Inflight {
   readonly walk: Promise<BlameResult | HistoryError>;
   readonly modelGeneration: number;
   /** Every caller's `onWaiting`: one that joins the walk is told as well. */
   readonly listeners: Set<() => void>;
-  readonly waiting: boolean;
+  readonly shared: Shared;
 }
 
 /** A caller's callback never breaks the walk. */
@@ -169,10 +177,13 @@ export class BlameRunner {
   }
 
   /**
-   * The blame of `target`: the kept result, the walk already running for it, or a new walk. `onWaiting` is called while
-   * the walk waits for keys, also when this call joins a walk already going on.
+   * The blame of `target`: the kept result, the walk already running for it, or a new walk.
+   * `onWaiting`: called while the walk waits for keys, also when this call joins a walk already going on.
+   * `follow`: the caller keeps the lines it shows when the host fails the walk, so that result is not kept and the
+   * results kept so far, which the links in those lines name, stay.
    */
-  run(target: BlameTarget, onWaiting?: () => void): Promise<BlameResult | HistoryError> {
+  run(target: BlameTarget, onWaiting?: () => void, opts: { follow?: boolean } = {}): Promise<BlameResult | HistoryError> {
+    const shown = opts.follow !== true;
     const id = targetKey(target);
     const kept = this.#kept(this.#byTarget.get(id));
     if (kept?.result !== undefined && !kept.failed) {
@@ -180,7 +191,7 @@ export class BlameRunner {
       this.#byTarget.set(id, kept.key);
       return Promise.resolve(kept.result);
     }
-    const running = this.#join(id, onWaiting);
+    const running = this.#join(id, onWaiting, shown);
     if (running !== undefined) return running;
     const state: State = {
       key: ++this.#nextKey,
@@ -198,7 +209,7 @@ export class BlameRunner {
       failed: false,
       hostFailed: false,
     };
-    return this.#launch(id, onWaiting, (waiting) => this.#go(state, id, waiting));
+    return this.#launch(id, onWaiting, shown, (waiting, shared) => this.#go(state, id, waiting, shared));
   }
 
   /** Walks on from where the result `key` stopped at the limit; the same result when it did not. */
@@ -207,9 +218,9 @@ export class BlameRunner {
     if (state?.result === undefined) return Promise.resolve(FAILED);
     if (!state.limited) return Promise.resolve(state.result);
     const id = `continue\u0000${key}`;
-    const running = this.#join(id, onWaiting);
+    const running = this.#join(id, onWaiting, true);
     if (running !== undefined) return running;
-    return this.#launch(id, onWaiting, (waiting) => this.#go(state, targetKey(state.target), waiting));
+    return this.#launch(id, onWaiting, true, (waiting, shared) => this.#go(state, targetKey(state.target), waiting, shared));
   }
 
   result(key: number): BlameResult | undefined {
@@ -255,12 +266,13 @@ export class BlameRunner {
   }
 
   /** The walk of this model generation going on for `id`, with `onWaiting` added to its listeners. */
-  #join(id: string, onWaiting: (() => void) | undefined): Promise<BlameResult | HistoryError> | undefined {
+  #join(id: string, onWaiting: (() => void) | undefined, shown: boolean): Promise<BlameResult | HistoryError> | undefined {
     const running = this.#inflight.get(id);
     if (running === undefined || running.modelGeneration !== this.model.generation()) return undefined;
+    if (shown) running.shared.shown = true;
     if (onWaiting !== undefined) {
       running.listeners.add(onWaiting);
-      if (running.waiting) callQuietly(onWaiting);
+      if (running.shared.waiting) callQuietly(onWaiting);
     }
     return running.walk;
   }
@@ -268,23 +280,17 @@ export class BlameRunner {
   #launch(
     id: string,
     onWaiting: (() => void) | undefined,
-    go: (waiting: (on: boolean) => void) => Promise<BlameResult | HistoryError>,
+    shown: boolean,
+    go: (waiting: (on: boolean) => void, shared: Readonly<Shared>) => Promise<BlameResult | HistoryError>,
   ): Promise<BlameResult | HistoryError> {
     const listeners = new Set<() => void>();
     if (onWaiting !== undefined) listeners.add(onWaiting);
-    const shared = { waiting: false };
+    const shared: Shared = { waiting: false, shown };
     const walk = go((on) => {
       shared.waiting = on;
       if (on) for (const listener of listeners) callQuietly(listener);
-    });
-    const entry: Inflight = {
-      walk,
-      modelGeneration: this.model.generation(),
-      listeners,
-      get waiting() {
-        return shared.waiting;
-      },
-    };
+    }, shared);
+    const entry: Inflight = { walk, modelGeneration: this.model.generation(), listeners, shared };
     this.#inflight.set(id, entry);
     const forget = () => {
       if (this.#inflight.get(id) === entry) this.#inflight.delete(id);
@@ -293,7 +299,7 @@ export class BlameRunner {
     return walk;
   }
 
-  async #go(state: State, id: string, waiting: (on: boolean) => void): Promise<BlameResult | HistoryError> {
+  async #go(state: State, id: string, waiting: (on: boolean) => void, shared: Readonly<Shared>): Promise<BlameResult | HistoryError> {
     const run: Run = {
       runnerGeneration: this.#generation,
       cleared: this.#cleared,
@@ -314,7 +320,7 @@ export class BlameRunner {
     if (typeof outcome === 'object') return outcome;
     state.limited = outcome === 'limit';
     state.result = this.#snapshot(state);
-    this.#store(state, id);
+    if (shared.shown || !state.hostFailed) this.#store(state, id);
     return state.result;
   }
 

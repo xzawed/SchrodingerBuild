@@ -37,6 +37,14 @@ test('a blame of a workspace file is behind once HEAD is another commit', () => 
   expect(isBehindHead(blame(false, HEAD), NEXT)).toBe(false);
 });
 
+test('a blame that shows a walk the host failed is walked again at the same HEAD', () => {
+  const blame = (workspace: boolean, hostFailed: boolean) => ({ workspace, target: { plainRel: 'a.txt', commit: HEAD }, result: { hostFailed } });
+  // The first walk, or "read older history": there were no other lines to keep.
+  expect(isBehindHead(blame(true, true), HEAD)).toBe(true);
+  expect(isBehindHead(blame(true, false), HEAD)).toBe(false);
+  expect(isBehindHead(blame(false, true), HEAD)).toBe(false);
+});
+
 test('a walk that the host failed leaves the lines shown, whether it started or not', () => {
   const result = (hostFailed: boolean): BlameResult => ({
     key: 1,
