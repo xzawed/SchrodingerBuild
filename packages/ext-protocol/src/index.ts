@@ -171,6 +171,7 @@ export const PING_DEADLINE_MS = 290_000;
 export const DEFAULT_IGNORED_MAX_BYTES = 1_048_576;
 export const MAX_IGNORED_MAX_BYTES = 100 * 1024 * 1024;
 
+export { END_STEP, NO_HOST_STEP, type StopResult, parseStopResult } from './end.js';
 export { noticeText } from './notice-text.js';
 
 export {
