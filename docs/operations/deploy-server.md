@@ -338,10 +338,14 @@ docker compose exec -T -e OLD="${OLD:?}" postgres sh -c 'psql -U "$POSTGRES_USER
 git fetch --tags
 git diff <지금 태그> <새 태그> -- .env.example docker-compose.yml
 git checkout <새 태그>
-docker compose up -d --build
+docker compose build --pull
+docker compose pull
+docker compose up -d
 curl http://127.0.0.1:8080/healthz
 docker compose logs server
 ```
+
+`--pull`과 `pull`은 Node와 PostgreSQL 이미지의 보안 수정까지 받는다. 올릴 릴리스가 없어도 가끔 그 세 줄을 돌린다([`image-updates.md`](image-updates.md) "서버와 데이터베이스 이미지 (운영자)").
 
 컨테이너를 바꾸는 몇 초 동안 서버가 답하지 않는다. `curl`이 실패하면 조금 뒤에 다시 한다. 270초를 넘기면 열려 있던 편집은 잠기고(내용은 임시본으로 남는다) `sbuild run`으로 돌던 앱은 멈춘다. `docker-compose.yml`을 직접 고쳤으면 `git checkout`이 거부할 수 있다. 고친 것을 `docker-compose.override.yml`로 옮긴다(4장).
 
