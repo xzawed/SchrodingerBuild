@@ -1103,11 +1103,13 @@ function onlyNumbers(value: unknown): boolean {
   return false;
 }
 
-test('the stop drain fits inside the UI 8 s WS.stop limit', () => {
-  // sbuild-ui's WS_STOP_TIMEOUT_MS (end-rules.ts); the workspace tests do not import the UI extension.
-  const UI_WS_STOP_TIMEOUT_MS = 8_000;
+// That it fits inside sbuild-ui's WS.stop limit is in packages/ext-ui/test/constants-agree.test.ts.
+test('the stop drain takes at most 6 s', () => {
   expect(STOP_DRAIN_TIMEOUT_MS).toBe(6_000);
-  expect(STOP_DRAIN_TIMEOUT_MS).toBeLessThan(UI_WS_STOP_TIMEOUT_MS);
+});
+
+test('the lock message says the seconds of the ping deadline', () => {
+  expect(LOCKED_MESSAGE).toContain(` ${PING_DEADLINE_MS / 1000}초 `);
 });
 
 test('takeStartArgs needs ignoredMaxBytes as an integer from 0 to the maximum, zeroing keys otherwise', () => {

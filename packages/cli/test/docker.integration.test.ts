@@ -121,7 +121,7 @@ describe.skipIf(!enabled)('sbuild build and run on docker', () => {
         interrupts: { on: () => undefined },
         stdout,
         stderr: process.stderr,
-        guardMount: async () => ({ kind: 'bind', source: guard }),
+        guardMount: async () => ({ source: guard }),
         helperImage: async () => (helperTag = await ensureHelperImage(systemDocker, join(dist, 'helper'), '0.0.0-test')),
         // The file esbuild.mjs writes, as main.ts passes it.
         seccompProfile: () => join(dist, SECCOMP_FILE),
@@ -215,7 +215,7 @@ async function testProject(
     interrupts: { on: () => undefined },
     stdout: new PassThrough(),
     stderr,
-    guardMount: async () => ({ kind: 'bind', source: guard }),
+    guardMount: async () => ({ source: guard }),
     helperImage: async () => (helperTag = await ensureHelperImage(systemDocker, join(dist, 'helper'), '0.0.0-test')),
     seccompProfile: () => join(dist, SECCOMP_FILE),
     hostOwner: runner,

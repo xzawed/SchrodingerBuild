@@ -84,7 +84,7 @@ const DOTNET_TEST = 'nifty.nifty-dotnet';
 
 export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
   go: {
-    pickerDescription: 'Go 1.24 + gopls',
+    pickerDescription: 'Go 1.27 + gopls',
     caches: { 'go-modules': '/root/go/pkg/mod' },
     settingPrefixes: ['go.'],
     settings: {
