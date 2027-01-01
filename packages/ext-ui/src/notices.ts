@@ -1,5 +1,7 @@
 import { ApiError, NetworkError } from '@sbuild/edit-client';
 import type { EndCounts } from './state-keys.js';
+import { changesLeft } from './status.js';
+import type { WriteOutView } from './write-out.js';
 
 export type EndSessionReason =
   | 'stopped'
@@ -47,6 +49,12 @@ export function endNotice(reason: EndSessionReason, counts: EndCounts = { kept: 
 
 export function endNoticeLevel(reason: EndSessionReason, counts?: EndCounts): 'info' | 'warn' {
   return reason === 'stopped' && (counts === undefined || counts.lost === 0) ? 'info' : 'warn';
+}
+
+/** The notice of a stop that first writes what is left (write-out.ts). */
+export function writeOutNotice(view: WriteOutView): string {
+  if (view.kind === 'stuck') return `SchrodingerBuild: 남은 변경 ${view.left}개를 저장소에 쓰지 못하고 있습니다. 작업 공간 알림을 확인하세요.`;
+  return `SchrodingerBuild: ${changesLeft(view.kind === 'writing' ? view.left : undefined)} 저장소에 쓰는 중입니다. 다 쓰면 편집을 끝냅니다.`;
 }
 
 /** A container that went without the end flow: removed from here, or (`gone`) it had stopped by itself. Undefined: nothing to say. */
