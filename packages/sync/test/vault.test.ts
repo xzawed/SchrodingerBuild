@@ -74,13 +74,17 @@ async function vaulted(
     fs?: SyncFs;
     keys?: KeyRing;
     destroyedVersions?: number[];
+    now?: () => Date;
   } = {},
 ) {
   const t = opts.t ?? (await tmpTriple());
   const keys = opts.keys ?? makeKeys();
   if (opts.gitignore !== undefined) await putPlain(t.ws, '.gitignore', opts.gitignore);
   const skipped: Array<[VaultSkipReason, string]> = [];
-  const { engine, issues } = startEngine(t, keys, opts.fs === undefined ? {} : { fs: opts.fs });
+  const { engine, issues } = startEngine(t, keys, {
+    ...(opts.fs === undefined ? {} : { fs: opts.fs }),
+    ...(opts.now === undefined ? {} : { now: opts.now }),
+  });
   await engine.initialLoad();
   engine.enableVault(vaultConfig(t, { onSkipped: (reason, rel) => skipped.push([reason, rel]), ...opts.config }));
   const restored = await engine.restoreVault(
@@ -510,11 +514,13 @@ test('a synced file in an ignored folder stays synced when its folder is moved a
   expect(await recordText(t, keys, `${moved}/${folder}/gen/new.txt`)).toBe('new\n');
 });
 
-test('a rule anchored to a folder still applies when it was moved away inside a folder that is moved away later', async () => {
-  const { t, keys, engine, issues } = await vaulted({ gitignore: '/app/sub/.env\n' });
-  await touch(engine, t, 'app/sub/a.js', 'a\n');
-  await touch(engine, t, 'app/sub/.env', 'A=1\n');
-  for (const folder of ['app/sub', 'app']) {
+// The long name is cut in the copy's name, which then does not tell it any more.
+for (const sub of ['sub', 'n'.repeat(130)]) {
+test(`a rule anchored to a folder still applies when it was moved away inside a folder that is moved away later (${sub.length} characters)`, async () => {
+  const { t, keys, engine, issues } = await vaulted({ gitignore: `/app/${sub}/.env\n` });
+  await touch(engine, t, `app/${sub}/a.js`, 'a\n');
+  await touch(engine, t, `app/${sub}/.env`, 'A=1\n');
+  for (const folder of [`app/${sub}`, 'app']) {
     const repoRel = encryptPath(keys.nameKey, folder);
     await fsp.rm(join(t.repo, repoRel), { recursive: true });
     await putCipher(t.repo, keys, folder, 'theirs\n');
@@ -524,11 +530,47 @@ test('a rule anchored to a folder still applies when it was moved away inside a 
   // Drops the records of the old paths, as the watcher's events would.
   await engine.fullRescan();
 
-  expect(issues.map(({ plainRel }) => plainRel)).toEqual(['app/sub', 'app']);
+  expect(issues.map(({ plainRel }) => plainRel)).toEqual([`app/${sub}`, 'app']);
   const outer = (await fsp.readdir(t.ws)).find((name) => name.includes('.sbuild-conflict-'))!;
   const inner = (await fsp.readdir(join(t.ws, outer))).find((name) => name.includes('.sbuild-conflict-'))!;
   const inRepo = (await listTree(t.repo)).map((rel) => decryptPath(keys.nameKey, rel)).sort();
-  expect(inRepo).toEqual(['.gitignore', 'app', `${outer}/sub`, `${outer}/${inner}/a.js`].sort());
+  expect(inRepo).toEqual(['.gitignore', 'app', `${outer}/${sub}`, `${outer}/${inner}/a.js`].sort());
+  expect(await records(t)).toEqual([vaultFileName(keys.nameKey, `${outer}/${inner}/.env`)]);
+});
+}
+
+test('a conflict copy name that is free again and used again counts as the newest move', async () => {
+  const sub = 'n'.repeat(130);
+  const now = () => new Date('2027-01-01T01:02:03Z');
+  const { t, keys, engine, issues } = await vaulted({ gitignore: `/app/${sub}/.env\n/app/first.log\n`, now });
+  const replaced = async (folder: string) => {
+    const repoRel = encryptPath(keys.nameKey, folder);
+    await fsp.rm(join(t.repo, repoRel), { recursive: true });
+    await putCipher(t.repo, keys, folder, 'theirs\n');
+    engine.enqueueRepo(repoRel);
+    await engine.idle();
+  };
+  const outer = 'app.sbuild-conflict-20270101T010203Z';
+  await touch(engine, t, 'app/first.js', 'first\n');
+  // Only in the workspace, or the folder would give way to the file without a copy.
+  await touch(engine, t, 'app/first.log', 'first\n');
+  await replaced('app');
+  // The user removes both and makes the folder again within the same second.
+  for (const rel of [outer, 'app']) {
+    await fsp.rm(join(t.ws, rel), { recursive: true });
+    engine.enqueueWorkspace(rel);
+    await engine.idle();
+  }
+  await touch(engine, t, `app/${sub}/a.js`, 'a\n');
+  await touch(engine, t, `app/${sub}/.env`, 'A=1\n');
+  await replaced(`app/${sub}`);
+  await replaced('app');
+  await engine.fullRescan();
+
+  expect(issues.map(({ plainRel }) => plainRel)).toEqual(['app', `app/${sub}`, 'app']);
+  const inner = (await fsp.readdir(join(t.ws, outer))).find((name) => name.includes('.sbuild-conflict-'))!;
+  const inRepo = (await listTree(t.repo)).map((rel) => decryptPath(keys.nameKey, rel)).sort();
+  expect(inRepo).toEqual(['.gitignore', 'app', `${outer}/${sub}`, `${outer}/${inner}/a.js`].sort());
   expect(await records(t)).toEqual([vaultFileName(keys.nameKey, `${outer}/${inner}/.env`)]);
 });
 

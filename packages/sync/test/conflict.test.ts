@@ -195,6 +195,7 @@ test('a save of the very content that is being pulled makes no conflict copy', a
   const { pair, keys, repoRel, engine, issues } = await syncedFile('x.txt', 'base\n', { fs: hooks.fs });
   await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
   hooks.after('writeFile', tempIn(pair.ws), () => fsp.writeFile(join(pair.ws, 'x.txt'), 'theirs\n'));
+  const { workspaceWrites } = engine.stats();
 
   engine.enqueueRepo(repoRel);
   await engine.idle();
@@ -202,7 +203,8 @@ test('a save of the very content that is being pulled makes no conflict copy', a
   expect(hooks.fired()).toBe(true);
   expect(await listTree(pair.ws)).toEqual(['x.txt']);
   expect(issues).toEqual([]);
-  expect(engine.stats()).toMatchObject({ conflicts: 0, repoWrites: 0 });
+  // The user's own save stays in place: it is not written over, not even with the same bytes.
+  expect(engine.stats()).toMatchObject({ conflicts: 0, repoWrites: 0, workspaceWrites });
   await expectNoTemps(pair);
 });
 

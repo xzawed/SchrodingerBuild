@@ -550,12 +550,13 @@ test('a folder moved aside before its files were sent is still judged by what wa
 
 test('the record holds no plaintext name, no text and no key', async () => {
   const b = await synced({ 'secret-name.txt': 'secret-text\n', 'secret-dir/inner.txt': 'x\n' });
-  await putPlain(b.ws, 'secret-name.txt', 'mine\n');
-  await putCipher(b.repo, b.keys, 'secret-name.txt', 'theirs\n');
+  await putPlain(b.ws, 'secret-name.txt', 'my-words\n');
+  await putCipher(b.repo, b.keys, 'secret-name.txt', 'their-words\n');
   await (await run(b)).engine.dispose();
   const text = await readText(await recordPath(b));
   expect(text.split('\n').length).toBeGreaterThan(4);
-  for (const word of ['secret', 'inner', 'dir', 'conflict', 'mine', 'theirs']) expect(text).not.toContain(word);
+  // Each with a character no encrypted name has: a short word alone can turn up in one by chance.
+  for (const word of ['secret-', '-dir', 'inner.', 'conflict-', 'my-words', 'their-words']) expect(text).not.toContain(word);
   for (const key of [b.keys.nameKey, b.keys.active.key]) {
     for (const form of ['hex', 'base64', 'base64url'] as const) expect(text).not.toContain(key.toString(form));
   }
