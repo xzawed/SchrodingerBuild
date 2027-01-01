@@ -13,6 +13,7 @@ import {
   END_WRITE_TIMEOUT_MS,
   asksWorkspaceToFinish,
   confirmedGone,
+  countsToSay,
   dropsSessionRecord,
   endCounts,
   endStateWrites,
@@ -29,7 +30,7 @@ import { safeErrorName, type EndSessionReason } from './notices.js';
 import { BUTTONS } from './prompt-ids.js';
 import { cleanupIfGoneWithin } from './repo-apply.js';
 import { updateTogether } from './state-batch.js';
-import type { ActiveRecord, CloneTrust } from './state-keys.js';
+import { noticeCountsKey, parseEndCounts, type ActiveRecord, type CloneTrust } from './state-keys.js';
 
 const MAX_CLOSE_ROUNDS = 200;
 
@@ -211,7 +212,10 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   // The only global state write of the end flow, once the slow work and the prompt are done (endStateWrites). The
   // record, with the clone baseline, stays until then: if the editor dies during the scan or the prompt, the next
   // start still compares against it (M3-B design 5.12).
-  const counts = endCounts({ syncStarted: record.syncStarted === true, reason, result });
+  const counts = countsToSay(
+    parseEndCounts(ctx.ext.globalState.get(noticeCountsKey(record.clonePath))),
+    endCounts({ syncStarted: record.syncStarted === true, reason, result }),
+  );
   const writeState = async (clone: CloneTrust) => {
     if (dropsSessionRecord(decision)) ctx.onRecordDropped?.();
     await updateTogether(

@@ -102,6 +102,7 @@ import {
   parseCloneTrust,
   type CloneTrust,
   normalizeClonePath,
+  endUnconfirmed,
   noticeCountsKey,
   noticeKey,
   parseActiveRecord,
@@ -340,7 +341,7 @@ function warnForeignAtStart(ctx: UiContext, count: number, baseline: 'kept' | 'a
 }
 
 function sayLeftover(ctx: UiContext, id: MessageId, record: ActiveRecord | undefined, how: 'removed' | 'gone'): void {
-  const notice = leftoverNotice({ syncStarted: record?.syncStarted === true, how });
+  const notice = leftoverNotice({ unconfirmed: endUnconfirmed(record), how });
   if (notice !== undefined) void (notice.level === 'info' ? info : warn)(ctx, id, notice.text);
 }
 
@@ -1059,7 +1060,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         // untrusted, and its baseline is kept (keptBaseline).
         const stored = cloneTrustFor(parseCloneTrust(ctx.ext.globalState.get(cloneTrustKey(cloneId))), root);
         // Nothing else will say it: the record of this start takes that one's place.
-        leftUnconfirmed = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)))?.syncStarted === true;
+        leftUnconfirmed = endUnconfirmed(parseActiveRecord(ctx.ext.globalState.get(activeKey(name))));
         const leftover = await removeCloneContainers(cloneId);
         if (leftover.removed > 0 || !leftover.gone) ctx.log(`leftover containers: ${leftover.removed} removed, gone=${leftover.gone}`);
         // M7 design 5.8: no unchecked bytes left in the outbox and no host temp file in the clone before this session.
