@@ -475,23 +475,15 @@ export class GitModel {
   }
 
   /**
-   * Staged entries of the shown state whose names did not decrypt or repeated a listed path: they would be committed
-   * without being shown, so the container window does not commit (design 5.8, Task 6).
-   */
-  stagedHidden(): number {
-    return this.stagedHiddenCount;
-  }
-
-  /**
    * The shown state's values a commit is checked against (design 5.8), never those of a newer state still pairing:
-   * its staged rows (every staged entry, shown or not) and how many of them are not shown.
+   * its staged rows (every staged entry, shown or not) and how many of them are not shown. Those, whose names did not
+   * decrypt or repeated a listed path, would be committed without being shown, so the container window does not commit.
    */
   commitView(): CommitView {
     let conflicts = 0;
     for (const item of this.list) if (item.group === 'conflicts') conflicts++;
     return {
       available: this.available,
-      seq: this.shownSeq ?? 0,
       operation: this.operation,
       truncated: this.truncated,
       conflicts,

@@ -38,8 +38,9 @@ export const MAX_REF_CHARS = 1024;
 export const MAX_PARENTS = 256;
 
 export type HistoryUnavailableReason = GitUnavailableReason | 'partial-clone-old-git';
+/** `not-ready`: the session's first git state is still to come (M9 5.3). */
 export type HistoryFailure =
-  | { ok: false; reason: 'no-session' | 'bad-args' | 'unknown-commit' | 'busy' | 'failed' }
+  | { ok: false; reason: 'no-session' | 'not-ready' | 'bad-args' | 'unknown-commit' | 'busy' | 'failed' }
   | { ok: false; reason: 'unavailable'; why: HistoryUnavailableReason };
 
 export type RefKind = 'branch' | 'remote' | 'tag';
@@ -206,6 +207,7 @@ function guarded<T>(parse: (raw: unknown) => T | undefined): (raw: unknown) => T
 
 const FAILURE_REASONS: Record<Exclude<HistoryFailure['reason'], 'unavailable'>, true> = {
   'no-session': true,
+  'not-ready': true,
   'bad-args': true,
   'unknown-commit': true,
   busy: true,

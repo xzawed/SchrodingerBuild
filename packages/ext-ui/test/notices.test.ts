@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import { ApiError, NetworkError } from '@sbuild/edit-client';
 import { END_REASONS, endNotice, failureSummary, forwardingEndReason, isEndSessionReason, loginErrorNotice } from '../src/notices.js';
+import runFlags from '../src/run-flags.json';
 
 const api = (code: string, status = 401) => new ApiError('login', status, code);
 
@@ -83,6 +84,9 @@ test('a check without an answer ends the session with its own notice', () => {
   expect(forwardingEndReason('failed')).toBe('forwarding_unchecked');
   expect(isEndSessionReason('forwarding_unchecked')).toBe(true);
   expect(endNotice('forwarding_unchecked')).toContain('편집을 다시 시작하세요. 직접 만든 이미지를 쓴다면 이미지를 다시 만든 뒤 시작하세요.');
+  // Nor is there an answer while the container is at its limit on tasks.
+  const limit = runFlags[runFlags.indexOf('--pids-limit') + 1];
+  expect(endNotice('forwarding_unchecked')).toContain(`컨테이너 안 프로세스와 스레드가 한도(${limit}개)에 닿아도 확인하지 못합니다.`);
 });
 
 // Agent host forwarding plan, Task 3: no editor version ends a session any more (PR #147's editor_forwarding).

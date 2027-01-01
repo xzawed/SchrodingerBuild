@@ -5,12 +5,13 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { decryptFile, encryptPath, zeroize } from '@sbuild/crypto';
+import { decryptFile, encryptFile, encryptPath, zeroize } from '@sbuild/crypto';
 import {
   DEFAULT_IGNORED_MAX_BYTES,
   MAX_DESTROYED_VERSIONS,
   MAX_IGNORED_MAX_BYTES,
   MAX_PROJECT_CONFIG_BYTES,
+  OUTBOX_ROOT,
   PING_DEADLINE_MS,
   encodeAddKeysArgs,
   encodeStartArgs,
@@ -24,7 +25,6 @@ import {
   type GitObjectRead,
   ImportTargetNotEmptyError,
   ImportTooLargeError,
-  type ImportLimits,
   type ImportResult,
   KeyRing,
   LongJobInterruptedError,
@@ -46,6 +46,7 @@ import {
   DRAFTS_RESTORE_FAILED_MESSAGE,
   VAULT_RESTORE_FAILED_MESSAGE,
   type EngineLike,
+  ISSUE_QUIET_MS,
   IssueReporter,
   LOCKED_MESSAGE,
   PingDeadline,
@@ -116,7 +117,7 @@ function fakeEngine(log: string[] = [], name = 'e') {
   return {
     rekeyRepo: vi.fn(async (): Promise<RepoRekeyResult> => ({ ...REKEY_RESULT })),
     importFrom: vi.fn(
-      async (_sourceRoot: string, _limits?: ImportLimits): Promise<ImportResult> => ({ files: 0, bytes: 0, ignored: 0, skipped: 0 }),
+      async (_sourceRoot: string): Promise<ImportResult> => ({ files: 0, bytes: 0, ignored: 0, skipped: 0 }),
     ),
     interruptLong: vi.fn(() => {
       log.push(`interrupt:${name}`);
@@ -202,6 +203,9 @@ interface FakeControllerOptions {
   createRepoWriter?: () => RepoWriter;
 }
 
+/** For the controllers over fake engines, which write nothing. */
+const NO_WRITER: RepoWriter = { apply: async () => [], removeTemps: async () => 0 };
+
 /** A controller over fake engines that records every KeyRing it was given. */
 async function fakeController(opts: FakeControllerOptions = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'sbuild-fake-'));
@@ -242,7 +246,7 @@ async function fakeController(opts: FakeControllerOptions = {}) {
     onGitChange: opts.onGitChange,
     onHistoryChange: opts.onHistoryChange,
     outboxRoot: join(dir, 'outbox'),
-    ...(opts.createRepoWriter === undefined ? {} : { createRepoWriter: opts.createRepoWriter }),
+    createRepoWriter: opts.createRepoWriter ?? (() => NO_WRITER),
   });
   return {
     ctl,
@@ -329,8 +333,8 @@ test('issue reporter shows each issue once and counts them; repo issues never in
   const shown: string[] = [];
   const reporter = new IssueReporter((message) => shown.push(message));
 
-  reporter.report({ code: 'CONFLICT', plainRel: 'src/main.go' });
-  reporter.report({ code: 'CONFLICT', plainRel: 'src/main.go' });
+  reporter.report({ code: 'NAME_TOO_LONG', plainRel: 'src/main.go' });
+  reporter.report({ code: 'NAME_TOO_LONG', plainRel: 'src/main.go' });
   reporter.report({ code: 'TAMPERED', repoRel: 'AbCdEf/GhIj' });
   reporter.report({ code: 'TAMPERED', repoRel: 'AbCdEf/GhIj' });
   reporter.report({ code: 'WRONG_PROJECT', repoRel: 'XyZ', plainRel: 'secret/plan.txt' });
@@ -353,6 +357,116 @@ test('issue reporter shows each issue once and counts them; repo issues never in
   sameRepoPathOtherPlain.report({ code: 'NOT_ENCRYPTED', repoRel: 'a', plainRel: 'one' });
   sameRepoPathOtherPlain.report({ code: 'NOT_ENCRYPTED', repoRel: 'a', plainRel: 'two' });
   expect(sameRepoPathOtherPlain.count).toBe(1);
+});
+
+test('every conflict is shown and counted, also one on a path that had a conflict before', () => {
+  const shown: string[] = [];
+  const reporter = new IssueReporter((message) => shown.push(message));
+
+  for (const plainRel of ['a.go', 'a.go', 'b.go', 'a.go', 'a.go']) reporter.report({ code: 'CONFLICT', plainRel });
+
+  expect(reporter.count).toBe(5);
+  expect(shown.map((message) => /\w\.go/.exec(message)?.[0])).toEqual(['a.go', 'a.go', 'b.go', 'a.go', 'a.go']);
+});
+
+test('after three notices of a code the rest come as one line with their number, once it is quiet', () => {
+  vi.useFakeTimers();
+  const shown: string[] = [];
+  const reporter = new IssueReporter((message) => shown.push(message));
+  const files = (from: number, to: number) => {
+    for (let i = from; i < to; i++) reporter.report({ code: 'NOT_ENCRYPTED', repoRel: `enc${i}`, plainRel: `secret${i}.txt` });
+  };
+
+  files(0, 3000);
+  expect(reporter.count).toBe(3000);
+  expect(shown).toHaveLength(3);
+  for (const i of [0, 1, 2]) expect(shown[i]).toContain(`enc${i}:`);
+
+  vi.advanceTimersByTime(ISSUE_QUIET_MS - 1);
+  // Not quiet yet: the wait starts again.
+  files(3000, 3001);
+  vi.advanceTimersByTime(ISSUE_QUIET_MS - 1);
+  expect(shown).toHaveLength(3);
+  vi.advanceTimersByTime(1);
+  expect(shown.slice(3)).toEqual([
+    'SchrodingerBuild: 이 밖에 저장소 쪽 2998개: 암호화되지 않은 파일이라 작업 공간으로 가져오지 않았습니다. ' + shown[0].slice(shown[0].indexOf('저장소 파일은')),
+  ]);
+
+  // Known ones change nothing; new ones update the line.
+  files(0, 3001);
+  expect(vi.getTimerCount()).toBe(0);
+  files(3001, 3003);
+  vi.advanceTimersByTime(ISSUE_QUIET_MS);
+  expect(shown).toHaveLength(5);
+  expect(shown[4]).toContain('이 밖에 저장소 쪽 3000개:');
+  expect(reporter.count).toBe(3003);
+  for (const message of shown) expect(message).not.toContain('secret');
+});
+
+test('each code has its own notices and its own line', () => {
+  vi.useFakeTimers();
+  const shown: string[] = [];
+  const reporter = new IssueReporter((message) => shown.push(message));
+
+  for (let i = 0; i < 5; i++) reporter.report({ code: 'NOT_ENCRYPTED', repoRel: `enc${i}` });
+  for (let i = 0; i < 4; i++) reporter.report({ code: 'UNSUPPORTED_VERSION', repoRel: `enc${i}` });
+  reporter.report({ code: 'WRONG_PROJECT', repoRel: 'enc' });
+  expect(shown).toHaveLength(7);
+
+  vi.advanceTimersByTime(ISSUE_QUIET_MS);
+  expect(shown).toHaveLength(9);
+  expect(shown[7]).toMatch(/이 밖에 저장소 쪽 2개: 암호화되지 않은/);
+  expect(shown[8]).toMatch(/이 밖에 저장소 쪽 1개: 이 확장이 모르는/);
+  for (const message of shown.slice(7)) expect(message).not.toContain('enc');
+});
+
+test('issues of the workspace side are counted apart from the repo side of their code, and ten of them are named', () => {
+  vi.useFakeTimers();
+  for (const code of ['IO_ERROR', 'UNSUPPORTED_ENTRY', 'NAME_TOO_LONG', 'INVALID_NAME'] as const) {
+    const shown: string[] = [];
+    const reporter = new IssueReporter((message) => shown.push(message));
+    for (let i = 0; i < 5; i++) reporter.report({ code, repoRel: `enc${i}` });
+    expect(shown, code).toHaveLength(3);
+    for (let i = 0; i < 12; i++) reporter.report({ code, plainRel: `mine${i}` });
+    expect(shown.slice(3).map((message) => /mine\d+(?=:)/.exec(message)?.[0]), code).toEqual(Array.from({ length: 10 }, (_, i) => `mine${i}`));
+
+    vi.advanceTimersByTime(ISSUE_QUIET_MS);
+    expect(shown, code).toHaveLength(15);
+    expect(shown[13]).toMatch(/^SchrodingerBuild: 이 밖에 저장소 쪽 2개: /);
+    expect(shown[14]).toMatch(/^SchrodingerBuild: 이 밖에 작업 공간 쪽 2개: /);
+    for (const message of shown.slice(13)) expect(message).not.toMatch(/enc|mine/);
+    expect(reporter.count).toBe(17);
+  }
+});
+
+test('conflicts and damaged files are shown one by one up to ten, then as one line too', () => {
+  vi.useFakeTimers();
+  for (const code of ['CONFLICT', 'TAMPERED'] as const) {
+    const shown: string[] = [];
+    const reporter = new IssueReporter((message) => shown.push(message));
+    for (let i = 0; i < 12; i++) reporter.report(code === 'CONFLICT' ? { code, plainRel: 'a.go' } : { code, repoRel: `enc${i}` });
+
+    expect(shown, code).toHaveLength(10);
+    vi.advanceTimersByTime(ISSUE_QUIET_MS);
+    expect(shown, code).toHaveLength(11);
+    expect(shown[10]).toContain(code === 'CONFLICT' ? '이 밖에 작업 공간 쪽 2개:' : '이 밖에 저장소 쪽 2개:');
+    expect(reporter.count).toBe(12);
+  }
+});
+
+test('a disposed issue reporter shows no line any more', () => {
+  vi.useFakeTimers();
+  const shown: string[] = [];
+  const reporter = new IssueReporter((message) => shown.push(message));
+  for (let i = 0; i < 5; i++) reporter.report({ code: 'NOT_ENCRYPTED', repoRel: `enc${i}` });
+
+  reporter.dispose();
+  expect(vi.getTimerCount()).toBe(0);
+  reporter.report({ code: 'NOT_ENCRYPTED', repoRel: 'late' });
+  expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(10 * ISSUE_QUIET_MS);
+  expect(shown).toHaveLength(3);
+  expect(reporter.count).toBe(6);
 });
 
 test('a repo file in a newer format asks for an extension update and never names the plaintext path', () => {
@@ -598,7 +712,8 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
     showWarning: (message) => shown.push(message),
     showInfo: () => {},
     aliveFile: join(dir, 'alive'),
-    rootExists: () => false,
+    rootExists: (path) => path === OUTBOX_ROOT,
+    createRepoWriter: () => NO_WRITER,
   });
 
   const nameKey = new Uint8Array(32).fill(1);
@@ -710,7 +825,8 @@ test('controller locks after the ping deadline: keys zeroed, warning shown, aliv
     showInfo: () => {},
     aliveFile: alive,
     now: () => now,
-    rootExists: () => false,
+    rootExists: (path) => path === OUTBOX_ROOT,
+    createRepoWriter: () => NO_WRITER,
   });
   await ctl.start(startArgs(1));
 
@@ -807,6 +923,20 @@ test('fullRescan runs every 120 s while editing and the timers are cleared at st
   expect(engine.fullRescan).toHaveBeenCalledTimes(3);
   expect(ctl.locked).toBe(false);
   expect(shown).not.toContain(LOCKED_MESSAGE);
+});
+
+test('a waiting issue line ends with the session', async () => {
+  vi.useFakeTimers();
+  const { ctl, createEngine, shown } = await fakeController({ now: () => 0 });
+  await ctl.start(startArgs());
+  const { onIssue } = createEngine.mock.calls[0][0];
+  for (let i = 0; i < 5; i++) onIssue({ code: 'NOT_ENCRYPTED', repoRel: `enc${i}` });
+  const before = shown.length;
+
+  await ctl.stop();
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(10 * ISSUE_QUIET_MS);
+  expect(shown).toHaveLength(before);
 });
 
 test('a second start stops the first session and zeroes its keys before loading the new one', async () => {
@@ -978,11 +1108,9 @@ function onlyNumbers(value: unknown): boolean {
   return false;
 }
 
-test('the stop drain fits inside the UI 8 s WS.stop limit', () => {
-  // sbuild-ui's WS_STOP_TIMEOUT_MS (end-rules.ts); the workspace tests do not import the UI extension.
-  const UI_WS_STOP_TIMEOUT_MS = 8_000;
+// That it fits inside sbuild-ui's WS.stop limit is in packages/ext-ui/test/constants-agree.test.ts.
+test('the stop drain takes at most 6 s', () => {
   expect(STOP_DRAIN_TIMEOUT_MS).toBe(6_000);
-  expect(STOP_DRAIN_TIMEOUT_MS).toBeLessThan(UI_WS_STOP_TIMEOUT_MS);
 });
 
 test('takeStartArgs needs ignoredMaxBytes as an integer from 0 to the maximum, zeroing keys otherwise', () => {
@@ -1053,9 +1181,8 @@ test('a missing /ignored or /drafts turns that feature off with one warning and 
   await noDrafts.ctl.stop();
 });
 
-test('a session with a repo writer does not start without the outbox folder', async () => {
-  const writer: RepoWriter = { apply: async () => [], removeTemps: async () => 0 };
-  const createRepoWriter = vi.fn(() => writer);
+test('a session does not start without the outbox folder', async () => {
+  const createRepoWriter = vi.fn(() => NO_WRITER);
   const c = await fakeController({ createRepoWriter, rootExists: (p) => !p.endsWith('outbox') });
   const args = startArgs();
   const dispose = vi.spyOn(KeyRing.prototype, 'dispose');
@@ -1073,26 +1200,13 @@ test('a session with a repo writer does not start without the outbox folder', as
   expect(isZero(args[1]) && isZero(args[2])).toBe(true);
 });
 
-test('a session with a repo writer hands it and the batch limits to the engine', async () => {
-  const writer: RepoWriter = { apply: async () => [], removeTemps: async () => 0 };
-  const c = await fakeController({ createRepoWriter: () => writer });
+test('a session hands its repo writer and the batch limits to the engine', async () => {
+  const c = await fakeController({ createRepoWriter: () => NO_WRITER });
   await c.ctl.start(startArgs());
   const opts = c.createEngine.mock.calls[0][0];
-  expect(opts.repoWriter).toBe(writer);
+  expect(opts.repoWriter).toBe(NO_WRITER);
   expect(opts.batch).toEqual({ maxOps: REPO_BATCH_OPS, maxBytes: REPO_BATCH_BYTES });
   expect(c.shown).toEqual([]);
-  await c.ctl.stop();
-});
-
-test('a session without a repo writer starts as before', async () => {
-  const asked: string[] = [];
-  const c = await fakeController({ rootExists: (p) => (asked.push(p), true) });
-  await c.ctl.start(startArgs());
-  const opts = c.createEngine.mock.calls[0][0];
-  expect(opts.repoWriter).toBeUndefined();
-  expect(opts.batch).toBeUndefined();
-  expect(asked.some((p) => p.endsWith('outbox'))).toBe(false);
-  expect(c.ctl.active).toBe(true);
   await c.ctl.stop();
 });
 
@@ -1292,6 +1406,8 @@ test('real engine: a draft saved before stop comes back in place at the next sta
       workspaceRoot: ws,
       draftsRoot: drafts,
       ignoredRoot: ignored,
+      outboxRoot: root,
+      createRepoWriter: () => directRepoWriter(nodeFs, repo),
     });
 
   const first = controller(join(root, 'ws1'));
@@ -1323,7 +1439,7 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
 
   /** `ws`: a workspace that is already in use (window reload); without it the session gets a new, empty one. */
   const session = async (
-    opts: { ws?: string; engine?: (o: SyncEngineOptions) => EngineLike; writer?: RepoWriter; yml?: string; rescanIntervalMs?: number } = {},
+    opts: { ws?: string; engine?: (o: SyncEngineOptions) => EngineLike; writer?: RepoWriter; yml?: string; rescanIntervalMs?: number; record?: string } = {},
   ) => {
     const ws = opts.ws ?? join(root, `ws${++made}`);
     await mkdir(ws, { recursive: true });
@@ -1340,7 +1456,8 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
       outboxRoot: root,
       readProjectConfig: async () => opts.yml,
       rescanIntervalMs: opts.rescanIntervalMs,
-      ...(opts.writer === undefined ? {} : { createRepoWriter: () => opts.writer! }),
+      ...(opts.record === undefined ? {} : { recordRoot: opts.record }),
+      createRepoWriter: () => opts.writer ?? directRepoWriter(nodeFs, repo),
     });
     return { ctl, ws };
   };
@@ -1351,6 +1468,13 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
     const { plaintext } = decryptFile({ data: await readFile(path), relPath: plainRel, getKey: () => Buffer.alloc(32, 2) });
     return plaintext.toString('utf8');
   };
+  /** Host git: a pulled file, and one the pull deleted. */
+  const putClone = (plainRel: string, text: string) =>
+    writeFile(
+      join(repo, encryptPath(nameKey, plainRel)),
+      encryptFile({ key: Buffer.alloc(32, 2), projectId: PROJECT, dekVersion: 1, relPath: plainRel, plaintext: Buffer.from(text) }),
+    );
+  const removeClone = (plainRel: string) => rm(join(repo, encryptPath(nameKey, plainRel)));
   const draftNames = () => readdir(drafts);
   /** A writer to the clone that answers with `answer`, or writes when that gives nothing. */
   const writer = (answer: (w: RepoWrite) => RepoWriteResult | undefined | Promise<RepoWriteResult | undefined>): RepoWriter => {
@@ -1381,11 +1505,46 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
     }
     keys.dispose();
   };
-  return { ignored, session, writer, cloneText, draftNames, saveDrafts, repoRel: (rel: string) => encryptPath(nameKey, rel) };
+  return { root, ignored, session, writer, cloneText, putClone, removeClone, draftNames, saveDrafts, repoRel: (rel: string) => encryptPath(nameKey, rel) };
 }
 
 /** For the tests that run three or four sessions with real files: a loaded PC took over 5 s. */
 const REAL_SESSIONS_MS = 30_000;
+
+test('real engine: after a window reload the files nobody edited follow the repo, and deleted ones stay deleted', async () => {
+  const clone = await realClone({ 'a.txt': 'a', 'b.txt': 'b', 'c.txt': 'c', 'd.txt': 'd' });
+  const record = join(clone.root, 'record');
+  const first = await clone.session({ record });
+  await first.ctl.start(startArgs(1));
+  await first.ctl.stop();
+
+  // Between the two extension hosts: the host pulls a change and a deletion, and the user edits one file and deletes one.
+  await clone.putClone('a.txt', 'pulled');
+  await clone.removeClone('b.txt');
+  await writeFile(join(first.ws, 'c.txt'), 'edited');
+  await rm(join(first.ws, 'd.txt'));
+
+  const second = await clone.session({ ws: first.ws, record });
+  const result = await second.ctl.start(startArgs(1));
+  expect(result.issues).toBe(0);
+  expect(onlyNumbers(result)).toBe(true);
+  expect((await readdir(first.ws)).sort()).toEqual(['a.txt', 'c.txt']);
+  expect(await readFile(join(first.ws, 'a.txt'), 'utf8')).toBe('pulled');
+  expect(await clone.cloneText('c.txt')).toBe('edited');
+  expect(await clone.cloneText('b.txt')).toBeUndefined();
+  expect(await clone.cloneText('d.txt')).toBeUndefined();
+  await second.ctl.stop();
+});
+
+test('without a record folder the engine is not told of one', async () => {
+  const seen: SyncEngineOptions[] = [];
+  const { ctl, createEngine } = await fakeController();
+  await ctl.start(startArgs(1));
+  seen.push(...createEngine.mock.calls.map(([o]) => o));
+  await ctl.stop();
+  expect(seen).toHaveLength(1);
+  expect('recordDir' in seen[0]).toBe(false);
+});
 
 const draftCopies = async (ws: string) => (await readdir(ws)).filter((name) => name.includes('.sbuild-draft-'));
 
@@ -1638,6 +1797,8 @@ test('real engine: started again on the same workspace, ignored files go on bein
       workspaceRoot: ws,
       draftsRoot: drafts,
       ignoredRoot: ignored,
+      outboxRoot: root,
+      createRepoWriter: () => directRepoWriter(nodeFs, repo),
     });
 
   const first = controller(used);
@@ -2345,7 +2506,8 @@ test('real engine: a version destroyed at start is unavailable from the initial 
       aliveFile: join(root, 'alive'),
       repoRoot: repo,
       workspaceRoot: ws,
-      rootExists: () => false,
+      rootExists: (path) => path === OUTBOX_ROOT,
+      createRepoWriter: () => directRepoWriter(nodeFs, repo),
       git: host,
     });
   const v2Start = (destroyedVersions: number[]) =>

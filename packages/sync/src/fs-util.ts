@@ -63,17 +63,25 @@ export function isRetryable(err: unknown): boolean {
  * `flush`: the data reaches the disk before the rename, so a power loss does not leave an empty or partly written
  * file under the final name. For the records on the host's disk (drafts, vault); the workspace is a tmpfs. It is
  * `writeFile`'s own option because the engine's guard covers `writeFile` and not `open`.
+ *
+ * `ready`: asked once the data is in the temporary file, right before it takes the final name. On false nothing is
+ * replaced, and so is the answer. Without `ready` the answer is always true.
  */
 export async function atomicWrite(
   fs: SyncFs,
   absPath: string,
   data: Buffer,
-  opts: { flush?: boolean } = {},
-): Promise<void> {
+  opts: { flush?: boolean; ready?: () => Promise<boolean> } = {},
+): Promise<boolean> {
   const tmp = join(dirname(absPath), `${TEMP_PREFIX}${randomBytes(8).toString('hex')}`);
   try {
     await fs.writeFile(tmp, data, { flag: 'wx', flush: opts.flush ?? false });
+    if (opts.ready !== undefined && !(await opts.ready())) {
+      await fs.unlink(tmp).catch(() => undefined);
+      return false;
+    }
     await fs.rename(tmp, absPath);
+    return true;
   } catch (err) {
     await fs.unlink(tmp).catch(() => undefined);
     throw err;

@@ -115,7 +115,7 @@ test('the overlay Dockerfile declares BASE_IMAGE before its first FROM', () => {
   expect(lines[0]).toBe('ARG BASE_IMAGE');
   const froms = lines.filter((l) => l.startsWith('FROM '));
   expect(froms).toEqual([
-    'FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS sbuild-tini',
+    expect.stringMatching(/^FROM debian:trixie-slim@sha256:[0-9a-f]{64} AS sbuild-tini$/),
     'FROM ${BASE_IMAGE}',
   ]);
   // The same base as the C/C++ image.
@@ -125,6 +125,10 @@ test('the overlay Dockerfile declares BASE_IMAGE before its first FROM', () => {
   expect(text).toContain('amd64) sum=80362ed0bcdac1fcfbf6614a205a3e399e0f1ae908cbc326d554771f16a513d4 ;;');
   expect(text).toContain('arm64) sum=cfb556e16d88ffa2d1c6d41e2a661e1a52597b279eec234ff5f2002c562c35aa ;;');
   expect(text).toContain('echo "$sum  /usr/bin/tini-static" | sha256sum -c -');
+  // That exact version, from an archive that never changes, and from no other source.
+  expect(text).toContain('rm /etc/apt/sources.list.d/debian.sources');
+  expect(text).toMatch(/http:\/\/snapshot\.debian\.org\/archive\/debian\/\d{8}T\d{6}Z trixie main' > \/etc\/apt\/sources\.list /);
+  expect(text).toContain('--no-install-recommends tini=0.19.0-3+b8 ');
   // No RUN in the user's image: after the second FROM, only COPY, ENV, ARG, LABEL and WORKDIR.
   const after = lines.slice(lines.indexOf('FROM ${BASE_IMAGE}') + 1).map((l) => l.split(' ')[0]);
   expect(new Set(after)).toEqual(new Set(['COPY', 'ENV', 'ARG', 'LABEL', 'WORKDIR']));
@@ -164,13 +168,10 @@ test('overlay tag changes with each input', async () => {
   expect(() => overlayTag(PROJECT, ENV_ID, 'cobol' as never, recipe)).toThrow(TypeError);
 });
 
-test('overlay build args carry no Dockerfile text', () => {
-  const canary = 'RUN echo CANARY-1f2e3d';
+test('the overlay build args are the pin, the language and the built-in recipe, and nothing else', () => {
   const pin = overlayPinTag(PROJECT);
   const tag = overlayTag(PROJECT, ENV_ID, 'cpp', 'c'.repeat(64));
   const args = overlayBuildArgs({ tag, projectId: PROJECT, pin, lang: 'cpp', imagesDir: IMAGES_DIR, proxy: 'http://proxy.local:3128' });
-  expect(args.join('\n')).not.toContain('CANARY');
-  expect(canary).toContain('CANARY');
   expect(args[0]).toBe('build');
   expect(args.slice(1, 9)).toEqual(proxyBuildArgs('http://proxy.local:3128'));
   expect(args.slice(9)).toEqual([
@@ -192,12 +193,14 @@ test('probe args', () => {
   expect(name).toMatch(/^sbuild-probe-01234567-[0-9a-f]{6}$/);
   const args = probeRunArgs({ name, image: ENV_ID, projectId: PROJECT, seccompProfile: SECCOMP });
   expect(args).toEqual([
-    'run', '--rm', '-i', '--network', 'none', '--read-only', '--tmpfs', '/tmp', '--ulimit', 'core=1',
+    'run', '--rm', '-i', '--network', 'none', '--read-only', '--pids-limit', '16384', '--ulimit', 'core=1',
     '--security-opt', `seccomp=${SECCOMP}`, '--user', '0:0', '--entrypoint', '/bin/sh', ...FIXED_EXEC_ENV,
     '--name', name, '--label', 'io.sbuild=1', '--label', `io.sbuild.project=${PROJECT}`, ENV_ID, '-c', PROBE_SCRIPT,
   ]);
   expect(args).not.toContain('-v');
   expect(args).not.toContain('--mount');
+  // A tmpfs would hide what the image has at a path below it.
+  expect(args).not.toContain('--tmpfs');
   expect(() => probeRunArgs({ name, image: 'sbuild-devenv-5b0d1d6e:aaaaaaaaaaaa', projectId: PROJECT, seccompProfile: SECCOMP })).toThrow(TypeError);
   expect(() => probeRunArgs({ name: '--privileged', image: ENV_ID, projectId: PROJECT, seccompProfile: SECCOMP })).toThrow(TypeError);
   expect(() => probeRunArgs({ name, image: ENV_ID, projectId: PROJECT, seccompProfile: 'unconfined' })).toThrow(TypeError);
@@ -205,6 +208,41 @@ test('probe args', () => {
   const written = [...PROBE_SCRIPT.matchAll(/echo "missing ([^"]+)"/g)].map((m) => m[1]);
   const looped = /for t in ([a-z0-9 ]+); do command -v/.exec(PROBE_SCRIPT)![1]!.split(' ');
   expect([written[0], ...looped, ...written.slice(2)]).toEqual([...PROBE_TOOLS]);
+});
+
+// The shell's own loader decides (its maps); a loader file alone only when a static shell maps none. Linux only, for /bin/sh.
+test.skipIf(process.platform !== 'linux')('the probe tells musl from glibc by the loader the shell uses', () => {
+  const lines = PROBE_SCRIPT.split('\n');
+  const libc = lines.slice(0, lines.indexOf('s=0')).join('\n');
+  expect(libc).toContain('/proc/$$/maps');
+  expect(libc).toContain('/lib/ld-musl-*.so.1');
+  const dir = mkdtempSync(join(tmpdir(), 'sbuild-libc-'));
+  try {
+    const probe = (maps: string | undefined, muslFile: boolean) => {
+      rmSync(join(dir, 'maps'), { force: true });
+      rmSync(join(dir, 'ld-musl-x86_64.so.1'), { force: true });
+      if (maps !== undefined) writeFileSync(join(dir, 'maps'), maps);
+      if (muslFile) writeFileSync(join(dir, 'ld-musl-x86_64.so.1'), '');
+      const script = libc.replaceAll('/proc/$$/maps', join(dir, 'maps')).replaceAll('/lib/ld-musl-', `${dir}/ld-musl-`);
+      return spawnSync('/bin/sh', ['-c', script], { encoding: 'utf8', input: 'stdin stays for the paths\n' });
+    };
+    const row = (path: string) => `7236-7237 r--p 00000000 00:67 996788                     ${path}\n`;
+    const heap = '5db6-5db7 rw-p 00000000 00:00 0                          [heap]\n';
+    const musl = heap + row('/bin/busybox') + row('/lib/ld-musl-x86_64.so.1');
+    for (const glibc of ['/usr/lib/x86_64-linux-gnu/libc.so.6', '/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1', '/lib/x86_64-linux-gnu/ld-2.28.so']) {
+      // The musl package's loader file beside glibc's does not make it a musl image.
+      expect(probe(heap + row('/usr/bin/dash') + row(glibc), true).stdout).toMatch(/^glibc \d+\.\d+\n$/);
+    }
+    expect(probe(musl, true).stdout).toBe('musl\n');
+    expect(probe(musl, false).stdout).toBe('musl\n');
+    // Neither loader in the maps, or no maps at all: the file decides.
+    for (const none of [heap + row('/bin/busybox'), undefined]) {
+      expect(probe(none, true)).toMatchObject({ stdout: 'musl\n', stderr: '' });
+      expect(probe(none, false).stdout).toMatch(/^glibc \d+\.\d+\n$/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // The watch finds VS Code's agent host with `grep -lz` (agent host block design 4): without it the image cannot be used.

@@ -90,6 +90,23 @@ test('GIT_DIR, GIT_WORK_TREE and GIT_CONFIG in the environment do not move the c
   expect(await readSbuildConfig(other)).toEqual({ projectId: OTHER });
 }, GIT_TIMEOUT_MS);
 
+/**
+ * The error of a write and the waits between its tries: timers of up to a second, a git call's own time limit being
+ * longer. Not the time that passed, which is mostly git's start and grows with the load of the machine.
+ */
+async function failingWrite(dir: string, config: Parameters<typeof writeSbuildConfig>[1]): Promise<{ failure: unknown; waits: number[] }> {
+  const timers = vi.spyOn(globalThis, 'setTimeout');
+  try {
+    const failure = await writeSbuildConfig(dir, config).then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+    return { failure, waits: timers.mock.calls.map(([, ms]) => ms ?? 0).filter((ms) => ms <= 1000) };
+  } finally {
+    timers.mockRestore();
+  }
+}
+
 test('unchanged values are not written again; a write that keeps failing rejects after the retries', async () => {
   const dir = await gitRepo();
   const cloneId = '11111111-2222-4333-8444-555555555555';
@@ -101,9 +118,9 @@ test('unchanged values are not written again; a write that keeps failing rejects
   await writeSbuildConfig(dir, config);
   await writeSbuildConfig(dir, { projectId: PROJECT });
 
-  const started = Date.now();
-  await expect(writeSbuildConfig(dir, { ...config, devImage: 'python' })).rejects.toThrow();
-  expect(Date.now() - started).toBeGreaterThanOrEqual(1800);
+  const { failure, waits } = await failingWrite(dir, { ...config, devImage: 'python' });
+  expect(failure).toBeInstanceOf(Error);
+  expect(waits).toEqual([100, 250, 500, 1000]);
   expect(gitGet(dir, 'sbuild.devImage')).toBe('go');
 }, GIT_TIMEOUT_MS);
 
@@ -112,10 +129,9 @@ test('a write that cannot succeed by waiting fails without the retries', async (
   // Two values for one key: `git config <key> <value>` refuses with exit 5.
   execFileSync('git', ['-C', dir, 'config', '--local', '--add', 'sbuild.devImage', 'go']);
   execFileSync('git', ['-C', dir, 'config', '--local', '--add', 'sbuild.devImage', 'python']);
-  const started = Date.now();
-  const failure = await writeSbuildConfig(dir, { devImage: 'go' }).catch((err: unknown) => err);
+  const { failure, waits } = await failingWrite(dir, { devImage: 'go' });
   expect(gitExitCode(failure)).toBe(5);
-  expect(Date.now() - started).toBeLessThan(1800);
+  expect(waits).toEqual([]);
 }, GIT_TIMEOUT_MS);
 
 test('detect uses sbuild.projectId first', async () => {

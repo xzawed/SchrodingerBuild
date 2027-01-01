@@ -228,7 +228,7 @@ describe('collectReports', () => {
     expect(await collect(root, ['out/*.xml'], { dir: 'svc', mode: 'partial' })).toEqual({ files: [], missing: [0] });
   });
 
-  test('limits accept the boundary and refuse one more', async () => {
+  test('1000 files are accepted and one more is refused', async () => {
     expect(REPORT_LIMITS).toEqual({ files: 1000, fileBytes: 8 * MIB, totalBytes: 64 * MIB });
 
     const many = Object.fromEntries(Array.from({ length: REPORT_LIMITS.files }, (_, i) => [`out/${String(i).padStart(4, '0')}.xml`, '']));
@@ -238,15 +238,19 @@ describe('collectReports', () => {
     const tooMany = await failure(collect(atLimit, ['out']));
     expect(tooMany.code).toBe('TOO_MANY');
     expect(tooMany.detail).toEqual({});
+  });
 
+  test('a file of 8 MiB is accepted and one more byte is refused', async () => {
     const big = await work({ 'ok.xml': 'ok', 'out/big.bin': Buffer.alloc(REPORT_LIMITS.fileBytes, 1) });
     expect((await collect(big, ['ok.xml', 'out'])).files[1]!.data.length).toBe(REPORT_LIMITS.fileBytes);
     await writeFile(join(big, 'src', 'out', 'big.bin'), Buffer.alloc(REPORT_LIMITS.fileBytes + 1, 1));
     const tooBig = await failure(collect(big, ['ok.xml', 'out']));
     expect(tooBig.code).toBe('TOO_BIG');
     expect(tooBig.detail).toEqual({ pattern: 1 });
+  });
 
-    // Eight files at the per-file limit fill the total; one more byte goes over it.
+  // Eight files at the per-file limit fill the total; one more byte goes over it.
+  test('64 MiB in total are accepted and one more byte is refused', async () => {
     const total = await work(Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`out/${i}.bin`, Buffer.alloc(REPORT_LIMITS.fileBytes, i + 1)])));
     expect((await collect(total, ['out'])).files).toHaveLength(8);
     await writeFile(join(total, 'src', 'out', 'z.bin'), 'z');

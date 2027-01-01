@@ -31,6 +31,7 @@ import { HostRepoWriter, REPO_APPLY_TIMEOUT_MS, callHost } from './host-repo-wri
 import { GLOB_EXCLUDE, GLOB_TIMEOUT_MS, activateLate, activationEventsOf, isGlobPattern } from './late-activation.js';
 import { registerGitScm } from './git-scm.js';
 import { registerHistoryView } from './history-view.js';
+import { syncRecordDir } from './record-folder.js';
 import {
   CleanHashes,
   type DocSnapshot,
@@ -139,7 +140,7 @@ function watchWorkspace(onChange: (plainRel: string) => void): vscode.Disposable
  * The UI extension's M9 history commands and M4's `readObjects`, for the history model. They receive commit ids the
  * host issued, encrypted repo paths and blob ids only. A command that has not answered in 30 s counts as failed.
  */
-export function historyHost(): HistoryHost {
+function historyHost(): HistoryHost {
   return {
     refs: () => hostCall(() => vscode.commands.executeCommand<unknown>(UI_GIT_HISTORY.refs)),
     log: (args) => hostCall(() => vscode.commands.executeCommand<unknown>(UI_GIT_HISTORY.log, args)),
@@ -277,8 +278,10 @@ export function activate(context: vscode.ExtensionContext): void {
   // Set once the source control exists; the model only changes after WS.start, which comes later.
   let gitChanged = (): void => {};
   let historyChanged = (): void => {};
+  let headMoved = (): void => {};
   const ctl = new WorkspaceController({
     createEngine: (opts) => new SyncEngine(opts),
+    recordRoot: syncRecordDir(),
     // M7: /repo is read-only here; the UI extension applies the engine's writes to the clone.
     createRepoWriter: () =>
       new HostRepoWriter({
@@ -300,6 +303,7 @@ export function activate(context: vscode.ExtensionContext): void {
     () => ctl.git,
     () => ctl.history,
     () => ctl.writer,
+    () => headMoved(),
   );
   gitChanged = () => gitScm.changed();
   const historyView = registerHistoryView(() => ctl.history, gitScm);
@@ -307,6 +311,7 @@ export function activate(context: vscode.ExtensionContext): void {
     gitScm.historyChanged();
     historyView.changed();
   };
+  headMoved = () => historyView.headMoved();
   const version = String(context.extension.packageJSON.version);
   const sessionRunning = (): boolean => ctl.active && !ctl.locked;
   const hashes = new CleanHashes();
@@ -374,7 +379,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       WS.gitState,
       guarded((args: unknown) => {
-        ctl.gitState(args);
+        // A state does not say where HEAD is, but one comes after it has moved.
+        if (ctl.gitState(args)) headMoved();
       }),
     ),
     vscode.commands.registerCommand(WS.gitSummary, guarded(() => ctl.gitSummary())),
