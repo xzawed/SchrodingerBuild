@@ -824,8 +824,13 @@ export class SyncEngine {
         if (rel !== undefined) {
           try {
             const seen = await vault.seal(rel);
-            if (seen === 'belongs') checked.add(rel);
-            else todo.push(...seen);
+            if (seen === 'belongs') {
+              checked.add(rel);
+            } else {
+              todo.push(...seen);
+              // Gone since it was counted, and maybe after the prune list was made.
+              old?.push(rel);
+            }
             missed.delete(rel);
           } catch {
             if (zeroed()) todo.push(rel);
