@@ -196,7 +196,7 @@ test('probe args', () => {
   expect(name).toMatch(/^sbuild-probe-01234567-[0-9a-f]{6}$/);
   const args = probeRunArgs({ name, image: ENV_ID, projectId: PROJECT, seccompProfile: SECCOMP });
   expect(args).toEqual([
-    'run', '--rm', '-i', '--network', 'none', '--read-only', '--ulimit', 'core=1',
+    'run', '--rm', '-i', '--network', 'none', '--read-only', '--pids-limit', '16384', '--ulimit', 'core=1',
     '--security-opt', `seccomp=${SECCOMP}`, '--user', '0:0', '--entrypoint', '/bin/sh', ...FIXED_EXEC_ENV,
     '--name', name, '--label', 'io.sbuild=1', '--label', `io.sbuild.project=${PROJECT}`, ENV_ID, '-c', PROBE_SCRIPT,
   ]);

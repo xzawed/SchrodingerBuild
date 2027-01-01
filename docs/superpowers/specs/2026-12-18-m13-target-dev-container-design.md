@@ -187,7 +187,7 @@ WORKDIR /workspace
 
 **검사 컨테이너:** 덧층 이미지가 편집기 컨테이너가 될 수 있는지 띄우기 전에 본다. 검사의 입력은 덧층 ID와 고른 대상의 `build.caches`·`writable` 경로다. **[구현자 재량]** 같은 입력의 결과를 기억할지(수 초라 매번 돌려도 된다).
 
-- `docker run --rm`으로, 마운트 없음, `--network none`, `--read-only`, `--tmpfs /tmp`, `--ulimit core=1`, `sbuild`의 seccomp 프로필, `--user 0:0`, `--entrypoint /bin/sh`, 고정 `PATH`, 라벨 `io.sbuild=1`·`io.sbuild.project`, 고정 스크립트 하나(`-c`). 경로 목록은 스크립트가 아니라 표준입력으로 준다(경로는 `schrodinger.yml`의 값이라 컨테이너 인자에 넣지 않는다). 출력은 고정 코드 줄과 경로의 순번뿐이고, 그 밖의 줄은 무시한다. 시간 상한 60초 **[구현자 재량]**.
+- `docker run --rm`으로, 마운트 없음, `--network none`, `--read-only`, `--tmpfs /tmp`(2026-12-27에 뺐다. 이미지의 내용을 가린다), `--pids-limit 16384`(2027-01-01에 더했다), `--ulimit core=1`, `sbuild`의 seccomp 프로필, `--user 0:0`, `--entrypoint /bin/sh`, 고정 `PATH`, 라벨 `io.sbuild=1`·`io.sbuild.project`, 고정 스크립트 하나(`-c`). 경로 목록은 스크립트가 아니라 표준입력으로 준다(경로는 `schrodinger.yml`의 값이라 컨테이너 인자에 넣지 않는다). 출력은 고정 코드 줄과 경로의 순번뿐이고, 그 밖의 줄은 무시한다. 시간 상한 60초 **[구현자 재량]**.
   - **[2026-12-27 구현]** `--tmpfs /tmp`를 뺐다. 스크립트는 파일을 쓰지 않는데, 이 tmpfs가 이미지의 `/tmp` 아래 내용을 가려 그 아래 경로의 `hidden`을 놓쳤다.
   - **[2026-12-27 구현]** 검사가 끝까지 돌지 못하면(Docker 오류, 상한, 읽을 수 없는 결과) `devTargetUnsupported`에 "확인하지 못함"(`unverified`) 문구를 쓴다. 이미지가 맞지 않는다고 적지 않는다.
 - `/bin/sh`가 없어 시작하지 못하면 코드 `no-shell`로 본다.
