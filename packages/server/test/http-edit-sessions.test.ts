@@ -458,6 +458,23 @@ describe('HTTP edit sessions', () => {
     ]);
   });
 
+  // A removal or a disable ends the sessions itself. Here only the route can end the one it has just made.
+  test('an issue that fails during the key read leaves no session', async () => {
+    const f = await setup();
+    const read = collectKeys(f);
+    f.t.deps.keyService.getNameKey = async () => {
+      throw new Error('boom');
+    };
+
+    const res = await issueRaw(f, f.memberToken);
+
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({ error: 'INTERNAL' });
+    expect(allZero(read)).toEqual([true]);
+    const { rows } = await f.t.deps.pool.query('SELECT revoked_at IS NOT NULL AS ended FROM edit_sessions');
+    expect(rows).toEqual([{ ended: true }]);
+  });
+
   test('issue zeroes the keys it read once they are in the answer, a replaced one too', async () => {
     const f = await setup();
     const read = collectKeys(f);

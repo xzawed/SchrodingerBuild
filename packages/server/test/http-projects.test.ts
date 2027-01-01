@@ -430,6 +430,10 @@ describe('HTTP projects, keys and build tokens', () => {
     const f = await setup();
     const { keyService, projectService } = f.t.deps;
     await keyService.createProjectKey(f.projectId);
+    const real = {
+      keys: (await keyService.getReadableProjectKeys(f.projectId)).map((k) => k.key.toString('base64')),
+      nameKey: (await keyService.getNameKey(f.projectId)).toString('base64'),
+    };
     const read = keyService.getReadableProjectKeys.bind(keyService);
     const readName = keyService.getNameKey.bind(keyService);
     const handedOut: Buffer[] = [];
@@ -448,7 +452,10 @@ describe('HTTP projects, keys and build tokens', () => {
     const res = await redeem(f, token);
 
     expect(res.statusCode).toBe(200);
-    expect(res.json().keys).toHaveLength(2);
+    // The answer still holds the keys: it was made before they were zeroed.
+    const body = res.json() as { keys: Array<{ key: string }>; nameKey: string };
+    expect({ keys: body.keys.map((k) => k.key), nameKey: body.nameKey }).toEqual(real);
+    expect(real.keys).toHaveLength(2);
     expect(handedOut).toHaveLength(3);
     for (const key of handedOut) expect(key.every((b) => b === 0)).toBe(true);
 
@@ -485,6 +492,8 @@ describe('HTTP projects, keys and build tokens', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json().purpose).toBe('run');
+    const answered = (res.json().artifactKeys as Array<{ key: string }>).map((k) => Buffer.from(k.key, 'base64'));
+    expect(answered.map((key) => key.some((b) => b !== 0))).toEqual([true, true]);
     expect(handedOut).toHaveLength(2);
     for (const key of handedOut) expect(key.every((b) => b === 0)).toBe(true);
     expect(derivedKeys).toHaveLength(2);
