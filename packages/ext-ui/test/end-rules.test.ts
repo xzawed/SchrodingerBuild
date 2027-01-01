@@ -375,6 +375,10 @@ describe('reopenDecision', () => {
     expect(endStateWrites({ ...p, decision: { action: 'stay' } })).toEqual([...common, [activeKey('sbuild-x'), record]]);
     expect(endStateWrites({ ...p, record: { ...p.record, leftUnconfirmed: true }, decision: { action: 'stay' } })).toEqual([...common, [activeKey('sbuild-x'), record]]);
 
+    // An end before this session's own start has no numbers, and its window may be gone before anyone has read that line.
+    const early = { ...record, leftUnconfirmed: true as const };
+    expect(endStateWrites({ ...p, record: early, decision: { action: 'stay' } })).toEqual([...common, [activeKey('sbuild-x'), early]]);
+
     const counts = { kept: 2, lost: 'unknown' } as const;
     expect(endStateWrites({ ...p, counts, decision: { action: 'open' } })[1]).toEqual([noticeCountsKey('C:\\w\\a'), counts]);
   });
