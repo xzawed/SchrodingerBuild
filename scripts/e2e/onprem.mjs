@@ -308,11 +308,9 @@ function errorCode(data) {
 function wipeIssuedKeys(data) {
   if (!data || typeof data !== 'object') return;
   if (data.dek && typeof data.dek === 'object' && typeof data.dek.key === 'string') {
-    Buffer.from(data.dek.key).fill(0);
     data.dek.key = '';
   }
   if (typeof data.nameKey === 'string') {
-    Buffer.from(data.nameKey).fill(0);
     data.nameKey = '';
   }
 }
