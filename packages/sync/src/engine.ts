@@ -836,8 +836,13 @@ export class SyncEngine {
         if (rel !== undefined) {
           try {
             const seen = await vault.seal(rel);
-            if (seen === 'belongs') checked.add(rel);
-            else todo.push(...seen);
+            if (seen === 'belongs') {
+              checked.add(rel);
+            } else {
+              todo.push(...seen);
+              // Gone since it was counted, and maybe after the prune list was made.
+              old?.push(rel);
+            }
             missed.delete(rel);
           } catch {
             if (zeroed()) todo.push(rel);
@@ -1450,6 +1455,8 @@ export class SyncEngine {
         if (err instanceof Yielded) throw err;
         if (!isRetryable(err) || attempt >= this.retryDelaysMs.length) return { ok: false };
       }
+      // Asked for while `fn` ran: there was no sleep to cut short.
+      this.checkYield();
       await this.sleep(this.retryDelaysMs[attempt]);
       check();
       this.checkYield();
