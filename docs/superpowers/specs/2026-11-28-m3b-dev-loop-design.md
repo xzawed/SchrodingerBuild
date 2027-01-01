@@ -104,6 +104,7 @@ A에서 디버거는 컨테이너 안에서 실행 모드(launch)로 프로그�
   - 설치 전 안내(5.5)에 이 둘을 이름으로 적는다.
   - 언어 서버는 basedpyright 하나만 돌게 편집기 설정으로 나머지를 끈다. 실측에서 컨테이너에 다른 Python 언어 서버 프로세스가 없는지 본다(B1). 설정 키는 구현에서 확인한다(10장).
   - **[M3-B 실측]** Cursor 3.29.9에서는 `anysphere.cursorpyright` 1.0.13의 서버가 `cursorpyright.disableLanguageServices`를 켜도 돈다. 서버를 멈추는 설정은 없고, 그 키는 자동 완성·정의·참조만 끈다. 10장의 대안대로 사실과 영향을 적었다(메모리 약 163 MiB, 로컬 소켓만, 이 PC와 볼륨에 남은 것 없음. M3-B 보고서 B1). VS Code에서는 `ms-python.python`이 확장 묶음(`ms-python.vscode-pylance`, `ms-python.vscode-python-envs`)을 함께 설치한다. Pylance의 서버는 `python.languageServer: "None"`으로 돌지 않았다(B10). 설치 전 안내의 목록(`pulledAlong`)을 그에 맞췄다.
+  - **[2026-12-28 덧붙임]** VS Code 1.151.1에서 확장을 처음 까는 세션은 `ms-python.vscode-python-envs`가 `ms-python.python`보다 먼저 켜져 인터프리터를 찾지 못했다. 시험 화면이 비고 디버그 시작이 답하지 않았다. Machine 설정 `python.useEnvironmentsExtension: false`로 그 확장을 쓰지 않게 한다(`docs/extension.md` "컨테이너 안 편집기 설정").
 
 ### 5.3 Rust 개발 이미지
 
