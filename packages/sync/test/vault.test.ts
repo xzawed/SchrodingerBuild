@@ -1768,6 +1768,7 @@ test('sealIgnored takes a changed .env behind a write that never answers', async
 
 test('sealIgnored counts by itself when nobody has counted since the stop', async () => {
   const { t, keys, engine } = await vaulted({ gitignore: '.env\n' });
+  expect((await engine.unwritten(SEAL)).complete).toBe(true);
   await engine.dispose();
   await putPlain(t.ws, 'sub/.env', 'B=1\n');
 
@@ -1897,6 +1898,9 @@ test('sealIgnored cut by its limit is not complete and goes on', async () => {
   const some = (await records(t)).length;
   expect(some).toBeGreaterThan(0);
   expect(some).toBeLessThan(30);
+  // Nor does it go on by itself: one file may have been under way.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect((await records(t)).length).toBeLessThanOrEqual(some + 1);
   let calls = 1;
   while (!(await engine.sealIgnored({ timeoutMs: 60 })).complete && calls < 100) calls++;
   expect(await records(t)).toHaveLength(30);
@@ -1911,7 +1915,9 @@ test('sealIgnored rejects before dispose and writes nothing with zeroed keys', a
   await engine.unwritten(SEAL);
   keys.dispose();
 
+  const started = performance.now();
   expect(await engine.sealIgnored(SEAL)).toEqual({ missed: 0, complete: false });
+  expect(performance.now() - started).toBeLessThan(5_000);
   expect(await records(t)).toEqual([]);
 });
 

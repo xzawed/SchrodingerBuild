@@ -1144,14 +1144,13 @@ export class SyncEngine {
 
   /**
    * The rules the repo has by now, whether an event told of them or not, before anything is judged by them. The repo is
-   * not walked: looked at are the recorded .gitignore files, those an event named, and the folders of the files in the
-   * vault, which another rule may let into the repo. `asked`: the folders looked at.
+   * not walked: looked at are the recorded .gitignore files and the folders of the files in the vault, which another
+   * rule may let into the repo; the folders of a new file follow before it is sent (`cloneAbove`). `asked`: the folders
+   * looked at.
    */
   private async takeRules(asked: Set<string>): Promise<void> {
-    const named: Array<[string, string]> = [...this.state].map(([plainRel, entry]) => [plainRel, entry.repoRel]);
-    for (const { key } of this.queue) if (key.startsWith('r:') && key !== 'r:') named.push([this.decryptRel(key.slice(2)) ?? '', key.slice(2)]);
-    const rules = new Map(named.filter(([plainRel]) => lastSegment(plainRel) === GITIGNORE).sort(([a], [b]) => (a < b ? -1 : 1)));
-    for (const repoRel of rules.values()) await this.reverseSafe(repoRel);
+    const rules = [...this.state].filter(([plainRel]) => lastSegment(plainRel) === GITIGNORE).sort(([a], [b]) => (a < b ? -1 : 1));
+    for (const [, { repoRel }] of rules) await this.reverseSafe(repoRel);
     await this.reloadRulesSafe();
     const folders = new Set<string>();
     for (const plainRel of this.vault?.paths() ?? []) for (let dir = plainRel; dir !== ''; ) folders.add((dir = parentRel(dir)));

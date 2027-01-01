@@ -605,6 +605,17 @@ async function vaulted(files: Record<string, string>, clone: Record<string, stri
   return { t, keys, writer, engine, issues };
 }
 
+test('a .gitignore in a folder of the vault that the host ignores now is not taken', async () => {
+  const { t, keys, engine } = await vaulted({ 'out/.env': 'A=1\n' }, { '.gitignore': '.env\n', 'a.txt': 'a\n' });
+  expect(await inVault(t.ignored)).toHaveLength(1);
+  await putCipher(t.repo, keys, '.gitignore', 'out/\n');
+  await putCipher(t.repo, keys, 'out/.gitignore', '!*\n');
+
+  expect(await engine.flushWorkspace(LONG)).toEqual(DONE);
+
+  expect(await listTree(t.ws)).toEqual(['.gitignore', 'a.txt', 'out/.env']);
+});
+
 const inVault = async (root: string) => (await fsp.readdir(root)).filter((name) => /^[0-9a-f]{64}$/.test(name));
 
 for (const where of ['a new .gitignore', 'the recorded .gitignore']) {
@@ -693,10 +704,14 @@ test('last waits for a merge that was already queued', async () => {
   const first = busy(engine);
   const merge = engine.writeMergeResult({ plainRel: 'm.txt', repoRel, baseCipher, text: Buffer.from('merged\n') });
   const last = engine.flushWorkspace(LAST);
+  const order: string[] = [];
+  void merge.then(() => order.push('merge'));
+  void last.then(() => order.push('last'));
   first.open();
 
   expect(await last).toEqual(DONE);
   expect(await merge).toBe('written');
+  expect(order).toEqual(['merge', 'last']);
   expect((await decryptAt(pair.repo, keys, 'm.txt')).text).toBe('merged\n');
 });
 
