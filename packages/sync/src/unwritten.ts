@@ -9,8 +9,8 @@ import { IgnoreRules } from './ignore-rules.js';
  * cannot tell: a save whose event has not come is in no queue, and a stopped engine has dropped its own.
  *
  * It runs beside the queue and after a stop. It reads the workspace and the engine's records; it decrypts nothing, asks
- * the clone nothing, and changes no record. What the engine does meanwhile reaches it through `touch` and through the
- * records, which are looked at once more before a complete answer.
+ * the clone nothing, and changes no record. The engine names every path it hears of, sends or records meanwhile, and the
+ * count looks at those again.
  */
 
 export interface UnwrittenFile {
@@ -33,11 +33,6 @@ export interface Unwritten {
   complete: boolean;
 }
 
-/** A tracked file's record: compared by identity, since every change of a record is a new object. */
-export interface CountedRecord {
-  plainHash: string;
-}
-
 /** A file's content at a moment its times can be trusted for: while they stay, so does the content. */
 export interface Look {
   plainHash: string;
@@ -53,7 +48,7 @@ export interface CountedEngine {
   workspaceRoot: string;
   /** Whether the sync leaves this path alone whatever it holds. */
   neverSynced(plainRel: string): boolean;
-  record(plainRel: string): CountedRecord | undefined;
+  record(plainRel: string): { plainHash: string } | undefined;
   recorded(): Iterable<string>;
   /** Files synced whatever the rules say although they have no record: conflict copies, and edits that wait for a key. */
   exempt(): Iterable<string>;
@@ -62,13 +57,16 @@ export interface CountedEngine {
   movedFrom(plainRel: string): string | undefined;
   /** Workspace paths the engine still has to look at: the likeliest finds. */
   waiting(): Iterable<string>;
-  /** Hashes sent per path without an answer. */
-  sent(): Map<string, string[]>;
+  /**
+   * Per path, what the host was sent and may still do: the hash of a text, or `null` for a delete. While it differs from
+   * the workspace, the clone may come to differ too, whatever the record says.
+   */
+  sent(): Map<string, Array<string | null>>;
   looks: Map<string, Look>;
   stopped(): boolean;
 }
 
-type Found = { kind: 'file'; record: CountedRecord | undefined; plainHash?: string; mtimeMs: number } | { kind: 'deleted'; record: CountedRecord };
+type Found = { kind: 'file'; mtimeMs: number } | { kind: 'deleted' };
 
 const GITIGNORE = '.gitignore';
 /** Files looked at together (session-end spike S3). */
@@ -102,7 +100,7 @@ export class UnwrittenScan {
   private readonly visited = new Set<string>();
   private readonly above = new Set<string>();
   private readonly found = new Map<string, Found>();
-  /** Changed since they were looked at, or named by the engine before the walk begins. */
+  /** To look at, again or before the walk gets there. */
   private readonly touched = new Set<string>();
   private rules: IgnoreRules;
   private rulesLoaded = new Map<string, Promise<void>>();
@@ -128,6 +126,16 @@ export class UnwrittenScan {
     if (this.open || this.engine.stopped()) this.touched.add(plainRel);
   }
 
+  /** The record of `plainRel` changed, or a write to it was answered. */
+  recheck(plainRel: string): void {
+    if (this.open && this.visited.has(plainRel)) this.touched.add(plainRel);
+  }
+
+  /** A write to `plainRel` goes out. What was found already stays so until the answer. */
+  sending(plainRel: string): void {
+    if (this.open && !this.found.has(plainRel)) this.touched.add(plainRel);
+  }
+
   async count(opts: { timeoutMs: number; fresh?: true }): Promise<Unwritten> {
     if (opts.fresh === true) this.startOver = true;
     const mine = performance.now() + opts.timeoutMs;
@@ -149,7 +157,7 @@ export class UnwrittenScan {
       do {
         if (this.startOver || !this.open) this.begin();
         if (!(await this.step()) && !this.startOver) {
-          // In one turn with the last look at the records: nothing can change in between.
+          // In one turn with the last look at what was touched: nothing can change in between.
           this.open = false;
           return this.answer(true);
         }
@@ -188,7 +196,7 @@ export class UnwrittenScan {
         continue;
       }
       const baseHash = this.engine.record(plainRel)?.plainHash;
-      const unanswered = [...new Set(sent.get(plainRel))].filter((hash) => hash !== baseHash);
+      const unanswered = [...new Set(sent.get(plainRel))].filter((hash) => hash !== null && hash !== baseHash) as string[];
       files.push({
         plainRel,
         ...(baseHash === undefined ? {} : { baseHash }),
@@ -206,7 +214,8 @@ export class UnwrittenScan {
       return true;
     }
     if (this.paths.length > 0) {
-      await Promise.all(this.paths.splice(-LOOKS_AT_ONCE).map((rel) => this.look(rel)));
+      const sent = this.engine.sent();
+      await Promise.all(this.paths.splice(-LOOKS_AT_ONCE).map((rel) => this.look(rel, sent.get(rel))));
       return true;
     }
     const folder = this.folders.pop();
@@ -215,11 +224,12 @@ export class UnwrittenScan {
       return true;
     }
     if (!this.restAdded) {
-      // Tracked files in ignored folders, and those that are gone.
+      // Tracked files in ignored folders, those that are gone, and new ones deleted while they are on their way.
       this.restAdded = true;
       this.real.clear();
       for (const rel of this.engine.recorded()) if (!this.visited.has(rel)) this.paths.push(rel);
       for (const rel of this.engine.exempt()) if (!this.visited.has(rel)) this.paths.push(rel);
+      for (const rel of this.engine.sent().keys()) if (!this.visited.has(rel)) this.paths.push(rel);
       return true;
     }
     if (!this.foundAgain) {
@@ -232,8 +242,7 @@ export class UnwrittenScan {
       this.paths.push(...this.found.keys());
       return true;
     }
-    for (const [rel, item] of this.found) if (this.engine.record(rel) !== item.record) this.paths.push(rel);
-    return this.paths.length > 0;
+    return false;
   }
 
   private async takeTouched(): Promise<void> {
@@ -253,13 +262,13 @@ export class UnwrittenScan {
       };
       for (const rel of this.visited) if (below(rel)) this.forget(rel);
       for (const rel of this.walked) if (folders.has(rel) || below(rel)) this.walked.delete(rel);
+      // Records below it may be gone by now.
+      this.restAdded = false;
     }
     for (const rel of rels) {
       this.forget(rel);
       if (!this.engine.neverSynced(rel)) this.paths.push(rel);
     }
-    // Records under a touched folder may be gone by now.
-    this.restAdded = false;
   }
 
   private forget(rel: string): void {
@@ -276,7 +285,7 @@ export class UnwrittenScan {
     } catch (err) {
       // Gone: its records are looked at one by one. Not readable: what it holds is not in the clone as far as anyone
       // can tell, so the folder itself is counted.
-      if (!isGone(err)) this.found.set(dir, { kind: 'file', record: this.engine.record(dir), mtimeMs: 0 });
+      if (!isGone(err)) this.found.set(dir, { kind: 'file', mtimeMs: 0 });
       return;
     }
     for (const entry of entries) {
@@ -284,32 +293,32 @@ export class UnwrittenScan {
       if (this.engine.neverSynced(rel)) continue;
       if (entry.isDirectory()) {
         if (!(await this.leftOut(rel, true))) this.folders.push(rel);
-      } else if (entry.isFile()) {
+      } else if (entry.isFile() && !this.visited.has(rel)) {
         this.paths.push(rel);
       }
     }
   }
 
-  private async look(rel: string): Promise<void> {
+  private async look(rel: string, sent: Array<string | null> | undefined): Promise<void> {
     if (rel !== '') {
       this.visited.add(rel);
       for (let dir = parentRel(rel); dir !== '' && !this.above.has(dir); dir = parentRel(dir)) this.above.add(dir);
     }
-    const item = await this.judge(rel);
+    const item = await this.judge(rel, sent);
     if (item === undefined) this.found.delete(rel);
     else this.found.set(rel, item);
   }
 
-  private async judge(rel: string): Promise<Found | undefined> {
+  private async judge(rel: string, sent: Array<string | null> = []): Promise<Found | undefined> {
     const record = this.engine.record(rel);
-    const gone = (): Found | undefined => (record === undefined ? undefined : { kind: 'deleted', record });
+    const gone = (): Found | undefined => (record !== undefined || sent.some((hash) => hash !== null) ? { kind: 'deleted' } : undefined);
     const at = Date.now();
     let st: Stats;
     try {
       if (!(await this.isReal(parentRel(rel)))) return gone();
       st = await this.engine.fs.lstat(this.abs(rel));
     } catch (err) {
-      return isGone(err) ? gone() : { kind: 'file', record, mtimeMs: 0 };
+      return isGone(err) ? gone() : { kind: 'file', mtimeMs: 0 };
     }
     if (st.isDirectory()) {
       if (!this.walked.has(rel) && !(await this.leftOut(rel, true))) this.folders.push(rel);
@@ -318,7 +327,7 @@ export class UnwrittenScan {
       return gone() ?? (this.walked.has(rel) && unread?.kind === 'file' ? unread : undefined);
     }
     if (!st.isFile()) return gone();
-    const file = { kind: 'file', record, mtimeMs: st.mtimeMs } as const;
+    const file = { kind: 'file', mtimeMs: st.mtimeMs } as const;
     if (record === undefined) return (await this.leftOut(rel, false)) ? undefined : file;
     const known = this.engine.looks.get(rel);
     let plainHash: string;
@@ -334,7 +343,7 @@ export class UnwrittenScan {
       // Only for a tracked file: with its record the look goes too.
       if (look !== undefined && this.engine.record(rel) !== undefined) this.engine.looks.set(rel, look);
     }
-    return plainHash === record.plainHash ? undefined : { ...file, plainHash };
+    return plainHash === record.plainHash && sent.every((hash) => hash === plainHash) ? undefined : file;
   }
 
   /** `lstat` follows the folders above an entry, so a linked one would show files from elsewhere. */

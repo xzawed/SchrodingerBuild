@@ -224,13 +224,14 @@ const MUTATING_METHODS = ['writeFile', 'rename', 'unlink', 'mkdir', 'rmdir'] as 
 /** Unwinds the current job once the engine is disposed or its keys are gone. */
 class Stopped extends Error {}
 
-/** The tracked files; `onHeld` hears of every content the repo now holds, `record` of every change. */
+/** The tracked files; `onHeld` hears of every content the repo now holds, `record` and `onChange` of every change. */
 class TrackedFiles extends Map<string, Entry> {
   /** What a tracked file held when it was last read (`unwritten`). */
   readonly looks = new Map<string, Look>();
 
   constructor(
     private readonly onHeld: (plainRel: string, plainHash: string) => void,
+    private readonly onChange: (plainRel: string) => void,
     private readonly record: SyncRecord | undefined,
   ) {
     super();
@@ -240,6 +241,7 @@ class TrackedFiles extends Map<string, Entry> {
     super.set(plainRel, entry);
     this.record?.set(entry);
     this.onHeld(plainRel, entry.plainHash);
+    this.onChange(plainRel);
     return this;
   }
 
@@ -247,7 +249,9 @@ class TrackedFiles extends Map<string, Entry> {
     const entry = this.get(plainRel);
     if (entry !== undefined) this.record?.forget(entry.repoRel);
     this.looks.delete(plainRel);
-    return super.delete(plainRel);
+    const had = super.delete(plainRel);
+    if (had) this.onChange(plainRel);
+    return had;
   }
 
   /** `st` and `at` are from before the read, so a change since then shows in the file's times. */
@@ -340,6 +344,8 @@ export class SyncEngine {
   /** On while a full rescan or a rekey runs with `batch` (see `batched`). */
   private batching = false;
   private readonly batchItems: BatchItem[] = [];
+  /** The writes of the writer call that runs now. */
+  private inFlight: ReadonlyArray<Pick<BatchItem, 'w' | 'record'>> = [];
   private batchBytes = 0;
 
   private readonly state: TrackedFiles;
@@ -413,7 +419,11 @@ export class SyncEngine {
         ? undefined
         : new SyncRecord({ dir: opts.recordDir, projectId: opts.projectId, workspaceRoot: opts.workspaceRoot });
     this.recordQuietMs = opts.recordQuietMs ?? RECORD_QUIET_MS;
-    this.state = new TrackedFiles((plainRel, plainHash) => this.noteHeld(plainRel, plainHash), this.record);
+    this.state = new TrackedFiles(
+      (plainRel, plainHash) => this.noteHeld(plainRel, plainHash),
+      (plainRel) => this.scan.recheck(plainRel),
+      this.record,
+    );
     if (opts.batch !== undefined) {
       const { maxOps, maxBytes } = opts.batch;
       if (!Number.isInteger(maxOps) || maxOps < 1 || !Number.isInteger(maxBytes) || maxBytes < 1) {
@@ -1384,8 +1394,7 @@ export class SyncEngine {
     // After the batched writes made before it: the host applies writes in the order the engine made them.
     await this.flushBatch();
     this.check();
-    this.noteSending([w]);
-    const results = await this.repoWriter.apply([w]);
+    const results = await this.send([{ w, record }]);
     const result = results.length === 1 ? results[0] : { kind: 'failed' as const };
     const outcome = this.writeOutcome(w, record, result);
     if (outcome === 'failed') throw repoWriteFailed();
@@ -1393,8 +1402,17 @@ export class SyncEngine {
   }
 
   /** Whether they land or not is known only from their results: until then the record says nothing of these files. */
-  private noteSending(writes: readonly RepoWrite[]): void {
-    this.record?.changing(writes.filter((w) => w.op === 'put' || w.op === 'remove').map((w) => w.repoRel));
+  private async send(items: ReadonlyArray<Pick<BatchItem, 'w' | 'record'>>): Promise<RepoWriteResult[]> {
+    this.record?.changing(items.filter(({ w }) => w.op === 'put' || w.op === 'remove').map(({ w }) => w.repoRel));
+    const paths = items.flatMap(({ record }) => (record === undefined ? [] : [record.plainRel]));
+    this.inFlight = items;
+    for (const plainRel of paths) this.scan.sending(plainRel);
+    try {
+      return await this.repoWriter.apply(items.map(({ w }) => w));
+    } finally {
+      this.inFlight = [];
+      for (const plainRel of paths) this.scan.recheck(plainRel);
+    }
   }
 
   /** One write's result: its marks forgotten or remembered (M7 design 5.5), a refusal reported. */
@@ -1462,9 +1480,8 @@ export class SyncEngine {
     const items = this.batchItems.splice(0);
     this.batchBytes = 0;
     let results: RepoWriteResult[];
-    this.noteSending(items.map((item) => item.w));
     try {
-      results = await this.repoWriter.apply(items.map((item) => item.w));
+      results = await this.send(items);
     } catch {
       // A filesystem error of the direct writer: which writes landed is unknown, so each path is looked at again.
       results = [];
@@ -1508,14 +1525,17 @@ export class SyncEngine {
     }
   }
 
-  /** Per workspace path, the texts of remembered writes that have no record: the host may have applied them or not. */
-  private sentHashes(): Map<string, string[]> {
-    const sent = new Map<string, string[]>();
-    for (const { afters } of this.unconfirmed.values()) {
-      for (const { record, recorded } of afters) {
-        if (recorded || record?.plainHash === undefined) continue;
-        sent.set(record.plainRel, [...(sent.get(record.plainRel) ?? []), record.plainHash]);
-      }
+  /** Per workspace path, the texts and deletes (`null`) under way, and those that got no answer: they may still land. */
+  private sentHashes(): Map<string, Array<string | null>> {
+    const sent = new Map<string, Array<string | null>>();
+    const add = (record: MarkRecord | undefined, deletes: boolean): void => {
+      const hash = record?.plainHash ?? (deletes ? null : undefined);
+      if (record !== undefined && hash !== undefined) sent.set(record.plainRel, [...(sent.get(record.plainRel) ?? []), hash]);
+    };
+    for (const { w, record } of this.inFlight) add(record, w.op === 'remove');
+    for (const { afters, until } of this.unconfirmed.values()) {
+      if (this.clock() >= until) continue;
+      for (const { mark, record, recorded } of afters) if (!recorded) add(record, mark === 'absent');
     }
     return sent;
   }

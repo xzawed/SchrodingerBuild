@@ -218,6 +218,73 @@ test('a write that got no answer is in sent', async () => {
   expect((await engine.unwritten(LONG)).files).toEqual([{ plainRel: 'a.txt', baseHash: sha('v1\n'), sent: [sha('v2\n')], mtimeMs: expect.any(Number) }]);
 });
 
+for (const stopped of [false, true]) {
+  const when = stopped ? 'at the stop' : 'without an answer yet';
+  test(`a file put back to its old text while a newer one is on its way is counted, ${when}`, async () => {
+    const { pair, writer, engine } = await synced({ 'a.txt': 'v1\n' });
+    await putPlain(pair.ws, 'a.txt', 'v2\n');
+    writer.hold();
+    engine.enqueueWorkspace('a.txt');
+    await writer.held;
+    await putPlain(pair.ws, 'a.txt', 'v1\n');
+    if (stopped) await engine.dispose();
+
+    expect((await engine.unwritten(LONG)).files).toEqual([{ plainRel: 'a.txt', baseHash: sha('v1\n'), sent: [sha('v2\n')], mtimeMs: expect.any(Number) }]);
+  });
+
+  test(`a file made again while its delete is on its way is counted, ${when}`, async () => {
+    const { pair, writer, engine } = await synced({ 'a.txt': 'v1\n' });
+    await fsp.rm(join(pair.ws, 'a.txt'));
+    writer.hold();
+    engine.enqueueWorkspace('a.txt');
+    await writer.held;
+    await putPlain(pair.ws, 'a.txt', 'v1\n');
+    if (stopped) await engine.dispose();
+
+    expect((await engine.unwritten(LONG)).files).toEqual([{ plainRel: 'a.txt', baseHash: sha('v1\n'), mtimeMs: expect.any(Number) }]);
+  });
+
+  test(`a new file deleted while it is on its way is a deleted one, ${when}`, async () => {
+    const { pair, writer, engine } = await synced({});
+    await putPlain(pair.ws, 'a.txt', 'v1\n');
+    writer.hold();
+    engine.enqueueWorkspace('a.txt');
+    await writer.held;
+    await fsp.rm(join(pair.ws, 'a.txt'));
+    if (stopped) await engine.dispose();
+
+    expect(names(await engine.unwritten(LONG))).toEqual({ files: [], deleted: ['a.txt'], complete: true });
+  });
+}
+
+test('a new file deleted while a rescan sends it is a deleted one', async () => {
+  const { pair, writer, engine } = await synced({});
+  await putPlain(pair.ws, 'a.txt', 'v1\n');
+  writer.hold();
+  const rescan = engine.fullRescan();
+  await writer.held;
+  await fsp.rm(join(pair.ws, 'a.txt'));
+
+  expect(names(await engine.unwritten(LONG)).deleted).toEqual(['a.txt']);
+  writer.release();
+  await rescan;
+});
+
+test('a write without an answer counts only as long as it may still land', async () => {
+  let now = 0;
+  const { pair, writer, engine } = await synced({ 'a.txt': 'v1\n' }, { retryDelaysMs: [], clock: () => now, unconfirmedTtlMs: 30_000 });
+  await putPlain(pair.ws, 'a.txt', 'v2\n');
+  writer.next({ kind: 'unanswered' });
+  engine.enqueueWorkspace('a.txt');
+  await engine.idle();
+  await putPlain(pair.ws, 'a.txt', 'v1\n');
+
+  now = 29_999;
+  expect(names(await engine.unwritten(LONG)).files).toEqual(['a.txt']);
+  now = 30_000;
+  expect(names(await engine.unwritten(LONG)).files).toEqual([]);
+});
+
 test('an answer that comes while the engine stops is still taken', async () => {
   const { pair, keys, writer, engine } = await synced({ 'a.txt': 'a1\n', 'b.txt': 'b1\n' });
   // `abort` of this writer does not cut the call short: the host finishes it and says so.
@@ -473,6 +540,41 @@ test('a file the engine writes after its last look is not in the answer', async 
   expect(await engine.unwritten(LONG)).toEqual({ files: [], deleted: [], complete: true });
   expect(writer.writes).toHaveLength(20);
 });
+
+for (const answered of [true, false]) {
+  test(`a file put back before its newer text is sent is in the answer${answered ? '' : ', also while the host is silent'}`, async () => {
+    const { fs, arm } = beforeLook((path) => path.endsWith('z.txt'));
+    let atRepo!: () => void;
+    const reading = new Promise<void>((resolve) => (atRepo = resolve));
+    let goOn!: () => void;
+    const gate = new Promise<void>((resolve) => (goOn = resolve));
+    let repo: string | undefined;
+    const open = (async (path: string, ...rest: unknown[]) => {
+      if (repo !== undefined && String(path).startsWith(repo)) {
+        atRepo();
+        await gate;
+      }
+      return (nodeFs.open as (...a: unknown[]) => Promise<unknown>)(path, ...rest);
+    }) as SyncFs['open'];
+    const { pair, writer, engine } = await synced({ 'a.txt': 'v1\n' }, { fs: { ...fs, open } });
+    if (!answered) writer.hold();
+    await putPlain(pair.ws, 'a.txt', 'v2\n');
+    repo = pair.repo;
+    engine.enqueueWorkspace('a.txt');
+    await reading;
+    // The engine has read the newer text and sent nothing yet; the count sees the old text again, as recorded.
+    await putPlain(pair.ws, 'a.txt', 'v1\n');
+    await putPlain(pair.ws, 'z.txt', 'z\n');
+    arm(2, async () => {
+      goOn();
+      await (answered ? engine.idle() : writer.held);
+    });
+
+    const { files, complete } = await engine.unwritten(LONG);
+    expect(complete).toBe(true);
+    expect(new Map(files.map((file) => [file.plainRel, file.baseHash]))).toEqual(new Map([['a.txt', sha(answered ? 'v2\n' : 'v1\n')], ['z.txt', undefined]]));
+  });
+}
 
 test('a folder that goes at the very end is seen', async () => {
   const { fs, arm } = beforeLook((path) => path.endsWith('x.txt'));
