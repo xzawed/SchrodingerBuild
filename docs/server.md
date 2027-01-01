@@ -19,6 +19,7 @@
 ```
 
 - 루트 키는 `ROOT_KEY`와 `ROOT_KEY_FILE` 중 정확히 하나다. `ROOT_KEY_ID`(1–255바이트)는 필수이고, 이 키로 감싼 모든 값 옆에 저장된다. Compose는 `ROOT_KEY_FILE=/run/secrets/root_key`를 넣으므로 `.env`의 둘은 비워 둔다.
+- 기동할 때 루트 키가 맞는지 실제로 열어 본다. 마스터 키가 풀려야 하고, OTP 비밀과 대기 OTP 비밀이 봉인된 루트 키 id마다 하나라도 열려야 한다. 마스터 키가 풀린 루트 키 id는 그것으로 확인된 것으로 친다. 확인된 루트 키로 봉인된 값 하나가 깨진 것은 기동을 막지 않는다. 너무 짧게 깨져 루트 키 id를 읽을 수 없는 값도 막지 않는다. 그 사용자만 로그인하지 못하고, OTP를 다시 등록하면 된다. 깨진 값 때문에 뜨지 못하는 두 경우는 아래 "기동이 실패할 때"에 있다. 그 id로 봉인된 것이 하나도 없으면 확인할 것도 없으므로 그냥 뜬다.
 - 액세스 토큰은 현재 루트 키에서 HKDF-SHA256(`access-token-v1`)으로 뽑은 키의 HS256 JWT다. `sub`는 사용자 id, `role`은 `admin` 또는 `developer`, `sep`은 발급 때 사용자의 세션 세대(`users.session_epoch`)다. 다만 요청마다 DB에서 사용자를 다시 읽어 권한은 DB의 `role`로 판단하고, 사용자가 없으면 `401 INVALID_TOKEN`, 비활성이면 `401 USER_DISABLED`, 세대가 DB와 다르면 `401 INVALID_TOKEN`이다. `sep`이 없거나 정수가 아닌 토큰도 `401 INVALID_TOKEN`이다. 루트 키를 바꾸면 이미 발급한 액세스 토큰은 즉시 무효다. 리프레시 토큰은 랜덤 32바이트(base64url)이고 DB에는 SHA-256만 있으므로, 루트 키 교체 후에도 유효 기간 안이면 `POST /auth/refresh`로 새 액세스 토큰을 받는다.
 - 리프레시 토큰의 만료는 로그인 때 DB 시각부터 `REFRESH_TOKEN_TTL_SEC`(기본 8시간)이다. 갱신은 그 시각을 늘리지 않고, 방금 쓴 토큰의 `expires_at`을 새 토큰에 복사한다.
 - 한 번 쓴 리프레시 토큰을 다시 내면 `401 REFRESH_REUSED`이고, 그 가족 전체가 폐기된다. 그 뒤에는 그 가족의 가장 최근 토큰도 `REFRESH_REUSED`다. 로그아웃이나 관리자 세션 폐기로 폐기된 토큰을 다시 내면 `401 INVALID_TOKEN`이다.
@@ -28,7 +29,7 @@
   - 로그아웃은 그 리프레시 가족만 폐기하고 세대를 올리지 않는다. 같은 사용자의 다른 액세스 토큰은 그대로다.
 - 데이터 키를 돌리면 이전 `active`는 `readonly`가 되고 프로젝트에 `rekeyRequired: true`가 선다. 멤버가 `POST /projects/:id/rekey-complete`에 현재 `active` 버전을 보내면 플래그가 내려간다. 서버는 파일이 그 버전으로 다시 암호화됐는지 확인하지 않는다. 버전이 현재 `active`가 아니면 `409 REKEY_STALE`이다. 멤버가 아니면 `403`이다.
 - 마스터 키는 기동 직후와 이후 1시간마다 나이를 본다. `MASTER_KEY_ROTATION_DAYS`(기본 7)보다 오래됐으면 돌리고, 데이터 키와 이름 키의 래핑을 새 마스터 키로 다시 감싼다. 실패한 회전은 로그(`master key rotation failed: ...`)만 남기고 프로세스는 유지된다.
-- `POST /admin/root-key/rewrap` 전에 이전 루트 키를 `ROOT_KEY_PREVIOUS_ID`와 `ROOT_KEY_PREVIOUS`로 함께 넣어야 한다. 아직 그 키로 봉인된 마스터 키·OTP·대기 비밀이 있는데 이전 키 없이 재시작하면 `RootKeyMismatchError`(마스터 키) 또는 `UnknownRootKeyError`(OTP·대기 비밀)로 기동이 거부된다. `.env.example`의 순서를 따른다.
+- `POST /admin/root-key/rewrap` 전에 이전 루트 키를 `ROOT_KEY_PREVIOUS_ID`와, `ROOT_KEY_PREVIOUS`나 `ROOT_KEY_PREVIOUS_FILE` 가운데 하나로 함께 넣어야 한다. 이전 키의 값이 틀리거나 새 키와 같으면 기동이 거부된다. 아직 그 키로 봉인된 마스터 키·OTP·대기 비밀이 있는데 이전 키 없이 재시작하면 `RootKeyMismatchError`(마스터 키) 또는 `UnknownRootKeyError`(OTP·대기 비밀)로 기동이 거부된다. `.env.example`의 순서를 따른다.
 
 ## 공통 HTTP
 
@@ -210,7 +211,7 @@ curl -sS http://127.0.0.1:8080/projects \
 | `GET` | `/admin/projects/:id/deploy-credentials` | `{ id, label, createdBy, createdAt, expiresAt, lastUsedAt, revokedAt, revokeReason }[]`(최신순). 폐기·만료된 것도 보인다. 비밀과 해시는 없다 |
 | `POST` | `/admin/projects/:id/deploy-credentials/:credentialId/revoke` | `204`. 이미 폐기됐어도 204이고 처음 시각과 이유는 그대로다. 다른 프로젝트의 것이면 404 |
 | `POST` | `/admin/master-key/rotate` | `{ rewrapped }` — 다시 감싼 데이터 키 수. 이름 키도 다시 감싸지만 이 수에는 들어가지 않고, 감사 `master_key.rotate`의 `detail.nameKeysRewrapped`에 남는다 |
-| `POST` | `/admin/root-key/rewrap` | `{ rewrapped, resealed, resealedPending }` — 다시 감싼 마스터 키, 다시 봉인한 OTP 비밀, 다시 봉인한 대기 OTP 비밀 수. 세 단계가 따로 확정되고 감사 `root_key.rewrap`도 단계마다 하나씩 그 수 하나를 담아 남는다. 중간에 실패하면 다시 부른다 |
+| `POST` | `/admin/root-key/rewrap` | `{ rewrapped, resealed, resealedPending }` — 다시 감싼 마스터 키, 다시 봉인한 OTP 비밀, 다시 봉인한 대기 OTP 비밀 수. 세 단계가 따로 확정되고 감사 `root_key.rewrap`도 단계마다 하나씩 그 수 하나를 담아 남는다. 중간에 실패하면 다시 부른다. 이전 루트 키로 봉인된 값이나 루트 키 id를 읽을 수 없는 값이 깨진 채 있으면 그 단계는 500이고 다시 불러도 같다. 그 사용자의 OTP를 초기화한 뒤 다시 부른다. 비밀번호가 비어 있으면 초대를 다시 발급한다. 비활성 사용자는 둘 다 거부되므로 계정을 켜지 말고 아래 "깨진 비밀 비우기"대로 그 값을 비운다 |
 | `GET` | `/admin/audit` | 쿼리 `limit`(1–1000, 기본 100), `since`(오프셋이 있는 ISO-8601, 그 시각 이후 포함), `before`(감사 id, 그 행보다 오래된 것만), `action`(이름이 정확히 같은 것만). 최신순. 항목은 `{ id, at, userId?, projectId?, action, result, ip?, client?, detail }`. 넘겨 보는 법은 아래 |
 
 감사 기록은 한 번에 1000행까지 준다. 더 오래된 행은 받은 마지막 행의 `id`를 `before`로 넣어 이어서 읽고, 빈 배열이 오면 끝이다. 순서는 `(at, id)` 내림차순이다. `at`은 그 행을 쓴 트랜잭션이 시작한 시각이라 `id`가 큰 행의 `at`이 더 이를 수 있다. 그래서 `id`만 견주어 이어 붙이지 말고 `before`를 쓴다. `before`는 `since`, `action`과 함께 쓸 수 있고, 그 행이 `action`에 맞지 않아도 된다. 없는 id면 `400 BAD_REQUEST`다. `action`에는 소문자, `_`, `.`으로 된 이름만 넣고, 쓰인 적이 없는 이름이면 빈 배열이다.
@@ -294,11 +295,29 @@ Compose는 두 컨테이너의 로그를 10MB 파일 5개까지만 둔다. 로�
 | `Invalid configuration: ...` | `DATABASE_URL`·`PUBLIC_BASE_URL` 누락, 빈 환경 변수(`PORT=`), 양의 정수가 아닌 숫자 값이나 범위 초과(`PORT`≤65535, `SMTP_PORT` 1–65535, `REKEY_LEASE_SEC` 1–86400, `AUDIT_RETENTION_DAYS` 1–36500, `LINK_TTL_HOURS`≤720, `UNLOCK_*`≤1440, `LOCK_*`≤1000), `true`/`false`가 아닌 불리언, `TRUST_PROXY` 형식, `PUBLIC_BASE_URL`(https만 허용, `http`는 `localhost`와 `127.0.0.1`만, 쿼리·프래그먼트·자격 증명 금지), SMTP일 때 `SMTP_HOST`·`MAIL_FROM` 누락, `SMTP_USER`와 `SMTP_PASSWORD`를 짝으로 두지 않음. 문제를 한 줄에 `;`로 모아 보여 준다 |
 | `ROOT_KEY_ID is required` / `ROOT_KEY_ID must be 1-255 bytes` | `ROOT_KEY_ID`가 없거나 비었거나 255바이트를 넘음 |
 | `set exactly one of ROOT_KEY or ROOT_KEY_FILE` | 둘 다 있거나 둘 다 없음. Compose 안에서는 파일이 주입되므로 `.env`에 키를 두지 않는다 |
-| `ROOT_KEY must be base64 of 32 bytes` (`ROOT_KEY_FILE ...`, `ROOT_KEY_PREVIOUS ...`도 같음) | 잘린 값, hex, 32바이트가 아닌 키, 정규형이 아닌 base64. 앞뒤 공백과 끝 줄바꿈은 지운 뒤 검사한다. `randomBytes(32).toString('base64')` |
-| `ROOT_KEY_PREVIOUS_ID and ROOT_KEY_PREVIOUS must be set together` / `previous root key id must be 1-255 bytes` / `previous root key id must differ ...` | `ROOT_KEY_PREVIOUS_ID`는 1–255바이트다. 이전 키와 짝이 맞지 않거나 현재 키와 id가 같음 |
-| `RootKeyMismatchError` | 마스터 키가 모르는 루트 키 id로 감겨 있음(이전 키 없이 재시작), 또는 같은 `ROOT_KEY_ID`에 다른 키 값을 넣음 |
-| `UnknownRootKeyError` | OTP 비밀·대기 비밀이 모르는 루트 키 id로 봉인돼 있음. rewrap이 `rewrapped`/`resealed`/`resealedPending`을 돌려준 뒤에만 이전 키를 뺀다 |
-| `EACCES`로 루트 키 파일을 못 읽음 | 컨테이너 uid 1000이 `./secrets/root_key`를 읽는지 |
+| `ROOT_KEY must be base64 of 32 bytes` (`ROOT_KEY_FILE ...`, `ROOT_KEY_PREVIOUS ...`, `ROOT_KEY_PREVIOUS_FILE ...`도 같음) | 잘린 값, hex, 32바이트가 아닌 키, 정규형이 아닌 base64. 앞뒤 공백과 끝 줄바꿈은 지운 뒤 검사한다. `randomBytes(32).toString('base64')` |
+| `ROOT_KEY_PREVIOUS_ID and ROOT_KEY_PREVIOUS (or ROOT_KEY_PREVIOUS_FILE) must be set together` / `previous root key id must be 1-255 bytes` / `previous root key id must differ ...` | `ROOT_KEY_PREVIOUS_ID`는 1–255바이트다. 이전 키와 짝이 맞지 않거나 현재 키와 id가 같음 |
+| `set only one of ROOT_KEY_PREVIOUS or ROOT_KEY_PREVIOUS_FILE` | 둘 다 있음 |
+| `ROOT_KEY (or ROOT_KEY_FILE) and ROOT_KEY_PREVIOUS (or ROOT_KEY_PREVIOUS_FILE) hold the same key ...` | 이전 키와 현재 키의 값이 같음. 새 키를 만들어 `ROOT_KEY`(또는 그 파일)에 넣지 않은 채 id만 바꾼 것이다 |
+| `RootKeyMismatchError: master key ...` | 마스터 키가 모르는 루트 키 id로 감겨 있음(이전 키 없이 재시작), 또는 같은 `ROOT_KEY_ID`에 다른 키 값을 넣음 |
+| `RootKeyMismatchError: no secret sealed with root key <id> opens ...` | 그 id로 봉인된 OTP 비밀·대기 비밀이 하나도 열리지 않음. 메시지가 가리키는 변수(대개 `ROOT_KEY_PREVIOUS`나 `ROOT_KEY_PREVIOUS_FILE`)에 그 id의 진짜 키를 넣는다. 전에 쓰던 키의 백업에서 찾는다. 키가 확실히 맞으면 표 아래의 "깨진 비밀 비우기"로 간다 |
+| `UnknownRootKeyError` | OTP 비밀·대기 비밀이 모르는 루트 키 id로 봉인돼 있음. rewrap이 `rewrapped`/`resealed`/`resealedPending`을 돌려준 뒤에만 이전 키를 뺀다. 메시지의 id를 쓴 적이 없으면 키가 아니라 id가 적힌 자리가 깨진 것이다. 표 아래의 "깨진 비밀 비우기"로 간다 |
+| `EACCES`로 루트 키 파일을 못 읽음 | 컨테이너 uid 1000이 메시지에 나온 파일(`./secrets/root_key`, 이전 키도 파일로 주면 그 파일)을 읽는지 |
 | 로그인은 되는데 해제·초대 메일이 없음 | `GET /admin/audit`에서 `mail.send`가 `error`인지. `MAIL_TRANSPORT=smtp`이고 인증을 쓰면 서버가 STARTTLS를 안 하고 `SMTP_SECURE`도 거짓이면 전송은 `ETLS`로 실패한다 |
 | 프록시 뒤에서 전원이 `429` | `TRUST_PROXY=true`는 공개 배포에 쓰지 않는다. 홉 수 또는 프록시 IP/CIDR. 서버가 그 프록시 말고 다른 경로로도 닿으면 홉 수를 쓰면 클라이언트가 `X-Forwarded-For`를 위조할 수 있다 |
 | `pnpm server:start`가 설정을 못 봄 | 프로세스는 `.env`를 자동으로 읽지 않는다. `node --env-file=.env packages/server/dist/main.js`로 띄우거나(README), 셸에 변수를 넣거나, Compose를 쓴다. 첫 관리자도 `node --env-file=.env packages/server/dist/bootstrap.js create-admin ...`로 만든다 |
+
+**깨진 비밀 비우기.** 마스터 키가 이미 새 루트 키로 감겨 있고 이전 키로 봉인된 비밀이 모두 깨졌으면, 키가 맞아도 서버가 뜨지 않는다. id가 적힌 자리가 깨져 모르는 id로 읽히는 값은 하나만 있어도 그렇다. 셸 명령(위 "서버 셸의 명령")도 같은 확인을 거치므로 뜨지 않는다. 서버는 떴는데 비활성 사용자의 깨진 값 때문에 `POST /admin/root-key/rewrap`이 500으로 끝날 때도 여기대로 한다. 데이터베이스를 백업하고, psql에서 그 비밀을 찾아 비운다.
+
+```sql
+SELECT id, email, disabled_at, length(totp_secret_enc) AS bytes, get_byte(totp_secret_enc || '\x00', 0) AS id_length, encode(substring(totp_secret_enc FROM 2 FOR get_byte(totp_secret_enc || '\x00', 0)), 'escape') AS root_key_id
+  FROM users WHERE totp_secret_enc IS NOT NULL;
+SELECT id, user_id, length(pending_totp_secret_enc) AS bytes, get_byte(pending_totp_secret_enc || '\x00', 0) AS id_length, encode(substring(pending_totp_secret_enc FROM 2 FOR get_byte(pending_totp_secret_enc || '\x00', 0)), 'escape') AS root_key_id
+  FROM account_links WHERE pending_totp_secret_enc IS NOT NULL;
+UPDATE users SET totp_secret_enc = NULL WHERE id = '<고른 행의 id>';
+UPDATE account_links SET pending_totp_secret_enc = NULL WHERE id = '<고른 행의 id>';
+```
+
+`root_key_id`가 서버가 읽은 루트 키 id이고 `id_length`는 그 바이트 수다. ASCII가 아닌 글자는 `\355`처럼 보인다. `id_length`가 0이거나 `bytes`보다 작지 않으면 id를 읽을 수 없는 값이다. 서버가 뜨지 않을 때는 `root_key_id`가 메시지의 id와 똑같은 행만 고른다. `root-1`과 `root-10`은 다른 id다. rewrap이 실패한 것이면 이전 키의 id로 읽히거나 id가 읽히지 않는 행이다. 그 가운데 누구의 값이 깨졌는지는 서버가 알리지 않는다. 활성 사용자는 로그인이 500으로 끝나는 것으로 안다. 비활성 사용자는 알 길이 없으므로, 그 행들 가운데 `disabled_at`이 있는 것을 모두 비운다.
+
+비운 사용자는 OTP를 다시 등록해야 한다. 관리자는 셸의 `reset-admin`으로, 나머지는 관리자 API의 OTP 초기화로 한다. 비활성 사용자는 다시 켤 때 한다. 이전 키를 잘못 넣은 것이라면 비우지 말고 키를 고친다. 비운 값은 되돌릴 수 없다.

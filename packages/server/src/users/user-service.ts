@@ -8,7 +8,7 @@ import { generateTotpSecret, totpUri } from '../auth/totp.js';
 import { withTx } from '../db/pool.js';
 // Type only: that module imports UserDisabledError from this one.
 import type { DeployCredentialService } from '../deploy-credentials/deploy-credential-service.js';
-import type { KeyService } from '../keys/key-service.js';
+import type { KeyService, SealedSecret } from '../keys/key-service.js';
 import type { LinkService } from '../links/link-service.js';
 import type { AuditActor, ProjectService } from '../projects/project-service.js';
 
@@ -395,12 +395,12 @@ export class UserService {
     });
   }
 
-  // Run at startup: otherwise a dropped ROOT_KEY_PREVIOUS only surfaces as failed logins.
-  async verifySealedSecrets(): Promise<void> {
-    const { rows } = await this.#pool.query<{ totp_secret_enc: Buffer }>(
-      'SELECT totp_secret_enc FROM users WHERE totp_secret_enc IS NOT NULL',
+  /** For the check of the root keys at start. */
+  async sealedSecrets(): Promise<SealedSecret[]> {
+    const { rows } = await this.#pool.query<{ id: string; totp_secret_enc: Buffer }>(
+      'SELECT id, totp_secret_enc FROM users WHERE totp_secret_enc IS NOT NULL',
     );
-    this.#keys.assertSealedRootKeysKnown(rows.map((r) => r.totp_secret_enc));
+    return rows.map((r) => ({ context: totpSecretContext(r.id), sealed: r.totp_secret_enc }));
   }
 
   async resealSecrets(actor: AuditActor = {}): Promise<number> {

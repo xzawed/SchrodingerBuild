@@ -5,7 +5,7 @@ import type { AuditService } from '../audit/audit-service.js';
 import type { RequestMeta } from '../auth/auth-service.js';
 import type { Config } from '../config.js';
 import { withTx } from '../db/pool.js';
-import type { KeyService } from '../keys/key-service.js';
+import type { KeyService, SealedSecret } from '../keys/key-service.js';
 import type { AuditActor } from '../projects/project-service.js';
 
 export type LinkPurpose = 'invite' | 'totp_reset' | 'password_reset' | 'unlock';
@@ -338,12 +338,12 @@ export class LinkService {
     return rows.length;
   }
 
-  // Run at startup: otherwise a dropped ROOT_KEY_PREVIOUS only surfaces as a failed re-enrolment.
-  async verifySealedSecrets(): Promise<void> {
-    const { rows } = await this.#pool.query<{ pending_totp_secret_enc: Buffer }>(
-      'SELECT pending_totp_secret_enc FROM account_links WHERE pending_totp_secret_enc IS NOT NULL',
+  /** For the check of the root keys at start. */
+  async sealedSecrets(): Promise<SealedSecret[]> {
+    const { rows } = await this.#pool.query<{ id: string; pending_totp_secret_enc: Buffer }>(
+      'SELECT id, pending_totp_secret_enc FROM account_links WHERE pending_totp_secret_enc IS NOT NULL',
     );
-    this.#keys.assertSealedRootKeysKnown(rows.map((r) => r.pending_totp_secret_enc));
+    return rows.map((r) => ({ context: pendingTotpContext(r.id), sealed: r.pending_totp_secret_enc }));
   }
 
   // The row locks make a concurrent setPendingTotp either finish before the read or wait for
