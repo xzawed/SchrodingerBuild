@@ -3,6 +3,7 @@ import { expect, test } from 'vitest';
 import { DecryptionError, type DecryptionErrorCode } from '../src/errors.js';
 import {
   MAX_NAME_BYTES,
+  NameCipher,
   NameTooLongError,
   decryptName,
   decryptPath,
@@ -245,4 +246,29 @@ test('renaming a folder changes every descendant segment', () => {
 
 test('decryptPath rejects empty segments', () => {
   expectCode(() => decryptPath(k, 'abc//def'), 'MALFORMED');
+});
+
+test('a cipher gives what the functions give, and works on when the name key is zeroed', () => {
+  const key = Buffer.from(fixedKey);
+  const names = new NameCipher(key);
+  key.fill(0);
+  const path = 'src/한글 폴더/🙂.txt';
+  expect(names.encryptPath(path)).toBe(encryptPath(fixedKey, path));
+  expect(names.decryptPath(encryptPath(fixedKey, path))).toBe(path);
+  expect(names.encryptName('src', 'main.go')).toBe(encryptName(fixedKey, 'src', 'main.go'));
+  expect(names.decryptName('src', encryptName(fixedKey, 'src', 'main.go'))).toBe('main.go');
+  expect(() => new NameCipher(Buffer.alloc(31))).toThrow(TypeError);
+});
+
+test('a disposed cipher refuses: it never works with zeroed keys', () => {
+  const names = new NameCipher(fixedKey);
+  const encrypted = names.encryptName('', 'a');
+  names.dispose();
+  names.dispose();
+  expect(() => names.encryptName('', 'a')).toThrow('wiped');
+  expect(() => names.decryptName('', encrypted)).toThrow('wiped');
+  expect(() => names.encryptPath('a/b')).toThrow('wiped');
+  expect(() => names.decryptPath(encrypted)).toThrow('wiped');
+  // Not the caller's key.
+  expect(fixedKey.some((byte) => byte !== 0)).toBe(true);
 });

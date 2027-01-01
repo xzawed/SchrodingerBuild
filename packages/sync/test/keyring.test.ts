@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { encryptPath } from '@sbuild/crypto';
 import { expect, test } from 'vitest';
 import { KeyRing, isZeroKey } from '../src/keyring.js';
 
@@ -40,6 +41,12 @@ test('setActive requires a version already in the ring', () => {
   expect(ring.get(1)).toBeDefined();
 });
 
+test('names works with the name key of the ring', () => {
+  const nameKey = randomBytes(32);
+  const ring = new KeyRing(nameKey, { version: 1, key: randomBytes(32) });
+  expect(ring.names.decryptPath(encryptPath(nameKey, 'a/b.txt'))).toBe('a/b.txt');
+});
+
 test('dispose zeroes every key and the name key', () => {
   const nameKey = randomBytes(32);
   const key1 = randomBytes(32);
@@ -49,6 +56,7 @@ test('dispose zeroes every key and the name key', () => {
 
   ring.dispose();
 
+  expect(() => ring.names.encryptName('', 'a')).toThrow('wiped');
   expect(isZeroKey(nameKey)).toBe(true);
   expect(isZeroKey(key1)).toBe(true);
   expect(isZeroKey(key2)).toBe(true);

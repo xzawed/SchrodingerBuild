@@ -2,13 +2,10 @@ import type { Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   DecryptionError,
+  type NameCipher,
   NameTooLongError,
   decryptFile,
-  decryptName,
-  decryptPath,
   encryptFile,
-  encryptName,
-  encryptPath,
   isEncrypted,
   normalizeRelPath,
   parseHeader,
@@ -321,7 +318,7 @@ function isCanonicalRel(rel: string): boolean {
 const RECORD_YIELD_EVERY = 500;
 
 /** `decryptPath` for many paths: each folder's name is worked out once. `undefined` for a path that does not decrypt. */
-function pathDecrypter(nameKey: Buffer): (repoRel: string) => string | undefined {
+function pathDecrypter(names: NameCipher): (repoRel: string) => string | undefined {
   const folders = new Map<string, string | undefined>([['', '']]);
   const decrypt = (repoRel: string): string | undefined => {
     const dir = parentRel(repoRel);
@@ -329,7 +326,7 @@ function pathDecrypter(nameKey: Buffer): (repoRel: string) => string | undefined
     const parent = folders.get(dir);
     if (parent === undefined) return undefined;
     try {
-      return joinRel(parent, decryptName(nameKey, parent, lastSegment(repoRel)));
+      return joinRel(parent, names.decryptName(parent, lastSegment(repoRel)));
     } catch (err) {
       if (err instanceof DecryptionError) return undefined;
       throw err;
@@ -556,7 +553,7 @@ export class SyncEngine {
    */
   private async adoptRecord(found: RecordContent): Promise<void> {
     this.requireKey(this.keys.nameKey);
-    const decrypt = pathDecrypter(this.keys.nameKey);
+    const decrypt = pathDecrypter(this.keys.names);
     let count = 0;
     const plainOf = async (repoRel: string): Promise<string | undefined> => {
       if (++count % RECORD_YIELD_EVERY === 0) {
@@ -1671,7 +1668,7 @@ export class SyncEngine {
       let repoRel = names.get(plainRel);
       if (repoRel === undefined) {
         const parent = parentRel(plainRel);
-        const name = encryptName(this.keys.nameKey, parent, lastSegment(plainRel));
+        const name = this.keys.names.encryptName(parent, lastSegment(plainRel));
         repoRel = parent === '' ? name : joinRel(encrypt(parent), name);
         names.set(plainRel, repoRel);
       }
@@ -1722,7 +1719,7 @@ export class SyncEngine {
     }
     this.requireKey(this.keys.nameKey);
     try {
-      return encryptPath(this.keys.nameKey, plainRel);
+      return this.keys.names.encryptPath(plainRel);
     } catch (err) {
       if (reportProblems) {
         this.report({ code: err instanceof NameTooLongError ? 'NAME_TOO_LONG' : 'INVALID_NAME', plainRel });
@@ -2684,7 +2681,7 @@ export class SyncEngine {
   private decryptRel(repoRel: string): string | undefined {
     this.requireKey(this.keys.nameKey);
     try {
-      return decryptPath(this.keys.nameKey, repoRel);
+      return this.keys.names.decryptPath(repoRel);
     } catch (err) {
       if (err instanceof DecryptionError) return undefined;
       throw err;
