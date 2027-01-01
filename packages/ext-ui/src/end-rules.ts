@@ -1,14 +1,14 @@
 // Time limits and decisions of ending a session. No vscode, so the tests can load it.
+import { END_STEP, parseStopResult } from '@sbuild/ext-protocol';
 import { newForeignCount, type CloneScan } from './clone-check.js';
 import type { EndSessionReason } from './notices.js';
 import { activeKey, cloneTrustKey, installAttemptsKey, noticeKey, type CloneTrust } from './state-keys.js';
 
 export const END_SAVE_TIMEOUT_MS = 2_000;
-export const END_DRAFTS_TIMEOUT_MS = 5_000;
-/** The workspace extension's STOP_DRAIN_TIMEOUT_MS (6 s) fits inside it. */
-export const WS_STOP_TIMEOUT_MS = 8_000;
+/** `WS.stop`: the editors' drafts, the last sync, the files it did not write, the keys. */
+export const END_WRITE_TIMEOUT_MS = END_STEP.limitMs;
 /**
- * M7 design 5.6: after step 4, how long the calls the host already took may still apply to the clone. Past it the
+ * M7 design 5.6: after step 3, how long the calls the host already took may still apply to the clone. Past it the
  * cleanup starts: no op starts and nothing is renamed into the clone.
  */
 export const END_REPO_APPLY_WAIT_MS = 2_000;
@@ -26,8 +26,7 @@ export const END_TOKEN_DELETE_TIMEOUT_MS = 3_000;
 /** The container (removal, then the two questions) and the token (end, then delete) run side by side. */
 export const END_CLEANUP_BUDGET_MS =
   END_SAVE_TIMEOUT_MS +
-  END_DRAFTS_TIMEOUT_MS +
-  WS_STOP_TIMEOUT_MS +
+  END_WRITE_TIMEOUT_MS +
   END_REPO_APPLY_WAIT_MS +
   END_CLOSE_TIMEOUT_MS +
   Math.max(END_REMOVAL_MS, END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS);
@@ -193,9 +192,17 @@ export function endStateWrites(p: {
   return writes;
 }
 
-/** container_gone and workspace_lost: the workspace extension is gone or cannot be trusted to answer. */
-export function writesDrafts(reason: EndSessionReason): boolean {
-  return reason !== 'container_gone' && reason !== 'workspace_lost';
+/** Also one that stopped by itself (`workspace_lost`): what it then kept is its answer. */
+export function asksWorkspaceToFinish(reason: EndSessionReason): boolean {
+  return reason !== 'container_gone';
+}
+
+/** What `WS.stop` answered, for the log: written and not written, `?` where that is not known. */
+export function finishedLine(raw: unknown): string {
+  const result = parseStopResult(raw);
+  if (result === undefined) return 'editors=? files=?';
+  const { editors, files } = result;
+  return `editors=${editors.saved}/${editors.failed} files=${files.kept}/${files.lost ?? '?'}`;
 }
 
 /**

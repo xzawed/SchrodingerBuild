@@ -33,7 +33,7 @@ export interface EndStepDeps {
   host: boolean;
   /** Asked once, when the step begins. */
   editors(): readonly DraftInput[];
-  /** Absent while the start has not completed: every file would look unwritten. None becomes a draft then. */
+  /** Absent while the start has not completed: every file would look unwritten. Nothing becomes a draft then. */
   drafts?: Pick<DraftStore, 'write' | 'writeSaved' | 'remove'>;
   held: HeldDrafts;
   disposeKeys(): void;
@@ -66,6 +66,8 @@ export async function endStep(deps: EndStepDeps): Promise<StopResult> {
 
   let editors: readonly DraftInput[] = [];
   let sealedEditors = 0;
+  let missed: number | undefined;
+  const files = new SavedFiles(deps);
   await within(editorsMs, async () => {
     editors = deps.editors();
     for (const editor of editors) {
@@ -78,8 +80,6 @@ export async function endStep(deps: EndStepDeps): Promise<StopResult> {
   await within(0, () => engine.interruptLong());
   if (deps.host) await within(END_STEP.flushMs, () => engine.flushWorkspace({ timeoutMs: left(END_STEP.flushMs), last: true }));
 
-  const files = new SavedFiles(deps);
-  let missed: number | undefined;
   // Also where it does not return: it cuts off the host write that is under way.
   const disposed = await within(filesMs, async () => {
     await engine.dispose();
@@ -109,7 +109,6 @@ export async function endStep(deps: EndStepDeps): Promise<StopResult> {
   }
   files.end();
   deps.disposeKeys();
-
   const unkept = files.unkept();
   return {
     editors: { saved: sealedEditors, failed: editors.length - sealedEditors },

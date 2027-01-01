@@ -49,7 +49,7 @@ export interface SavedFile {
 /** `held`: the record of `heldHash` has this content already. */
 export type SavedOutcome = 'written' | 'held' | 'failed';
 
-/** A saved file with a record, and the texts the clone may have at its path. */
+/** A file with a record, and the texts the clone may have at its path. */
 export interface SavedBase {
   plainRel: string;
   bases: string[];
@@ -217,15 +217,16 @@ export class DraftStore {
   }
 
   /**
-   * The path of each saved-file record that opens, with the texts the clone may have there. For a start in a workspace
-   * that still has its files (`SyncEngine.adoptBases`). What does not open is `restore`'s to report.
+   * The path of each record of a file that opens, with the texts the clone may have there. For a start in a workspace
+   * that still has its files (`SyncEngine.adoptBases`): the file holds the record's text or a later one, also that of an
+   * editor once `restore` has put it there. What does not open is `restore`'s to report.
    */
   async savedBases(): Promise<SavedBase[]> {
     const found: SavedBase[] = [];
     for (const { name } of await this.records().catch(() => [])) {
       try {
         const opened = await this.open(name);
-        if (opened.kind !== 'ok' || opened.meta.saved !== true) continue;
+        if (opened.kind !== 'ok' || opened.meta.untitled === true) continue;
         const { path, baseHash, sent = [] } = opened.meta;
         found.push({ plainRel: path, bases: [...(baseHash === undefined ? [] : [baseHash]), ...sent] });
       } catch (err) {

@@ -101,9 +101,10 @@ function trackCleanHashes(hashes: CleanHashes): vscode.Disposable {
   );
 }
 
-function dirtyFileDocs(): DocSnapshot[] {
+/** Untitled editors are in the window's list, which this extension host sees too (session-end spike S2). */
+function unsavedDocs(): DocSnapshot[] {
   return vscode.workspace.textDocuments
-    .filter((doc) => doc.uri.scheme === 'file' && doc.isDirty)
+    .filter((doc) => doc.isDirty || doc.isUntitled)
     .map((doc) => ({
       uri: doc.uri.toString(),
       scheme: doc.uri.scheme,
@@ -279,6 +280,7 @@ export function activate(context: vscode.ExtensionContext): void {
   let gitChanged = (): void => {};
   let historyChanged = (): void => {};
   let headMoved = (): void => {};
+  const hashes = new CleanHashes();
   const ctl = new WorkspaceController({
     createEngine: (opts) => new SyncEngine(opts),
     recordRoot: syncRecordDir(),
@@ -290,6 +292,7 @@ export function activate(context: vscode.ExtensionContext): void {
         call: (args) => callHost(() => vscode.commands.executeCommand(UI_REPO.apply, args), REPO_APPLY_TIMEOUT_MS),
       }),
     watchWorkspace,
+    editorDrafts: () => draftInputs(unsavedDocs(), hashes),
     showWarning: warn,
     showInfo: inform,
     readProjectConfig: () => readProjectConfigFile(posix.join(WORKSPACE_ROOT, PROJECT_CONFIG_FILE)),
@@ -314,7 +317,6 @@ export function activate(context: vscode.ExtensionContext): void {
   headMoved = () => historyView.headMoved();
   const version = String(context.extension.packageJSON.version);
   const sessionRunning = (): boolean => ctl.active && !ctl.locked;
-  const hashes = new CleanHashes();
 
   const guarded =
     <A extends unknown[], R>(fn: (...args: A) => R, carriesKeys = false) =>
@@ -362,10 +364,6 @@ export function activate(context: vscode.ExtensionContext): void {
         ctl.repoChanged(args);
       }),
     ),
-    vscode.commands.registerCommand(
-      WS.saveDrafts,
-      guarded((args: unknown) => ctl.saveDrafts(draftInputs(dirtyFileDocs(), hashes, args))),
-    ),
     vscode.commands.registerCommand(WS.stop, guarded(() => ctl.stop())),
     vscode.commands.registerCommand(WS.rekey, guarded(() => ctl.rekey())),
     vscode.commands.registerCommand(
@@ -408,5 +406,5 @@ export function activate(context: vscode.ExtensionContext): void {
 export async function deactivate(): Promise<void> {
   const ctl = controller;
   controller = undefined;
-  await ctl?.stop();
+  await ctl?.close();
 }

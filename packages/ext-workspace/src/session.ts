@@ -1,5 +1,5 @@
 import { constants, existsSync } from 'node:fs';
-import { open, utimes, writeFile } from 'node:fs/promises';
+import { open, readdir, utimes, writeFile } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { KEY_LENGTH, zeroize } from '@sbuild/crypto';
 import {
@@ -20,10 +20,9 @@ import {
   type KeyBytes,
   type PingResult,
   type RekeyResult,
-  type SaveDraftsArgs,
-  type SaveDraftsResult,
   type StartMeta,
   type StartResult,
+  type StopResult,
   parseProjectConfig,
 } from '@sbuild/ext-protocol';
 import {
@@ -43,10 +42,10 @@ import {
   type SyncEngineOptions,
   type SyncIssue,
   type VaultSkipReason,
-  isSafeRecordPath,
   scanRepoVersions,
   sha256hex,
 } from '@sbuild/sync';
+import { type EndStepDeps, HeldDrafts, endStep } from './end-step.js';
 import { type GitHost, GitModel, emptyGitSummary } from './git-model.js';
 import { GitWriter } from './git-write.js';
 import { type HistoryHost, HistoryModel } from './history-model.js';
@@ -59,8 +58,12 @@ export interface Disposable {
 
 export type EngineLike = Pick<
   SyncEngine,
+  | 'adoptBases'
   | 'initialLoad'
   | 'fullRescan'
+  | 'flushWorkspace'
+  | 'unwritten'
+  | 'sealIgnored'
   | 'enqueueWorkspace'
   | 'enqueueRepo'
   | 'addKey'
@@ -86,8 +89,6 @@ export type EngineLike = Pick<
   | 'settlePath'
 >;
 
-/** One deadline for the whole drain at stop: the final full rescan plus waiting for idle. Inside the UI's 8 s WS.stop limit. */
-export const STOP_DRAIN_TIMEOUT_MS = 6_000;
 export const RESCAN_INTERVAL_MS = 120_000;
 export const DEADLINE_CHECK_MS = 5_000;
 
@@ -540,8 +541,6 @@ export function cleanRepoRels(raw: unknown): string[] {
 
 // ---- drafts --------------------------------------------------------------------------------
 
-export const MAX_UNTITLED_DRAFTS = 100;
-
 /** Document URI string → sha256 hex of its text (UTF-8) when it was last clean. */
 export class CleanHashes {
   private readonly hashes = new Map<string, string>();
@@ -598,25 +597,20 @@ export interface DocSnapshot {
 }
 
 /**
- * Dirty `file` documents inside the workspace (not the root itself) plus the untitled editors the UI
- * sent in `raw` (`SaveDraftsArgs`). Malformed entries are dropped.
+ * The dirty `file` documents inside the workspace (not the root itself) and the untitled ones that hold a text. Also
+ * those with a path the drafts do not take: `DraftStore.write` counts them as failed.
  */
-export function draftInputs(docs: readonly DocSnapshot[], hashes: CleanHashes, raw: unknown): DraftInput[] {
+export function draftInputs(docs: readonly DocSnapshot[], hashes: CleanHashes): DraftInput[] {
   const out: DraftInput[] = [];
-  for (const doc of docs) {
-    if (doc.scheme !== 'file' || !doc.isDirty) continue;
-    const rel = workspaceRel(doc.path);
-    if (rel === undefined || rel === '' || !isSafeRecordPath(rel)) continue;
-    const baseHash = hashes.baseOf(doc.uri);
-    out.push(baseHash === undefined ? { plainRel: rel, text: doc.text } : { plainRel: rel, text: doc.text, baseHash });
-  }
-  const untitled = (raw as Partial<Record<keyof SaveDraftsArgs, unknown>> | null | undefined)?.untitled;
-  if (Array.isArray(untitled)) {
-    const valid = untitled.filter(
-      (item): item is { name: string; text: string } =>
-        item !== null && typeof item === 'object' && typeof item.name === 'string' && typeof item.text === 'string',
-    );
-    for (const { name, text } of valid.slice(0, MAX_UNTITLED_DRAFTS)) out.push({ untitledName: name, text });
+  for (const { uri, scheme, path, isDirty, text } of docs) {
+    if (scheme === 'untitled' && text !== '') {
+      out.push({ untitledName: path.split('/').pop() || 'Untitled', text });
+    } else if (scheme === 'file' && isDirty) {
+      const rel = workspaceRel(path);
+      if (rel === undefined || rel === '') continue;
+      const baseHash = hashes.baseOf(uri);
+      out.push(baseHash === undefined ? { plainRel: rel, text } : { plainRel: rel, text, baseHash });
+    }
   }
   return out;
 }
@@ -777,71 +771,12 @@ export function restoreNotices(
 
 // ---- session -------------------------------------------------------------------------------
 
-type StoppableEngine = Pick<EngineLike, 'interruptLong' | 'fullRescan' | 'stopped' | 'idle' | 'dispose'>;
-
 /** One editing session: the engine, the keys it owns and whatever feeds it. */
-export class Session<E extends StoppableEngine = EngineLike> {
-  private stopping: Promise<void> | undefined;
-
-  constructor(
-    readonly engine: E,
-    private readonly keys: Disposable,
-    readonly reporter: IssueReporter,
-    private readonly disposables: Disposable[] = [],
-    private readonly drainTimeoutMs: number = STOP_DRAIN_TIMEOUT_MS,
-  ) {}
-
-  /**
-   * Ends a running rekey or import, rescans both sides and lets queued work finish (together up to the
-   * timeout), stops the engine, and only then zeroes the keys.
-   */
-  stop(): Promise<void> {
-    this.stopping ??= this.run();
-    return this.stopping;
-  }
-
-  private async run(): Promise<void> {
-    try {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, this.drainTimeoutMs);
-      });
-      // The rescan picks up a save whose watcher event arrives after stop and a pending .gitignore reload.
-      // A long job holds the queue, so it is interrupted first or the queued writes and the rescan miss the deadline.
-      const settle = (async () => {
-        try {
-          this.engine.interruptLong();
-        } catch {
-          // Still rescan, wait for idle and dispose.
-        }
-        if (!this.engine.stopped()) {
-          try {
-            await this.engine.fullRescan();
-          } catch {
-            // Still wait for idle and dispose.
-          }
-        }
-        await this.engine.idle();
-      })().catch(() => {
-        // Dispose and zeroize regardless.
-      });
-      try {
-        await Promise.race([settle, timeout]);
-      } finally {
-        clearTimeout(timer);
-      }
-      await this.engine.dispose();
-    } finally {
-      this.keys.dispose();
-      for (const d of this.disposables) {
-        try {
-          d.dispose();
-        } catch {
-          // Keep releasing the rest.
-        }
-      }
-    }
-  }
+interface Session {
+  readonly engine: EngineLike;
+  readonly keys: Disposable;
+  readonly reporter: IssueReporter;
+  readonly feeds: Disposable[];
 }
 
 export interface ControllerDeps {
@@ -866,7 +801,8 @@ export interface ControllerDeps {
   readProjectConfig?(): Promise<string | undefined>;
   rescanIntervalMs?: number;
   deadlineCheckMs?: number;
-  stopDrainTimeoutMs?: number;
+  /** The editors whose text is in no file, as drafts. Asked when a session ends and the window stays. */
+  editorDrafts(): readonly DraftInput[];
   /**
    * M7: the engine writes the repo through the host (`HostRepoWriter`); `/repo` is mounted read-only. A session needs
    * the outbox folder for it and does not start without one.
@@ -917,6 +853,9 @@ export class WorkspaceController {
   private readySession: Session | undefined;
   /** The session's drafts store; undefined without a session or a drafts folder. */
   private drafts: DraftStore | undefined;
+  private held = new HeldDrafts();
+  /** What the last end step answered, until the next start. */
+  private ended: StopResult | undefined;
   /** The session's git model; undefined without a session. */
   private gitModel: GitModel | undefined;
   /** The session's index writes (M11); undefined without a session. */
@@ -984,7 +923,9 @@ export class WorkspaceController {
         for (const { key } of args.keys) zeroize(key);
         throw new Error('editing is locked');
       }
-      await this.stopSession();
+      // Its editors stay in the window.
+      await this.stopSession({ host: true, editors: () => [] });
+      this.ended = undefined;
       return this.startSession(args);
     });
   }
@@ -1002,19 +943,6 @@ export class WorkspaceController {
       engineStopped: engine === undefined || engine.stopped(),
       ignoredSkipped: engine?.vaultSkipped() ?? 0,
     };
-  }
-
-  /** Writes the drafts with the session's keys; in the serial chain, so never after stop has zeroed them. */
-  saveDrafts(inputs: readonly DraftInput[]): Promise<SaveDraftsResult> {
-    return this.serial(async () => {
-      const store = this.isLocked ? undefined : this.drafts;
-      if (store === undefined) return { saved: 0, failed: inputs.length };
-      try {
-        return await store.write(inputs);
-      } catch {
-        return { saved: 0, failed: inputs.length };
-      }
-    });
   }
 
   /** The command's arguments as they arrived: `(meta, ...keys)`. */
@@ -1042,8 +970,8 @@ export class WorkspaceController {
     for (const rel of cleanRepoRels(raw)) engine.enqueueRepo(rel);
   }
 
-  // rekey and importCode stay out of the serial chain so saveDrafts, stop and the lock never wait for
-  // them; the engine queue orders them, and a session stop interrupts them.
+  // rekey and importCode stay out of the serial chain so stop and the lock never wait for them; the engine queue orders
+  // them, and the end step interrupts them.
 
   /** Rewrites the repo files of older key versions with the active one. Rejects until a session has started. */
   async rekey(): Promise<RekeyResult> {
@@ -1080,8 +1008,21 @@ export class WorkspaceController {
     }
   }
 
-  stop(): Promise<void> {
-    return this.serial(() => this.stopSession());
+  /** `WS.stop`: the end step. Once the session is over, its answer stays the same until the next start. */
+  stop(): Promise<StopResult> {
+    return this.end({ host: true, editors: () => this.deps.editorDrafts() });
+  }
+
+  /** The window closes or reloads: no host answers any more, and the editor itself keeps what was not saved (hot exit). */
+  async close(): Promise<void> {
+    await this.end({ host: false, editors: () => [] });
+  }
+
+  private end(how: Pick<EndStepDeps, 'host' | 'editors'>): Promise<StopResult> {
+    return this.serial(async () => {
+      this.ended ??= await this.stopSession(how);
+      return this.ended ?? { editors: { saved: 0, failed: how.editors().length }, files: { kept: 0 } };
+    });
   }
 
   private serial<T>(fn: () => Promise<T>): Promise<T> {
@@ -1101,7 +1042,7 @@ export class WorkspaceController {
     for (const k of args.keys) if (k !== active) keys.add(k.version, k.key);
 
     const reporter = new IssueReporter((message) => this.deps.showWarning(message));
-    const disposables: Disposable[] = [reporter];
+    const feeds: Disposable[] = [reporter];
     const workspaceRoot = this.deps.workspaceRoot ?? WORKSPACE_ROOT;
     const draftsRoot = this.deps.draftsRoot ?? DRAFTS_ROOT;
     const ignoredRoot = this.deps.ignoredRoot ?? IGNORED_ROOT;
@@ -1125,7 +1066,7 @@ export class WorkspaceController {
         // A full rescan and a rekey send their writes in batches (M7 Task 5).
         batch: { maxOps: REPO_BATCH_OPS, maxBytes: REPO_BATCH_BYTES },
       });
-      session = new Session(engine, keys, reporter, disposables, this.deps.stopDrainTimeoutMs);
+      session = { engine, keys, reporter, feeds };
       this.session = session;
       this.lastIssues = 0;
       // A destroyed key never comes. Told before the initial load, the engine reads files and git objects of
@@ -1147,6 +1088,22 @@ export class WorkspaceController {
       const history = new HistoryModel(engine, this.deps.history ?? NO_HISTORY_HOST, () => this.deps.onHistoryChange?.(), features);
       this.historyModel = history;
       history.keysChanged(args.destroyedVersions);
+
+      const drafts = rootExists(draftsRoot)
+        ? new DraftStore({
+            draftsRoot,
+            workspaceRoot,
+            projectId,
+            keys,
+            isIgnored: (rel) => engine.isIgnoredPath(rel),
+          })
+        : undefined;
+      this.drafts = drafts;
+      // After a window reload the files are still here, also those the clone never got. The load would take each of them
+      // for a change on both sides.
+      if (drafts !== undefined && (await readdir(workspaceRoot).catch(() => [])).length > 0) {
+        await engine.adoptBases(await drafts.savedBases());
+      }
 
       const { files } = await engine.initialLoad();
 
@@ -1178,17 +1135,9 @@ export class WorkspaceController {
       }
 
       let restoredDrafts: DraftRestore | undefined;
-      if (!rootExists(draftsRoot)) {
+      if (drafts === undefined) {
         this.deps.showWarning(NO_DRAFTS_ROOT_MESSAGE);
       } else {
-        const drafts = new DraftStore({
-          draftsRoot,
-          workspaceRoot,
-          projectId,
-          keys,
-          isIgnored: (rel) => engine.isIgnoredPath(rel),
-        });
-        this.drafts = drafts;
         try {
           // Inside the engine queue, so it never overlaps a reverse write from repoChanged.
           restoredDrafts = await engine.runExclusive(async () => {
@@ -1209,15 +1158,16 @@ export class WorkspaceController {
       for (const { plainRel } of consumed) engine.enqueueWorkspace(plainRel);
       const recorded = await draftsRecorded(engine, consumed, ['recorded']);
 
-      disposables.push(this.deps.watchWorkspace((rel) => engine.enqueueWorkspace(rel)));
+      feeds.push(this.deps.watchWorkspace((rel) => engine.enqueueWorkspace(rel)));
       // Catches changes made while the initial load and the restores ran.
       await engine.fullRescan();
 
       // Now a draft goes if its content is in the repo or the vault, or if neither takes such a file (it would come back
       // at every start). One whose write failed stays: the workspace is lost with the container.
       const spent = new Set([...recorded, ...(await draftsRecorded(engine, consumed, ['recorded', 'never']))]);
-      for (const { names } of spent) if (!engine.stopped()) await this.drafts?.remove(names);
-      let kept = consumed.filter((draft) => !spent.has(draft));
+      for (const { names } of spent) if (!engine.stopped()) await drafts?.remove(names);
+      const held = new HeldDrafts(consumed.filter((draft) => !spent.has(draft)));
+      this.held = held;
 
       const notices = restoreNotices(restoredDrafts, ignored);
       for (const message of notices.info) this.deps.showInfo(message);
@@ -1227,9 +1177,11 @@ export class WorkspaceController {
       // text it was made on, the next start would put it into the file again.
       const rescanOnce = async () => {
         await engine.fullRescan();
-        for (const draft of await draftsRecorded(engine, kept, ['recorded', 'never'])) {
-          kept = kept.filter((other) => other !== draft);
-          if (!engine.stopped()) await this.drafts?.remove(draft.names);
+        for (const { plainRel, names } of await draftsRecorded(engine, held.all(), ['recorded', 'never'])) {
+          // Once the engine has stopped, the end step counts on what is held.
+          if (engine.stopped()) return;
+          held.delete(plainRel);
+          await drafts?.remove(names);
         }
       };
       // One at a time: a rescan ends once the queue is empty, which it never is if others queue up behind it.
@@ -1264,7 +1216,7 @@ export class WorkspaceController {
       };
     } catch (err) {
       if (session === undefined) keys.dispose();
-      else await this.stopSession().catch(() => {});
+      else await this.stopSession({ host: true, editors: () => [] }).catch(() => {});
       throw err;
     }
   }
@@ -1280,9 +1232,12 @@ export class WorkspaceController {
     }
   }
 
-  private async stopSession(): Promise<void> {
+  /** Runs the end step of the session, if there is one. */
+  private async stopSession(how: Pick<EndStepDeps, 'host' | 'editors'>): Promise<StopResult | undefined> {
     for (const timer of this.timers.splice(0)) clearInterval(timer);
     this.deadline = undefined;
+    const { session, held } = this;
+    const drafts = session === this.readySession ? this.drafts : undefined;
     this.drafts = undefined;
     this.readySession = undefined;
     // Before the engine stops: no new state or read reaches the model, and its decrypted texts go now.
@@ -1301,20 +1256,29 @@ export class WorkspaceController {
     const features = this.featureCache;
     this.featureCache = undefined;
     features?.clear();
-    const session = this.session;
-    if (session === undefined) return;
+    if (session === undefined) return undefined;
     this.session = undefined;
     this.lastIssues = session.reporter.count;
-    await session.stop();
+    const disposeKeys = (): void => {
+      session.keys.dispose();
+      for (const feed of session.feeds) {
+        try {
+          feed.dispose();
+        } catch {
+          // Keep releasing the rest.
+        }
+      }
+    };
+    return endStep({ ...how, engine: session.engine, ...(drafts === undefined ? {} : { drafts }), held, disposeKeys });
   }
 
   private async lock(): Promise<void> {
     if (this.isLocked) return;
     this.isLocked = true;
     try {
-      await this.serial(() => this.stopSession());
+      await this.end({ host: false, editors: () => this.deps.editorDrafts() });
     } catch {
-      // Session.stop zeroes the keys even when the engine fails to stop.
+      // The end step zeroes the keys even when the engine fails to stop.
     }
     this.deps.showWarning(LOCKED_MESSAGE);
   }

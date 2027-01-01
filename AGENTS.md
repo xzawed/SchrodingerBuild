@@ -62,7 +62,7 @@ pnpm test
 3. 창이 컨테이너 연결 창으로 바뀐다. `sbuild-ui`는 `extensionKind`가 `ui`라 그 창에서도 호스트에서 돌고, `sbuild-workspace`(`workspace`)는 컨테이너에서 돈다. UI가 `WS.*` 명령을 `vscode.commands.executeCommand`로 부르고, 키도 그 인자로 메모리에서 넘어간다.
 4. `WS.start`를 받은 엔진이 `/repo`를 `/workspace`에 복호화해 풀고, 이후 양쪽 변경을 엔진의 직렬 작업 큐에서 반영한다. 저장소 쓰기는 호스트가 한다. 엔진이 암호문을 `/outbox`에 두고 `sbuild.ui.repo.apply`로 부탁하면, `sbuild-ui`(`packages/ext-ui/src/repo-apply.ts`)가 확인한 뒤 원자적으로 쓴다(`.sbtmp-` 임시 파일 → 이름 바꾸기). 엔진은 `/repo`에 보인 뒤에만 쓰기가 끝난 것으로 본다(M7). 컨테이너 안 `fs.watch`는 호스트 변경을 받지 못하므로 `sbuild-ui`가 호스트 저장소를 감시해 `WS.repoChanged`로 알린다.
 5. `SessionMonitor`가 서버 상태 확인으로 만료·폐기·연락 두절을 판정한다. `WS.ping`이 생존 파일을 갱신한다. 핑이 끊기면 `sbuild-workspace`는 키를 지우고 동기화를 멈추고(`PING_DEADLINE_MS`), PID 1의 `images/common/sbuild-watch`는 컨테이너를 끝낸다(`SBUILD_ALIVE_TIMEOUT_SEC`, `runArgs`가 고정).
-6. 세션이 끝나면 `end-session.ts`가 저장 → 임시본 → `WS.stop`(키 삭제) → 편집기 닫기 → 컨테이너 삭제·토큰 처리 순서로 정리한다. 기다리는 단계마다 시간 상한이 있다(`end-rules.ts`, 합계를 시험으로 고정). 그다음 컨테이너가 지워진 것을 확인하면 호스트 클론을 검사하고(`clone-check.ts`), 깨끗할 때만 클론을 다시 연다(M3-B 설계 5.12).
+6. 세션이 끝나면 `end-session.ts`가 저장 → `WS.stop` → 편집기 닫기 → 컨테이너 삭제·토큰 처리 순서로 정리한다. `WS.stop`은 편집기의 임시본, 마지막 동기화, 못 쓴 파일의 임시본, 키 삭제를 13초 안에 한다(`packages/ext-workspace/src/end-step.ts`). 기다리는 단계마다 시간 상한이 있다(`end-rules.ts`, 합계를 시험으로 고정). 그다음 컨테이너가 지워진 것을 확인하면 호스트 클론을 검사하고(`clone-check.ts`), 깨끗할 때만 클론을 다시 연다(M3-B 설계 5.12).
 
 ## 지켜야 할 규칙
 

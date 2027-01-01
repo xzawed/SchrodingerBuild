@@ -10,8 +10,7 @@ export const WS = {
   addKeys: 'sbuild.ws.addKeys', // (...AddKeysArgs) => void
   // ({ repoRels: string[] }) => void: repo-relative paths with `/` separators; '' means the whole repo.
   repoChanged: 'sbuild.ws.repoChanged',
-  stop: 'sbuild.ws.stop', // () => void
-  saveDrafts: 'sbuild.ws.saveDrafts', // (SaveDraftsArgs) => SaveDraftsResult; called before stop
+  stop: 'sbuild.ws.stop', // () => StopResult: what the clone did not get is a draft then, and the keys are gone
   rekey: 'sbuild.ws.rekey', // () => RekeyResult
   importCode: 'sbuild.ws.importCode', // () => ImportCodeResult
   gitState: 'sbuild.ws.gitState', // (GitStateArgs) => void
@@ -115,21 +114,6 @@ export interface PingResult {
   engineStopped: boolean;
   /** Ignored files not vaulted this session. */
   ignoredSkipped: number;
-}
-
-/** An untitled editor's content. `name` is the last segment of its URI (e.g. 'Untitled-1'). */
-export interface UntitledDraft {
-  name: string;
-  text: string;
-}
-
-export interface SaveDraftsArgs {
-  untitled: UntitledDraft[];
-}
-
-export interface SaveDraftsResult {
-  saved: number;
-  failed: number;
 }
 
 export interface AddKeysMeta {

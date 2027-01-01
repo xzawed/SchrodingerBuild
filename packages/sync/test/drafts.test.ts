@@ -815,13 +815,15 @@ test('savedBases names the texts the clone may have', async () => {
   const { ws, draftsRoot, keys, store } = await setup();
   for (const rel of ['a.txt', 'new.txt', 'editor.txt']) await putPlain(ws, rel, rel);
   await writeSaved(store, [{ plainRel: 'a.txt', baseHash: hashOf('v1'), sent: [hashOf('v2')] }, { plainRel: 'new.txt' }]);
-  await store.write([{ plainRel: 'editor.txt', text: 'typed', baseHash: hashOf('editor.txt') }]);
+  await store.write([{ plainRel: 'editor.txt', text: 'typed', baseHash: hashOf('editor.txt') }, { untitledName: 'Untitled-1', text: 'x' }]);
   await fsp.writeFile(join(draftsRoot, 'f'.repeat(32)), 'not a record');
 
   const bases = await store.savedBases();
 
   expect(bases.sort((a, b) => (a.plainRel < b.plainRel ? -1 : 1))).toEqual([
     { plainRel: 'a.txt', bases: [hashOf('v1'), hashOf('v2')] },
+    // Restored, an editor's text is in the file, and the clone may still have the one it was typed on.
+    { plainRel: 'editor.txt', bases: [hashOf('editor.txt')] },
     { plainRel: 'new.txt', bases: [] },
   ]);
   expect(await storeFor(ws, join(draftsRoot, 'missing'), keys).savedBases()).toEqual([]);
