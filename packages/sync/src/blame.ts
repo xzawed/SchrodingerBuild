@@ -1,13 +1,15 @@
 /*
  * Line comparison and the blame walk (M9 design 5.6). Pure: no I/O, no keys. The workspace extension reads the
  * versions, decrypts them and calls `step` once per version, yielding between versions; one comparison runs
- * synchronously and is bounded by the merge caps (`MAX_MERGE_BYTES`, `MAX_MERGE_LINES`).
+ * synchronously and is bounded by the merge caps (`MAX_MERGE_BYTES`, `MAX_MERGE_LINES`) and in time
+ * (`LINE_DIFF_MAX_MS`; the editor's buffer, `BUFFER_DIFF_MAX_MS`).
  *
- * Lines compare as bytes, line end included: an added or removed final newline changes that line, and `\r` is part of
- * the line (as git does). The line diff is node-diff3's; where a change can be split more than one way it may choose
- * other lines than git's xdiff (design L12). Tests pin the properties instead (design 5.6 "맞음의 기준").
+ * Versions compare as bytes, line end included: an added or removed final newline changes that line, and `\r` is part
+ * of the line (as git does). Only `mapBuffer` leaves the line ends and a leading BOM out, since the editor changes
+ * both on its own. The line diff is node-diff3's (`line-diff.ts`); where a change can be split more than one way it may
+ * choose other lines than git's xdiff (design L12). Tests pin the properties instead (design 5.6 "맞음의 기준").
  */
-import { diffIndices } from 'node-diff3';
+import { BUFFER_DIFF_MAX_MS, type Clock, lineDiffLimit, matchLines } from './line-diff.js';
 import { MAX_MERGE_BYTES, MAX_MERGE_LINES, isMergeableText, splitLines } from './merge3.js';
 
 /** Why the walk stopped before a line's commit was proven. The same members as ext-protocol's `HISTORY_BOUNDARY_REASONS`. */
@@ -37,24 +39,12 @@ export function blameLines(plaintext: Buffer): string[] | 'not-text' | 'too-larg
   return lines.length > MAX_MERGE_LINES ? 'too-large' : lines;
 }
 
-/** For each line of `newLines`, the index of the same line in `oldLines`, or -1 for a line the change added or rewrote. */
-export function unchangedMap(oldLines: readonly string[], newLines: readonly string[]): Int32Array {
-  const map = new Int32Array(newLines.length).fill(-1);
-  let oldAt = 0;
-  let newAt = 0;
-  const pairUntil = (newEnd: number) => {
-    for (; newAt < newEnd; newAt++, oldAt++) map[newAt] = oldAt;
-  };
-  // Changed runs in order: `[start, length]` in each buffer, starts counted from 0.
-  for (const run of diffIndices(oldLines, newLines)) {
-    pairUntil(run.buffer2[0]);
-    if (oldAt !== run.buffer1[0]) throw new Error('unchangedMap: runs out of step');
-    oldAt = run.buffer1[0] + run.buffer1[1];
-    newAt = run.buffer2[0] + run.buffer2[1];
-  }
-  pairUntil(newLines.length);
-  if (oldAt !== oldLines.length) throw new Error('unchangedMap: runs out of step');
-  return map;
+/**
+ * For each line of `newLines`, the index of the same line in `oldLines`, or -1 for a line the change added or rewrote.
+ * Undefined when the comparison did not end within `LINE_DIFF_MAX_MS`.
+ */
+export function unchangedMap(oldLines: readonly string[], newLines: readonly string[], now?: Clock): Int32Array | undefined {
+  return matchLines(oldLines, newLines, lineDiffLimit(now));
 }
 
 const PENDING: BlameOwner = { kind: 'pending' };
@@ -71,7 +61,10 @@ export class BlameWalk {
   private left: number;
   private finished = false;
 
-  constructor(target: readonly string[]) {
+  constructor(
+    target: readonly string[],
+    private readonly now?: Clock,
+  ) {
     this.found = target.map(() => PENDING);
     this.at = Int32Array.from(target.keys());
     this.current = target;
@@ -88,16 +81,17 @@ export class BlameWalk {
    * the change added or rewrote are `commit`'s; the rest move to `parent`. Equal versions (a re-encryption commit) and
    * a parent with only more lines (a delete-only commit) give `commit` no line. `parent` undefined: `commit` created
    * the file (or recreated it, or made it a regular file); every pending line is `commit`'s and the walk is finished.
-   * No-op once finished.
+   * No-op once finished. False when the comparison ran out of time: the walk is where it was, and the caller stops it.
    */
-  step(commit: string, parent: readonly string[] | undefined): void {
-    if (this.finished) return;
+  step(commit: string, parent: readonly string[] | undefined): boolean {
+    if (this.finished) return true;
     const owner: BlameOwner = { kind: 'commit', commit };
     if (parent === undefined) {
       this.settle(owner);
-      return;
+      return true;
     }
-    const map = unchangedMap(parent, this.current);
+    const map = unchangedMap(parent, this.current, this.now);
+    if (map === undefined) return false;
     for (let line = 0; line < this.at.length; line++) {
       const pos = this.at[line];
       if (pos < 0) continue;
@@ -112,6 +106,7 @@ export class BlameWalk {
     }
     this.current = parent;
     if (this.left === 0) this.finished = true;
+    return true;
   }
 
   /** Final: every pending line becomes a boundary with `reason`, never the last commit read. No-op once finished. */
@@ -137,15 +132,30 @@ export class BlameWalk {
   }
 }
 
+/** Lines without their line ends and without a leading BOM: what of a file the editor shows as text. */
+function shownLines(lines: readonly string[]): string[] {
+  return lines.map((line, k) => (k === 0 && line.startsWith('\ufeff') ? line.slice(1) : line).replace(/\r?\n$/, ''));
+}
+
 /**
  * The owners of an editor buffer from the owners of its HEAD version: a line the buffer keeps unchanged keeps its
- * owner (so lines below an inserted one keep theirs), a line it added or changed is `uncommitted`.
+ * owner (so lines below an inserted one keep theirs), a line it added or changed is `uncommitted`. The editor gives
+ * the whole buffer one line end and leaves a BOM out, so neither makes a line a changed one, nor does an added or
+ * removed final newline. `too-large`: the buffer is past the merge caps. `too-slow`: the comparison did not end within
+ * `BUFFER_DIFF_MAX_MS`, and would not for this text later either.
  */
 export function mapBuffer(
   headLines: readonly string[],
   headOwners: readonly BlameOwner[],
   bufferLines: readonly string[],
-): Array<BlameOwner | { kind: 'uncommitted' }> {
-  const map = unchangedMap(headLines, bufferLines);
+  now?: Clock,
+): Array<BlameOwner | { kind: 'uncommitted' }> | 'too-large' | 'too-slow' {
+  if (bufferLines.length > MAX_MERGE_LINES) return 'too-large';
+  const shown = shownLines(bufferLines);
+  let bytes = 0;
+  for (const line of shown) bytes += Buffer.byteLength(line, 'utf8');
+  if (bytes > MAX_MERGE_BYTES) return 'too-large';
+  const map = matchLines(shownLines(headLines), shown, lineDiffLimit(now, BUFFER_DIFF_MAX_MS));
+  if (map === undefined) return 'too-slow';
   return Array.from(map, (from) => (from >= 0 ? headOwners[from] : { kind: 'uncommitted' as const }));
 }

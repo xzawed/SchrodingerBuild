@@ -30,6 +30,8 @@ import {
   type ConsumedDraft,
   type ContentRecord,
   DEFAULT_VAULT_EXCLUDES,
+  DEFAULT_VAULT_MAX_FILES,
+  DEFAULT_VAULT_MAX_TOTAL_BYTES,
   DraftStore,
   ImportTargetNotEmptyError,
   ImportTooLargeError,
@@ -92,7 +94,8 @@ export const DEADLINE_CHECK_MS = 5_000;
 export const NOT_SBUILD_CONTAINER = 'not an sbuild container';
 
 export const LOCKED_MESSAGE =
-  'SchrodingerBuild: UI 확장의 응답이 290초 동안 없어 편집을 잠갔습니다. 동기화를 멈췄고 키를 지웠습니다. 컨테이너는 곧 종료됩니다.';
+  `SchrodingerBuild: UI 확장의 응답이 ${PING_DEADLINE_MS / 1000}초 동안 없어 편집을 잠갔습니다. ` +
+  '동기화를 멈췄고 키를 지웠습니다. 컨테이너는 곧 종료됩니다.';
 
 // ---- keys ----------------------------------------------------------------------------------
 
@@ -295,8 +298,7 @@ export async function touchAlive(file: string = ALIVE_FILE, now: Date = new Date
 
 const KEPT = '저장소 파일은 덮어쓰지 않았고, 이 경로의 작업 공간 변경은 저장소에 반영되지 않습니다.';
 
-function repoIssueMessage(code: SyncIssue['code'], repoRel: string): string {
-  const where = repoRel === '' ? '저장소' : `저장소 파일 ${repoRel}`;
+function repoIssueMessage(code: SyncIssue['code'], where: string): string {
   switch (code) {
     case 'WRONG_PROJECT':
       return `${where}: 다른 프로젝트의 암호문이라 작업 공간으로 가져오지 않았습니다. ${KEPT}`;
@@ -307,7 +309,8 @@ function repoIssueMessage(code: SyncIssue['code'], repoRel: string): string {
     case 'UNSUPPORTED_VERSION':
       return `${where}: 이 확장이 모르는 새 형식으로 암호화되어 작업 공간으로 가져오지 않았습니다. 확장을 업데이트하세요. ${KEPT}`;
     case 'MALFORMED_NAME':
-      // The name itself, not a count: it is the only way to find the entry in the clone. It is shown as text (`noticeText`).
+      // The first ones by their own name (`IssueReporter` counts the rest): it is the only way to find the entry in the
+      // clone. It is shown as text (`noticeText`).
       return `${where}: 이름을 복호화하지 못해 작업 공간으로 가져오지 않았습니다. 저장소 파일은 그대로 둡니다.`;
     case 'KEY_VERSION_UNAVAILABLE':
       return `${where}: 서버가 이 파일의 키 버전을 주지 않아 복호화할 수 없습니다. 같은 경로의 작업 공간 변경은 현재 키로 저장소에 씁니다(옛 내용은 git 이력에만 남습니다).`;
@@ -322,8 +325,7 @@ function repoIssueMessage(code: SyncIssue['code'], repoRel: string): string {
   }
 }
 
-function workspaceIssueMessage(code: SyncIssue['code'], plainRel: string): string {
-  const where = plainRel === '' ? '작업 공간' : plainRel;
+function workspaceIssueMessage(code: SyncIssue['code'], where: string): string {
   switch (code) {
     case 'CONFLICT':
       return `${where}: 저장소와 작업 공간에서 함께 바뀌었습니다. 작업 공간 내용은 충돌 사본(.sbuild-conflict-…)으로 남기고 저장소 내용을 가져왔습니다.`;
@@ -340,19 +342,48 @@ function workspaceIssueMessage(code: SyncIssue['code'], plainRel: string): strin
   }
 }
 
-/** Repo-side issues are described by their encrypted path only, even if a plaintext path came along. */
-export function issueMessage(issue: SyncIssue): string {
+/**
+ * Repo-side issues are described by their encrypted path only, even if a plaintext path came along. With `rest` the text
+ * is about that many more issues of this code and side, and names none of them.
+ */
+export function issueMessage(issue: SyncIssue, rest?: number): string {
+  const { code, repoRel, plainRel } = issue;
+  const more = rest === undefined ? undefined : `이 밖에 ${repoRel !== undefined ? '저장소' : '작업 공간'} 쪽 ${rest}개`;
   let text: string;
-  if (issue.code === 'KEYS_DISPOSED') text = '키가 지워져 동기화를 멈췄습니다.';
-  else if (issue.repoRel !== undefined) text = repoIssueMessage(issue.code, issue.repoRel);
-  else if (issue.plainRel !== undefined) text = workspaceIssueMessage(issue.code, issue.plainRel);
-  else text = `동기화 문제가 생겼습니다(${issue.code}).`;
+  if (code === 'KEYS_DISPOSED') text = '키가 지워져 동기화를 멈췄습니다.';
+  else if (repoRel !== undefined) text = repoIssueMessage(code, more ?? (repoRel === '' ? '저장소' : `저장소 파일 ${repoRel}`));
+  else if (plainRel !== undefined) text = workspaceIssueMessage(code, more ?? (plainRel === '' ? '작업 공간' : plainRel));
+  else text = `동기화 문제가 생겼습니다(${code}).`;
   return `SchrodingerBuild: ${text}`;
 }
 
-/** Shows each distinct issue once per session and counts them. Only the count leaves this extension. */
+/** Repo-side issues of one code that get a notice each. The rest share one line. */
+const ISSUE_NOTICES = 3;
+/**
+ * The same for damaged repo files, and for issues with a workspace path only: something to merge, or a file that is in
+ * this container and nowhere else, so its name is not shown again by the next session.
+ */
+const ISSUE_NOTICES_PER_FILE = 10;
+/** The line about the rest waits until no new issue of its code and side came for this long. */
+export const ISSUE_QUIET_MS = 2_000;
+
+interface IssueNotices {
+  shown: number;
+  rest: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Shows the distinct issues of a session and counts them. Only the count leaves this extension. Every conflict is one of
+ * its own, also on a path that had one before: each made another copy. The first ones of a code get a notice each, the
+ * rest one line with their number, shown again with the new number when more came. The repo side and the workspace side
+ * of a code are counted apart.
+ */
 export class IssueReporter {
   private readonly seen = new Set<string>();
+  /** Keyed by code and side. */
+  private readonly notices = new Map<string, IssueNotices>();
+  private disposed = false;
 
   constructor(private readonly show: (message: string) => void) {}
 
@@ -362,13 +393,37 @@ export class IssueReporter {
 
   report(issue: SyncIssue): void {
     const key =
-      issue.repoRel !== undefined
-        ? JSON.stringify([issue.code, 'r', issue.repoRel])
-        : JSON.stringify([issue.code, 'w', issue.plainRel ?? null]);
+      issue.code === 'CONFLICT'
+        ? JSON.stringify([issue.code, this.seen.size])
+        : issue.repoRel !== undefined
+          ? JSON.stringify([issue.code, 'r', issue.repoRel])
+          : JSON.stringify([issue.code, 'w', issue.plainRel ?? null]);
     if (this.seen.has(key)) return;
     this.seen.add(key);
+    const repoSide = issue.repoRel !== undefined;
+    const group = `${issue.code}:${repoSide ? 'r' : 'w'}`;
+    const notices = this.notices.get(group) ?? { shown: 0, rest: 0 };
+    this.notices.set(group, notices);
+    if (notices.shown < (repoSide && issue.code !== 'TAMPERED' ? ISSUE_NOTICES : ISSUE_NOTICES_PER_FILE)) {
+      notices.shown++;
+      this.tryShow(issueMessage(issue));
+      return;
+    }
+    notices.rest++;
+    clearTimeout(notices.timer);
+    if (this.disposed) return;
+    notices.timer = unref(setTimeout(() => this.tryShow(issueMessage(issue, notices.rest)), ISSUE_QUIET_MS));
+  }
+
+  /** Lines still waiting are not shown any more. */
+  dispose(): void {
+    this.disposed = true;
+    for (const notices of this.notices.values()) clearTimeout(notices.timer);
+  }
+
+  private tryShow(message: string): void {
     try {
-      this.show(issueMessage(issue));
+      this.show(message);
     } catch {
       // Showing a warning must not break the engine's queue.
     }
@@ -383,11 +438,14 @@ export interface AutoSaveSettings {
   localHistoryEnabled: unknown;
 }
 
+/** The longest `files.autoSaveDelay` that design 7 accepts. */
+const MAX_AUTO_SAVE_DELAY_MS = 1000;
+
 /** Names of the effective settings that differ from design 7 (autosave within 1 s, no local history). */
 export function autoSaveProblems(s: AutoSaveSettings): string[] {
   const problems: string[] = [];
   if (s.autoSave !== 'afterDelay') problems.push('files.autoSave');
-  if (typeof s.autoSaveDelay !== 'number' || !(s.autoSaveDelay <= 1000)) problems.push('files.autoSaveDelay');
+  if (typeof s.autoSaveDelay !== 'number' || !(s.autoSaveDelay <= MAX_AUTO_SAVE_DELAY_MS)) problems.push('files.autoSaveDelay');
   if (s.localHistoryEnabled !== false) problems.push('workbench.localHistory.enabled');
   return problems;
 }
@@ -395,7 +453,7 @@ export function autoSaveProblems(s: AutoSaveSettings): string[] {
 export function autoSaveWarning(problems: string[]): string {
   return (
     `SchrodingerBuild: 편집기 설정이 기준과 다릅니다: ${problems.join(', ')}. ` +
-    '기준은 files.autoSave=afterDelay, files.autoSaveDelay<=1000, workbench.localHistory.enabled=false입니다. ' +
+    `기준은 files.autoSave=afterDelay, files.autoSaveDelay<=${MAX_AUTO_SAVE_DELAY_MS}, workbench.localHistory.enabled=false입니다. ` +
     '편집 세션이 갑자기 끝나면 저장하지 않은 변경은 사라집니다.'
   );
 }
@@ -654,7 +712,10 @@ export function vaultSkippedMessage(reason: VaultSkipReason, plainRel: string, m
     case 'too-large':
       return `SchrodingerBuild: 무시 파일 ${plainRel}은(는) ${maxBytes}바이트를 넘어 보관하지 않습니다. 편집 세션이 끝나면 사라집니다.`;
     case 'limit':
-      return `SchrodingerBuild: 무시 파일 보관 한도(1만 개 또는 200MiB)에 이르러 ${plainRel} 등은 보관하지 않습니다.`;
+      return (
+        `SchrodingerBuild: 무시 파일 보관 한도(${DEFAULT_VAULT_MAX_FILES / 10_000}만 개 또는 ${DEFAULT_VAULT_MAX_TOTAL_BYTES / 1024 ** 2}MiB)에 이르러 ` +
+        `${plainRel} 등은 보관하지 않습니다.`
+      );
     case 'kept-record':
       return `SchrodingerBuild: ${plainRel}는 되살리지 못한 이전 보관본이 있어 새 내용을 보관하지 않습니다.`;
   }
@@ -792,6 +853,8 @@ export interface ControllerDeps {
   draftsRoot?: string;
   ignoredRoot?: string;
   importRoot?: string;
+  /** The engine's folder for the record of what was last synced (`syncRecordDir`); without it no record is kept. */
+  recordRoot?: string;
   /** Default `existsSync`. A missing drafts or vault folder turns that feature off for the session; a missing import folder fails the import. */
   rootExists?(path: string): boolean;
   /** The workspace's schrodinger.yml text; undefined if there is none. */
@@ -800,10 +863,10 @@ export interface ControllerDeps {
   deadlineCheckMs?: number;
   stopDrainTimeoutMs?: number;
   /**
-   * M7: the engine writes the repo through the host (`HostRepoWriter`). With it a session needs the outbox folder and
-   * does not start without one; without it the engine writes `/repo` itself.
+   * M7: the engine writes the repo through the host (`HostRepoWriter`); `/repo` is mounted read-only. A session needs
+   * the outbox folder for it and does not start without one.
    */
-  createRepoWriter?(): RepoWriter;
+  createRepoWriter(): RepoWriter;
   outboxRoot?: string;
   /** The UI extension's git commands; without it every object read and resolve fails. */
   git?: GitHost;
@@ -1033,30 +1096,29 @@ export class WorkspaceController {
     for (const k of args.keys) if (k !== active) keys.add(k.version, k.key);
 
     const reporter = new IssueReporter((message) => this.deps.showWarning(message));
-    const disposables: Disposable[] = [];
+    const disposables: Disposable[] = [reporter];
     const workspaceRoot = this.deps.workspaceRoot ?? WORKSPACE_ROOT;
     const draftsRoot = this.deps.draftsRoot ?? DRAFTS_ROOT;
     const ignoredRoot = this.deps.ignoredRoot ?? IGNORED_ROOT;
     const rootExists = (path: string) => (this.deps.rootExists ?? existsSync)(path);
     let session: Session | undefined;
     try {
-      let repoWriter: RepoWriter | undefined;
-      if (this.deps.createRepoWriter !== undefined) {
-        // An older UI extension's container has no outbox: its /repo is writable and nothing would apply the writes.
-        if (!rootExists(this.deps.outboxRoot ?? OUTBOX_ROOT)) {
-          this.deps.showWarning(NO_OUTBOX_MESSAGE);
-          throw new NoOutboxError();
-        }
-        repoWriter = this.deps.createRepoWriter();
+      // An older UI extension's container has no outbox: its /repo is writable and nothing would apply the writes.
+      if (!rootExists(this.deps.outboxRoot ?? OUTBOX_ROOT)) {
+        this.deps.showWarning(NO_OUTBOX_MESSAGE);
+        throw new NoOutboxError();
       }
+      const repoWriter = this.deps.createRepoWriter();
       const engine = this.deps.createEngine({
         repoRoot: this.deps.repoRoot ?? REPO_ROOT,
         workspaceRoot,
         projectId,
         keys,
         onIssue: (issue) => reporter.report(issue),
+        ...(this.deps.recordRoot === undefined ? {} : { recordDir: this.deps.recordRoot }),
+        repoWriter,
         // A full rescan and a rekey send their writes in batches (M7 Task 5).
-        ...(repoWriter === undefined ? {} : { repoWriter, batch: { maxOps: REPO_BATCH_OPS, maxBytes: REPO_BATCH_BYTES } }),
+        batch: { maxOps: REPO_BATCH_OPS, maxBytes: REPO_BATCH_BYTES },
       });
       session = new Session(engine, keys, reporter, disposables, this.deps.stopDrainTimeoutMs);
       this.session = session;

@@ -245,6 +245,9 @@ targets:
     expect(devTargetStopText('devTargetOverlayFailed', { unverified: true })).toBe(
       `Docker에서 대상 환경 위에 얹은 개발 컨테이너 층을 확인하지 못해 대상 환경으로 시작하지 않습니다. ${OPEN_TO_FIX}`,
     );
+    expect(devTargetStopText('devTargetUnsupported', { unverified: true })).toBe(
+      `Docker에서 대상 환경 이미지로 편집기 컨테이너를 띄울 수 있는지 확인하지 못해 대상 환경으로 시작하지 않습니다. ${OPEN_TO_FIX}`,
+    );
     expect(devTargetStopText('devTargetRejected', { unverified: true })).toBe(devTargetStopText('devTargetRejected'));
   });
 

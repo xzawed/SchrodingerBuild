@@ -60,7 +60,7 @@ test('language settings and the common settings share no key', () => {
 
 test('devImagePickItems keeps the picker labels and order', () => {
   expect(devImagePickItems()).toEqual([
-    { label: 'go', description: 'Go 1.24 + gopls' },
+    { label: 'go', description: 'Go 1.27 + gopls' },
     { label: 'python', description: 'Python 3.12' },
     { label: 'rust', description: 'Rust 1.88 + rust-src' },
     { label: 'node', description: 'Node.js 26 + npm' },

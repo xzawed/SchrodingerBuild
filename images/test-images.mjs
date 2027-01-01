@@ -51,8 +51,6 @@ const ENGINE_LIKE_GAP_MS = 20;
 const GIT_SUBDIR = 'git-checkout';
 const GIT_FILES = 100;
 const GIT_TOGGLES = 10;
-const GIT_READ_SUBDIR = 'git-read';
-const GIT_READ_MS = 15000;
 const LATENCY_SAMPLES = 20;
 const LATENCY_MAX_MS = 1000;
 
@@ -78,7 +76,7 @@ function oneLine(s, max = 300) {
   return t.length > max ? `${t.slice(0, max)}...` : t;
 }
 
-// The functions below are also injected into container-side scripts via toString(),
+// Of the functions below, those CONTAINER_PRELUDE names are also injected into container-side scripts via toString(),
 // so they may only use fs, path, crypto, the constants above and each other.
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -99,6 +97,7 @@ function newRenameStats() {
   return { renames: 0, failures: { EACCES: 0, EBUSY: 0, EPERM: 0 }, retriedRenames: 0, maxRetries: 0, gaveUp: 0, otherErrors: [] };
 }
 
+// The host only: nothing in the container writes the clone (M7 design 5.4).
 async function atomicReplace(dir, name, buf, stats) {
   const tmp = path.join(dir, '.sbtmp-' + crypto.randomBytes(8).toString('hex'));
   fs.writeFileSync(tmp, buf);
@@ -146,12 +145,10 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const readline = require('readline');
-const SIZE = ${SIZE}, DIGEST = ${DIGEST}, RETRIES = ${RETRIES}, RETRY_MS = ${RETRY_MS};
+const SIZE = ${SIZE}, DIGEST = ${DIGEST};
 ${sleep}
 ${makeContent}
 ${verifyContent}
-${newRenameStats}
-${atomicReplace}
 ${newReadStats}
 ${readAndVerify}
 function onLine(handler) { readline.createInterface({ input: process.stdin }).on('line', handler); }
@@ -253,6 +250,11 @@ function proxyBuildArgs() {
   return ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'].flatMap((name) => ['--build-arg', `${name}=${proxy}`]);
 }
 
+/** The end of a failed build's output, which holds what the failed step said: a CI runner keeps no other record. */
+function printBuildTail(r) {
+  console.log(r.err.split('\n').slice(-25).join('\n'));
+}
+
 function buildImage(lang) {
   const dockerfile = path.join(IMAGES_DIR, `dev-${lang}`, 'Dockerfile');
   if (!fs.existsSync(dockerfile)) return { ok: false, detail: `missing ${path.relative(REPO_ROOT, dockerfile)}` };
@@ -262,8 +264,7 @@ function buildImage(lang) {
   const r = docker(['build', '--progress=plain', ...proxy, '-t', imageTag(lang), '-f', dockerfile, IMAGES_DIR]);
   const sec = ((performance.now() - t0) / 1000).toFixed(1);
   if (r.code !== 0) {
-    const tail = r.err.split('\n').slice(-25).join('\n');
-    console.log(tail);
+    printBuildTail(r);
     return { ok: false, detail: `docker build exited ${r.code} after ${sec}s` };
   }
   console.log(`build ${imageTag(lang)} done in ${sec}s`);
@@ -300,15 +301,22 @@ async function waitGone(id, fromMs, limitSec = 45) {
 
 /**
  * Seconds from the container's start, or from `from` (epoch seconds, the container's clock), to its end as the daemon
- * recorded it; null when it does not end or the daemon does not tell. Works for a container that removed itself.
+ * recorded it; null when it does not end or the daemon does not tell. Works for a container that removed itself. The
+ * start is read from the container while it is there: the daemon keeps only its last few hundred events, and other
+ * containers can push the start out before the end. On a busy PC it sometimes answers with no event at all, so the end is
+ * asked for up to five times.
  */
 async function endedAfter(id, from) {
+  const startedAt = from ?? Date.parse(docker(['inspect', '-f', '{{.State.StartedAt}}', id]).out) / 1000;
   if ((await waitGone(id, performance.now())) === null) return null;
-  const now = docker(['info', '--format', '{{.SystemTime}}']).out;
-  const r = docker(['events', '--since', '0', '--until', now, '--filter', `container=${id}`, '--filter', 'event=start', '--filter', 'event=die', '--format', '{{.Action}} {{.TimeNano}}']);
-  const at = (action) => Number(new RegExp(`^${action} (\\d+)$`, 'm').exec(r.out)?.[1] ?? NaN) / 1e9;
-  const sec = at('die') - (from ?? at('start'));
-  return Number.isFinite(sec) ? sec : null;
+  for (let i = 0; i < 5; i++) {
+    const now = docker(['info', '--format', '{{.SystemTime}}']).out;
+    const r = docker(['events', '--since', '0', '--until', now, '--filter', `container=${id}`, '--filter', 'event=die', '--format', '{{.TimeNano}}']);
+    const sec = Number(/^\d+$/m.exec(r.out)?.[0] ?? NaN) / 1e9 - startedAt;
+    if (Number.isFinite(sec)) return sec;
+    await sleep(500);
+  }
+  return null;
 }
 
 /**
@@ -321,7 +329,7 @@ function touchAlive(id) {
 }
 
 function goneDetail(sec, minSec) {
-  return sec === null ? 'no end seen in 45s' : `ended after ${sec.toFixed(1)}s (window ${minSec}-${GONE_MAX_SEC}s, daemon's clock)`;
+  return sec === null ? 'no end seen in 45s, or no record of it' : `ended after ${sec.toFixed(1)}s (window ${minSec}-${GONE_MAX_SEC}s, daemon's clock)`;
 }
 
 const goneOk = (sec, minSec) => sec !== null && sec >= minSec && sec <= GONE_MAX_SEC;
@@ -576,7 +584,7 @@ async function checkWatchRemovesForwarding(lang) {
 }
 
 // Item 10 (Grok review of PR #150): liveness is checked on the watch's first round, as the 5 s loop did before.
-// With a 0 s timeout and no alive file the container ends at once; a first check after 25 rounds takes about 5 s.
+// With a 0 s timeout and no alive file the container ends at once; a watch that first waits its 5 s takes longer than the limit below.
 async function checkWatchChecksAtStart(lang) {
   const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: '0' });
   const sec = await waitGone(id, performance.now(), 20);
@@ -689,6 +697,28 @@ async function checkFixedEnvironment(lang) {
   }
 }
 
+// Item 14: the watch checks liveness every 5 s of the clock, however long its rounds take. A `grep` found first on the
+// fixed PATH (a tmpfs, the root is read-only) makes each round more than 2 s long: 25 of them would take over 50 s. Not
+// a planted `sleep`: the shell remembers where it found the first one; `grep` runs in a subshell and is looked up anew.
+const CLOCK_ITEM = '14 watch checks liveness by the clock';
+const SLOW_GREP_PLANT = "printf '#!/bin/sh\\nsleep 2\\nexit 1\\n' > /usr/local/sbin/grep && chmod +x /usr/local/sbin/grep && echo ok";
+
+async function checkWatchClock(lang) {
+  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC }, ['--tmpfs', '/usr/local/sbin:rw,exec,size=1m']);
+  try {
+    const plant = docker(['exec', id, '/bin/sh', '-c', SLOW_GREP_PLANT]);
+    const sec = await endedAfter(id);
+    record(
+      lang,
+      CLOCK_ITEM,
+      plant.out === 'ok' && goneOk(sec, NO_ALIVE_MIN_SEC),
+      `timeout=${WATCH_TIMEOUT_SEC}s, no alive file, slow grep planted ${plant.out || plant.code}: ${goneDetail(sec, NO_ALIVE_MIN_SEC)}`,
+    );
+  } finally {
+    removeContainer(id);
+  }
+}
+
 // Item 13 (agent host block design 4): the watch ends VS Code's agent host by the start of its environment entry, and
 // writes a status line at the start and every 5 s: whether it has ever seen a channel folder. Three containers:
 // - main: the stand-in agent host ignores TERM, INT and HUP, so only SIGKILL ends it. One process has the same text
@@ -701,6 +731,9 @@ async function checkFixedEnvironment(lang) {
 const AGENT_HOST_ITEM = '13 watch ends the agent host';
 const AGENT_HOST_ENTRY = 'VSCODE_ESM_ENTRYPOINT=vs/platform/agentHost/node/agentHostMain';
 const STUBBORN = (pidFile) => `echo $$ > ${pidFile}; trap '' TERM INT HUP; while :; do sleep 1; done`;
+// The same process gets the entry only after it wrote its ID: on a busy PC the watch can be faster than the shell. Run it
+// without the entry in its environment.
+const STUBBORN_AGENT_HOST = `echo $$ > /tmp/agent.pid; trap '' TERM INT HUP; exec env ${AGENT_HOST_ENTRY} /bin/sh -c 'while :; do sleep 1; done'`;
 const FAILING_GREP_PLANT = [
   "printf '#!/bin/sh\\necho x >> /tmp/grep-used\\necho /proc/4194303/environ\\nexit 2\\n' > /usr/local/sbin/grep",
   'chmod +x /usr/local/sbin/grep',
@@ -738,8 +771,8 @@ async function checkWatchEndsAgentHost(lang) {
     const inherited = start(Object.fromEntries([AGENT_HOST_ENTRY.split('=')]));
     const failingPlant = docker(['exec', failing, '/bin/sh', '-c', FAILING_GREP_PLANT]);
     const planted = [
-      docker(['exec', '-d', '-e', AGENT_HOST_ENTRY, main, '/bin/sh', '-c', STUBBORN('/tmp/agent.pid')]),
-      docker(['exec', '-d', inherited, '/bin/sh', '-c', STUBBORN('/tmp/agent.pid')]),
+      docker(['exec', '-d', main, '/bin/sh', '-c', STUBBORN_AGENT_HOST]),
+      docker(['exec', '-d', '-e', 'VSCODE_ESM_ENTRYPOINT=', inherited, '/bin/sh', '-c', STUBBORN_AGENT_HOST]),
       docker(['exec', '-d', '-e', `OTHER=${AGENT_HOST_ENTRY}`, main, '/bin/sh', '-c', STUBBORN('/tmp/other.pid')]),
       docker(['exec', '-d', '-e', 'VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess', main, '/bin/sh', '-c', STUBBORN('/tmp/host.pid')]),
       docker(['exec', main, 'mkdir', '/tmp/vscode-ah-ext-t']),
@@ -775,10 +808,130 @@ async function checkWatchEndsAgentHost(lang) {
   }
 }
 
+// Item 15: what run-flags.json says about privileges holds in the running container, for PID 1 and for a `docker exec` as
+// the editors start their servers: exactly the kept capabilities, no new privileges, the limit on tasks. The dropped
+// capabilities of Docker's default set are refused in practice, and the kept ones do what they are kept for
+// (docs/extension.md). NET_BIND_SERVICE is only seen in the numbers: its use needs a file that carries it.
+// The outbox is a folder of this user (0700) on the host, which on Linux is not the container's root.
+const PRIVILEGES_ITEM = '15 capabilities, no new privileges and task limit';
+/** Bit numbers of capability(7): Docker's default set. */
+const DEFAULT_CAPS = {
+  CHOWN: 0, DAC_OVERRIDE: 1, FOWNER: 3, FSETID: 4, KILL: 5, SETGID: 6, SETUID: 7, SETPCAP: 8, NET_BIND_SERVICE: 10,
+  NET_RAW: 13, SYS_CHROOT: 18, MKNOD: 27, AUDIT_WRITE: 29, SETFCAP: 31,
+};
+const flagValues = (flag) => RUN_FLAGS.flatMap((a, i) => (a === flag ? [RUN_FLAGS[i + 1]] : []));
+const PRIVILEGE_STATUS = [
+  'for p in 1 self; do grep -E "^(CapPrm|CapEff|CapBnd|NoNewPrivs):" /proc/$p/status; done',
+  'cat /sys/fs/cgroup/pids.max 2>/dev/null || cat /sys/fs/cgroup/pids/pids.max',
+].join('; ');
+// Prints one errno per dropped capability, 1 (EPERM) when refused: a raw socket, a capability on a file.
+const DROPPED_PERL = [
+  'socket(my $raw, 2, 3, 1); print "NET_RAW ", ($raw && fileno($raw) ? 0 : $! + 0), "\n";',
+  'my $arch = `uname -m`; chomp $arch; my $nr = { x86_64 => 188, aarch64 => 5 }->{$arch};',
+  'my ($f, $name, $cap) = ("/tmp/sbuild-cap", "security.capability", pack("V5", 0x02000001, 1 << 10, 0, 0, 0)); open(my $o, ">", "/tmp/sbuild-cap");',
+  '$! = 0; my $r = defined $nr ? syscall($nr, $f, $name, $cap, 20, 0) : 0; print "SETFCAP ", ($r == 0 ? 0 : $! + 0), "\n";',
+].join(' ');
+// A message to the kernel's audit log, as sshd sends one at a login with a terminal, which it cuts off when that is
+// refused (EPERM). A kernel without audit has nothing to refuse.
+const AUDIT_PERL =
+  'if (socket(my $a, 16, 3, 9)) { syswrite($a, pack("VvvVV", 16 + 8, 1005, 5, 1, 0) . "sbuild  "); sysread($a, my $b, 64); exit(unpack("x16 l<", $b) == -1) }';
+const KEPT_USE = [
+  'd=/tmp/sbuild-own; mkdir $d && echo x > $d/f && chmod 0600 $d/f && chown -R 1000:1000 $d && chmod 0700 $d && echo "own ok"',
+  'echo y >> $d/f && chmod 2755 $d && [ "$(stat -c %a $d)" = 2755 ] && echo "other ok"',
+  'setpriv --reuid 1000 --regid 1000 --clear-groups --bounding-set=-all sleep 60 & p=$!',
+  'sleep 0.5; [ "$(stat -c %u /proc/$p)" = 1000 ] && kill "$p" && echo "user ok"',
+  'chroot / true && echo "chroot ok"',
+  `perl -e '${AUDIT_PERL}' && echo "audit ok"`,
+  'echo z > /outbox/a && mv /outbox/a /outbox/b && echo "outbox ok"',
+].join('\n');
+
+function checkPrivileges(lang) {
+  const kept = flagValues('--cap-add');
+  const dropped = Object.keys(DEFAULT_CAPS).filter((name) => !kept.includes(name));
+  const want = kept.reduce((sum, name) => sum + 2 ** DEFAULT_CAPS[name], 0).toString(16).padStart(16, '0');
+  const outbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sbuild-outbox-'));
+  let id;
+  try {
+    id = runContainer(lang, {}, ['--mount', `type=bind,source=${outbox},target=/outbox`]);
+    const lines = docker(['exec', id, '/bin/sh', '-c', PRIVILEGE_STATUS]).out.split('\n').map((l) => l.trim().split(/\s+/));
+    const masks = lines.filter(([name]) => /^Cap/.test(name)).map(([, mask]) => mask);
+    const noNew = lines.filter(([name]) => name === 'NoNewPrivs:').map(([, value]) => value);
+    const limit = lines.at(-1)[0];
+    const refused = Object.fromEntries(docker(['exec', id, 'perl', '-e', DROPPED_PERL]).out.split('\n').map((l) => l.split(' ')));
+    const node = docker(['exec', id, 'mknod', '/tmp/sbuild-null', 'c', '1', '3']);
+    refused.MKNOD = node.code !== 0 && /Operation not permitted/.test(node.err) ? '1' : '0';
+    const use = docker(['exec', id, '/bin/sh', '-c', KEPT_USE]);
+    const works = (use.out.match(/^(own|other|user|chroot|audit|outbox) ok$/gm) ?? []).length;
+    const onHost = fs.existsSync(path.join(outbox, 'b'));
+    const pass =
+      want !== '0'.repeat(16) && masks.length === 6 && masks.every((mask) => mask === want) &&
+      noNew.join() === '1,1' && flagValues('--pids-limit').join() === limit &&
+      dropped.length > 0 && dropped.every((name) => refused[name] === '1') &&
+      works === 6 && onHost;
+    record(
+      lang,
+      PRIVILEGES_ITEM,
+      pass,
+      `permitted/effective/bounding of PID 1 and exec: ${[...new Set(masks)].join(',')} (want ${want} on 6: ${masks.length}); no new privileges ${noNew.join('/')}; task limit ${limit}; ` +
+        `refused (errno, want 1): ${dropped.map((name) => `${name} ${refused[name]}`).join(', ')}; kept ones in use ${works}/6${works === 6 ? '' : ` ${oneLine(use.err)}`}; outbox entry on the host ${onHost}`,
+    );
+  } finally {
+    if (id) removeContainer(id);
+    fs.rmSync(outbox, { recursive: true, force: true });
+  }
+}
+
+// Item 16: at the limit on tasks (--pids-limit) nothing can be started, and the watch has only what its shell does itself.
+// It must neither end a container whose alive file is touched nor keep one whose is not. Two helpers that start nothing
+// more themselves: one touches the alive file for 14 s and then says on the container's first output when it did last (a
+// `docker exec` still gets its shell, but that cannot start a `touch`), the other takes every free slot, again and
+// again. The status lines go on, or VS Code's window would end the session. The editor's cleanup cannot look at the
+// processes there, so it must give no answer rather than a clean one. The limit here is small, so that the PC does not
+// notice. One image is enough: the shell is dash in all of them.
+const TASK_LIMIT_ITEM = '16 watch at the task limit';
+const SMALL_TASK_LIMIT = 64;
+const TOUCH_PERL =
+  'my $end = time + 14; my $at; while (time < $end) { $at = time; utime(undef, undef, "/run/sbuild/alive"); select(undef, undef, undef, 0.5) } open(my $o, ">", "/proc/1/fd/2"); print $o "sbuild-test: last touch $at\n"; close $o; sleep 600;';
+const FILL_PERL =
+  '$SIG{CHLD} = "IGNORE"; while (1) { my $p = fork; if (!defined $p) { select(undef, undef, undef, 0.005) } elsif ($p == 0) { sleep 600; exit } }';
+
+async function checkWatchAtTaskLimit(lang) {
+  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC }, ['--pids-limit', String(SMALL_TASK_LIMIT)]);
+  try {
+    const touched = touchAlive(id) !== null;
+    const helpers = [TOUCH_PERL, FILL_PERL].every((script) => docker(['exec', '-d', id, 'perl', '-e', script]).code === 0);
+    await sleep(3000);
+    const tasks = Number(docker(['stats', '--no-stream', '--format', '{{.PIDs}}', id]).out);
+    const cleanup = docker(['exec', '-i', ...FIXED_EXEC_ENV, id, '/bin/sh', '-c', HOST_FORWARD_CLEANUP_SCRIPT]);
+    const noAnswer = cleanup.code !== 0 && cleanup.out === '';
+    const t0 = performance.now();
+    let last;
+    while (last === undefined && isRunning(id) && performance.now() - t0 < 40_000) {
+      last = /^sbuild-test: last touch (\d+)$/m.exec(docker(['logs', id]).err)?.[1];
+      await sleep(500);
+    }
+    const running = isRunning(id);
+    const said = oneLine(docker(['logs', '--tail', '2', id]).err, 160);
+    const lines = watchStatusLines(id);
+    const gaps = lines.slice(1).map((line, i) => line.at - lines[i].at);
+    const status = lines.length >= 3 && gaps.every((gap) => gap <= 10) && lines.every((line) => !line.seen);
+    const sec = last === undefined ? null : await endedAfter(id, Number(last));
+    record(
+      lang,
+      TASK_LIMIT_ITEM,
+      touched && helpers && tasks === SMALL_TASK_LIMIT && last !== undefined && running && status && noAnswer && goneOk(sec, TOUCHED_MIN_SEC),
+      `helpers started ${touched && helpers}; tasks after 3s ${tasks} of ${SMALL_TASK_LIMIT}; the editor's cleanup there exits ${cleanup.code} with "${cleanup.out}" (want an error and no answer); running after 14s of touches ${last !== undefined && running}${last === undefined ? ` (it said: ${said})` : `; status lines ${gaps.map((gap) => gap.toFixed(1)).join('/')}s apart (want at most 10) ${status}; after the last touch ${goneDetail(sec, TOUCHED_MIN_SEC)}`}`,
+    );
+  } finally {
+    removeContainer(id);
+  }
+}
+
 async function testImage(lang, built) {
   const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container', '8 no build proxy in env', '9 watch removes forwarding paths', '10 watch checks liveness at start', '11 no core dumps'];
   if (lang === FIXED_ENV_LANG) items.push('12 fixed exec environment');
-  items.push(AGENT_HOST_ITEM);
+  items.push(AGENT_HOST_ITEM, CLOCK_ITEM, PRIVILEGES_ITEM);
+  if (lang === FIXED_ENV_LANG) items.push(TASK_LIMIT_ITEM);
   if (!built.ok) {
     for (const item of items) record(lang, item, false, `image not built: ${built.detail}`);
     return;
@@ -811,19 +964,31 @@ async function testImage(lang, built) {
   await guard(items[9], () => checkWatchChecksAtStart(lang))();
   if (lang === FIXED_ENV_LANG) await guard(items[11], () => checkFixedEnvironment(lang))();
   await guard(AGENT_HOST_ITEM, () => checkWatchEndsAgentHost(lang))();
+  await guard(CLOCK_ITEM, () => checkWatchClock(lang))();
+  await guard(PRIVILEGES_ITEM, () => checkPrivileges(lang))();
+  if (lang === FIXED_ENV_LANG) await guard(TASK_LIMIT_ITEM, () => checkWatchAtTaskLimit(lang))();
 }
 
 // ---------------------------------------------------------------------------
 // M13 Task 8: a target's env image under the overlay (design 5.5), and the probe (design 5.6)
 // ---------------------------------------------------------------------------
 
-const DEBIAN = 'debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0';
+// The overlay's own Debian, so the two need one pull.
+const DEBIAN = /^FROM (\S+) AS sbuild-tini$/m.exec(fs.readFileSync(path.join(IMAGES_DIR, 'dev-target', 'Dockerfile'), 'utf8'))[1];
+// A glibc image that also has the musl package, and content below /tmp, where the editor container mounts a tmpfs.
+const GLIBC_AND_MUSL = [
+  `FROM ${DEBIAN}`,
+  'RUN apt-get update && apt-get install -y --no-install-recommends musl && ls /lib/ld-musl-*.so.1',
+  'RUN mkdir /tmp/deps && touch /tmp/deps/x',
+  '',
+].join('\n');
 const TARGET_LANG = 'cpp';
 const readExample = (rel) => fs.readFileSync(path.join(REPO_ROOT, 'examples', ...rel.split('/')), 'utf8');
 // contract: the dev image contract this overlay must keep. probe: the paths on its stdin and the lines it must write.
 const TARGET_SUBJECTS = [
   { scope: 'target:debian', dockerfile: () => `FROM ${DEBIAN}\n`, contract: true, paths: ['/cache/deps', '/etc', '/var/run/x'], expect: ['hidden 1', 'link 2'] },
   { scope: 'target:cpp-example', dockerfile: () => readExample('cpp/build.Dockerfile'), contract: true, paths: ['/cache/deps'], expect: [] },
+  { scope: 'target:glibc-and-musl', dockerfile: () => GLIBC_AND_MUSL, contract: false, paths: ['/tmp/deps', '/tmp/other'], expect: ['hidden 0'] },
   { scope: 'target:alpine', dockerfile: () => readExample('go/build.Dockerfile'), contract: false, paths: ['/cache/gomod'], expect: ['musl', 'missing libstdc++', 'missing bash', 'missing grep'] },
   { scope: 'target:no-shell', dockerfile: () => 'FROM scratch\nLABEL io.sbuild.test=1\n', contract: false, paths: [], expect: 'no-shell' },
 ];
@@ -840,7 +1005,10 @@ function buildTargetSubject(subject, i) {
   const overlayTag = `sbuild-devenvtest-m13-${i}:test`;
   const t0 = performance.now();
   const env = docker(['build', ...proxyBuildArgs(), '-t', envTag, '--label', TEST_LABEL, '-'], subject.dockerfile());
-  if (env.code !== 0) return { ok: false, detail: `env build exited ${env.code}: ${oneLine(env.err.split('\n').slice(-5).join(' '))}` };
+  if (env.code !== 0) {
+    printBuildTail(env);
+    return { ok: false, detail: `env build exited ${env.code}` };
+  }
   targetImages.push(envTag);
   const envId = inspectOne('{{.Id}}', envTag);
   const pin = `sbuild-envpin-0e2e0013:${crypto.randomBytes(8).toString('hex')}`;
@@ -851,7 +1019,10 @@ function buildTargetSubject(subject, i) {
       '--build-arg', `BASE_IMAGE=${pin}`, '--build-arg', `DEV_LANG=${TARGET_LANG}`,
       '-f', path.join(IMAGES_DIR, 'dev-target', 'Dockerfile'), IMAGES_DIR,
     ]);
-    if (overlay.code !== 0) return { ok: false, detail: `overlay build exited ${overlay.code}: ${oneLine(overlay.err.split('\n').slice(-5).join(' '))}` };
+    if (overlay.code !== 0) {
+      printBuildTail(overlay);
+      return { ok: false, detail: `overlay build exited ${overlay.code}` };
+    }
     targetImages.push(overlayTag);
     const [envLayers, overlayLayers] = [envId, overlayTag].map((ref) => JSON.parse(inspectOne('{{json .RootFS.Layers}}', ref) ?? 'null') ?? []);
     const onEnv = overlayLayers.length > envLayers.length && envLayers.every((l, k) => overlayLayers[k] === l);
@@ -863,11 +1034,11 @@ function buildTargetSubject(subject, i) {
   }
 }
 
-/** As probeRunArgs: no mount or network, read-only, seccomp, core 1, the fixed environment, the paths on stdin. */
+/** As probeRunArgs: no mount or network, read-only, the limit on tasks, seccomp, core 1, the fixed environment, the paths on stdin. */
 function runTargetProbe(image, paths) {
   const r = docker(
     [
-      'run', '--rm', '-i', '--network', 'none', '--read-only', '--tmpfs', '/tmp', '--ulimit', 'core=1',
+      'run', '--rm', '-i', '--network', 'none', '--read-only', '--pids-limit', flagValues('--pids-limit').join(), '--ulimit', 'core=1',
       '--security-opt', `seccomp=${SECCOMP_PROFILE}`, '--user', '0:0', '--entrypoint', '/bin/sh', ...FIXED_EXEC_ENV,
       '--label', TEST_LABEL, image, '-c', PROBE_SCRIPT,
     ],
@@ -879,7 +1050,7 @@ function runTargetProbe(image, paths) {
 
 async function testTargetSubject(subject, i) {
   const items = ['T1 overlay build on the env layers', 'T2 probe'];
-  if (subject.contract) items.push('1 labels', '2 read-only root', '3 tmpfs writable', '5 watch stops without liveness', '6 watch keeps running with liveness', '9 watch removes forwarding paths', '12 fixed exec environment', AGENT_HOST_ITEM);
+  if (subject.contract) items.push('1 labels', '2 read-only root', '3 tmpfs writable', '5 watch stops without liveness', '6 watch keeps running with liveness', '9 watch removes forwarding paths', '12 fixed exec environment', AGENT_HOST_ITEM, CLOCK_ITEM, PRIVILEGES_ITEM, TASK_LIMIT_ITEM);
   let built;
   try {
     built = buildTargetSubject(subject, i);
@@ -927,6 +1098,9 @@ async function testTargetSubject(subject, i) {
   await guard('9 watch removes forwarding paths', () => checkWatchRemovesForwarding(scope))();
   await guard('12 fixed exec environment', () => checkFixedEnvironment(scope))();
   await guard(AGENT_HOST_ITEM, () => checkWatchEndsAgentHost(scope))();
+  await guard(CLOCK_ITEM, () => checkWatchClock(scope))();
+  await guard(PRIVILEGES_ITEM, () => checkPrivileges(scope))();
+  await guard(TASK_LIMIT_ITEM, () => checkWatchAtTaskLimit(scope))();
 }
 
 async function testTargets() {
@@ -941,13 +1115,35 @@ function removeTargetImages() {
 // Item 8: bind mount (once, node:22-bookworm, two host locations)
 // ---------------------------------------------------------------------------
 
-const C2H_WRITER = `
+// The engine's way to the clone (M7 design 5.4): the ciphertext as a new file in /outbox, one line to the host, and the
+// write is over once /repo shows the new content.
+const OUTBOX_WRITER = `
+let answered = null;
+onLine((l) => { if (answered !== null) answered(l); });
 (async () => {
-  const stats = newRenameStats();
+  const st = { sent: 0, refused: 0, unseen: 0, torn: 0, seenMs: [] };
   const t0 = Date.now();
-  for (let i = 0; i < ${REPLACEMENTS}; i++) await atomicReplace('/repo', 'c2h.bin', makeContent(), stats);
-  stats.ms = Date.now() - t0;
-  console.log('RESULT ' + JSON.stringify(stats));
+  for (let i = 0; i < ${REPLACEMENTS}; i++) {
+    const buf = makeContent();
+    const id = crypto.randomBytes(16).toString('hex');
+    fs.writeFileSync('/outbox/' + id, buf, { flag: 'wx' });
+    const answer = new Promise((r) => { answered = r; });
+    console.log('PUT ' + id + ' ' + buf.subarray(SIZE - DIGEST).toString('hex'));
+    st.sent++;
+    if ((await answer) !== 'OK ' + id) { st.refused++; continue; }
+    const from = Date.now();
+    for (;;) {
+      let cur = null;
+      try { cur = fs.readFileSync('/repo/c2h.bin'); } catch {}
+      if (cur !== null && !verifyContent(cur)) st.torn++;
+      else if (cur !== null && cur.equals(buf)) { st.seenMs.push(Date.now() - from); break; }
+      if (Date.now() - from > 5000) { st.unseen++; break; }
+      await sleep(1);
+    }
+  }
+  st.ms = Date.now() - t0;
+  console.log('RESULT ' + JSON.stringify(st));
+  process.exit(0);
 })().catch(fail);
 `;
 
@@ -965,21 +1161,6 @@ onStop(() => { running = false; });
   st.versions = st.seen.size;
   delete st.seen;
   console.log('RESULT ' + JSON.stringify(st));
-  process.exit(0);
-})().catch(fail);
-`;
-
-const C2H_PERIODIC_WRITER = `
-let running = true;
-onStop(() => { running = false; });
-(async () => {
-  const stats = newRenameStats();
-  console.log('READY');
-  while (running) {
-    await atomicReplace('/repo/${GIT_READ_SUBDIR}', 'c.bin', makeContent(), stats);
-    await sleep(${ENGINE_LIKE_READ_MS});
-  }
-  console.log('RESULT ' + JSON.stringify(stats));
   process.exit(0);
 })().catch(fail);
 `;
@@ -1016,11 +1197,11 @@ onLine((l) => {
   const [cmd, arg] = l.split(' ');
   try {
     if (cmd === 'PING') console.log('PONG ' + arg);
-    else if (cmd === 'W') { fs.writeFileSync('/repo/lat-c2h.txt', arg); console.log('WROTE ' + arg); }
-    else if (cmd === 'M') { fs.writeFileSync('/repo/' + arg, 'container ' + Date.now()); console.log('MADE ' + arg); }
+    else if (cmd === 'W') { fs.writeFileSync('/outbox/lat-c2h.txt', arg); console.log('WROTE ' + arg); }
+    else if (cmd === 'M') { fs.writeFileSync(arg, 'container ' + Date.now()); console.log('MADE ' + arg); }
     else if (cmd === 'STAT') {
-      const s = fs.statSync('/repo/' + arg, { bigint: true });
-      console.log('STAT ' + arg + ' ' + fs.statSync('/repo/' + arg).mtimeMs + ' ' + s.mtimeNs);
+      const s = fs.statSync(arg, { bigint: true });
+      console.log('STAT ' + arg + ' ' + fs.statSync(arg).mtimeMs + ' ' + s.mtimeNs);
     }
   } catch (e) { console.log('CMDERR ' + cmd + ' ' + (e.code || e.message)); }
 });
@@ -1040,22 +1221,24 @@ onStop(() => {
 console.log('READY');
 `;
 
-function startHostReader(file) {
-  const st = newReadStats();
-  let running = true;
-  const done = (async () => {
-    while (running) {
-      readAndVerify(file, st);
-      await new Promise((r) => setImmediate(r));
-    }
-  })();
-  return async () => {
-    running = false;
-    await done;
-    st.versions = st.seen.size;
-    delete st.seen;
-    return st;
-  };
+/** Answers the container's PUT lines as the host applier does: read the entry, replace the file in the clone, remove the entry. */
+async function applyOutbox(session, dirs) {
+  const stats = newRenameStats();
+  let torn = 0;
+  for (;;) {
+    const line = await session.waitLine((l) => /^(PUT|RESULT|ERROR) /.test(l), 60000);
+    if (line === null) throw new Error(`outbox writer is silent; stderr: ${oneLine(session.stderr)}`);
+    const [kind, id, digest] = line.split(' ');
+    if (kind === 'ERROR') throw new Error(`container script: ${line.slice(6)}`);
+    if (kind === 'RESULT') return { stats, torn, container: JSON.parse(line.slice(7)) };
+    const entry = path.join(dirs.outbox, id);
+    const buf = fs.readFileSync(entry);
+    const whole = verifyContent(buf) && buf.subarray(SIZE - DIGEST).toString('hex') === digest;
+    if (whole) await atomicReplace(dirs.repo, 'c2h.bin', buf, stats);
+    else torn++;
+    fs.unlinkSync(entry);
+    session.send(`${whole ? 'OK' : 'NO'} ${id}`);
+  }
 }
 
 const fmtFailures = (f) => `EACCES=${f.EACCES} EBUSY=${f.EBUSY} EPERM=${f.EPERM}`;
@@ -1168,53 +1351,32 @@ async function bindGitCheckout(scope, cid, dir) {
   );
 }
 
-async function bindGitRead(scope, cid, dir) {
-  const repo = path.join(dir, GIT_READ_SUBDIR);
-  fs.mkdirSync(repo);
-  gitOrThrow(repo, ['init', '-q']);
-  fs.writeFileSync(path.join(repo, 'c.bin'), makeContent());
-  const writer = new ExecSession(cid, C2H_PERIODIC_WRITER);
-  let runs = 0;
-  let failures = 0;
-  let sample = '';
-  let stats;
-  try {
-    if ((await writer.waitLine((l) => l === 'READY', 30000)) === null) throw new Error(`periodic writer not ready: ${oneLine(writer.stderr)}`);
-    const t0 = performance.now();
-    while (performance.now() - t0 < GIT_READ_MS) {
-      const r = git(repo, ['hash-object', '--no-filters', 'c.bin']);
-      runs++;
-      if (r.code !== 0 || r.err.trim()) {
-        failures++;
-        sample ||= `exit=${r.code} ${oneLine(r.err.replace(/'[^']*'/g, "'<file>'"), 160)}`;
-      }
-    }
-    writer.send('STOP');
-    stats = await resultOf(writer, 30000);
-  } finally {
-    await writer.close();
-  }
-  info(
+/** As runArgs mounts them (M7): the container cannot write the clone, and can write the outbox. */
+function bindMounts(scope, cid, dirs) {
+  const repo = docker(['exec', cid, 'sh', '-c', 'touch /repo/x']);
+  const outbox = docker(['exec', cid, 'sh', '-c', 'touch /outbox/x']);
+  const inClone = fs.existsSync(path.join(dirs.repo, 'x'));
+  const inOutbox = fs.existsSync(path.join(dirs.outbox, 'x'));
+  fs.rmSync(path.join(dirs.outbox, 'x'), { force: true });
+  record(
     scope,
-    `8 host git reads during container replacement (container replaces every ${ENGINE_LIKE_READ_MS}ms, host runs git hash-object nonstop; record only)`,
-    `host git runs=${runs}, failed=${failures}${sample ? ` (first: ${sample})` : ''}; ` +
-      `container renames=${stats.renames}, ${renameDetail(stats)}`,
+    '8 the clone is read-only and the outbox writable',
+    repo.code !== 0 && /Read-only file system/.test(repo.err) && !inClone && outbox.code === 0 && inOutbox,
+    `touch in /repo exit=${repo.code} ${oneLine(repo.err)}, on the host ${inClone}; touch in /outbox exit=${outbox.code}, on the host ${inOutbox}`,
   );
 }
 
-async function bindAtomic(scope, cid, dir) {
-  // container -> host
-  fs.writeFileSync(path.join(dir, 'c2h.bin'), makeContent());
-  const stopReader = startHostReader(path.join(dir, 'c2h.bin'));
-  const writer = new ExecSession(cid, C2H_WRITER);
+async function bindAtomic(scope, cid, dirs) {
+  const dir = dirs.repo;
+  // container -> outbox -> host -> clone -> container
+  const writer = new ExecSession(cid, OUTBOX_WRITER);
   let c2h;
-  let hostRead;
   try {
-    c2h = await resultOf(writer, 300000);
+    c2h = await applyOutbox(writer, dirs);
   } finally {
-    hostRead = await stopReader();
     await writer.close();
   }
+  const leftInOutbox = fs.readdirSync(dirs.outbox).length;
   // host -> container, first without a concurrent container reader to separate host-only failures
   const control = newRenameStats();
   const tc = performance.now();
@@ -1230,11 +1392,13 @@ async function bindAtomic(scope, cid, dir) {
   const containerRead = nonstop.read;
 
   const renameOk = (s) => s.gaveUp === 0 && s.otherErrors.length === 0;
+  const { sent, refused, unseen, torn, seenMs, ms } = c2h.container;
   record(
     scope,
-    '8 rename failures container->host (host Node reader, opens with FILE_SHARE_DELETE, reads the same file nonstop)',
-    renameOk(c2h),
-    `${renameDetail(c2h)}; retry interval ${RETRY_MS}ms`,
+    '8 container writes through the outbox (new entry, host replaces the file in the clone, container sees it in /repo)',
+    sent === REPLACEMENTS && refused === 0 && unseen === 0 && torn === 0 && c2h.torn === 0 && renameOk(c2h.stats) && leftInOutbox === 0,
+    `${sent}/${REPLACEMENTS} in ${ms}ms; entries torn on the host=${c2h.torn}, refused=${refused}, left=${leftInOutbox}; ` +
+      `never seen in /repo=${unseen}, torn there=${torn}, seen after the host's answer ${latencySummary(seenMs).text}; ${renameDetail(c2h.stats)}; retry interval ${RETRY_MS}ms`,
   );
   record(
     scope,
@@ -1250,21 +1414,15 @@ async function bindAtomic(scope, cid, dir) {
   );
   record(
     scope,
-    '8 atomic replace container->host',
-    hostRead.torn === 0 && hostRead.reads > 0 && Object.keys(hostRead.errors).length === 0,
-    `${c2h.renames}/${REPLACEMENTS} replacements in ${c2h.ms}ms; host reads=${hostRead.reads}, torn=${hostRead.torn}, distinct versions=${hostRead.versions}, read errors: ${fmtErrors(hostRead.errors)}`,
-  );
-  record(
-    scope,
     '8 atomic replace host->container',
     containerRead.torn === 0 && containerRead.reads > 0 && Object.keys(containerRead.errors).length === 0,
     `${h2c.renames}/${REPLACEMENTS} replacements in ${h2c.ms}ms; container reads=${containerRead.reads}, torn=${containerRead.torn}, distinct versions=${containerRead.versions}, read errors: ${fmtErrors(containerRead.errors)}`,
   );
 }
 
-async function bindProbe(scope, cid, dir) {
-  const hostH2c = path.join(dir, 'lat-h2c.txt');
-  const hostC2h = path.join(dir, 'lat-c2h.txt');
+async function bindProbe(scope, cid, dirs) {
+  const hostH2c = path.join(dirs.repo, 'lat-h2c.txt');
+  const hostC2h = path.join(dirs.outbox, 'lat-c2h.txt');
   fs.writeFileSync(hostH2c, 'init');
   const probe = new ExecSession(cid, PROBE);
   try {
@@ -1322,18 +1480,18 @@ async function bindProbe(scope, cid, dir) {
       scope,
       '8 propagation latency container->host',
       c2h.every((s) => s !== null) && c2hS.max <= LATENCY_MAX_MS,
-      `${c2hS.text} (command sent -> host read, 1ms host polling, includes host->container stdin relay)`,
+      `${c2hS.text} (command sent -> host read in the outbox, 1ms host polling, includes host->container stdin relay)`,
     );
 
     const rows = [];
     for (let i = 0; i < 3; i++) {
       const hn = `mtime-h-${i}.txt`;
-      fs.writeFileSync(path.join(dir, hn), `host ${Date.now()}`);
+      fs.writeFileSync(path.join(dirs.repo, hn), `host ${Date.now()}`);
       const cn = `mtime-c-${i}.txt`;
-      probe.send(`M ${cn}`);
-      if ((await probe.waitLine((l) => l === `MADE ${cn}`, 5000)) === null) throw new Error('mtime: container write timed out');
-      for (const [writer, name] of [['host', hn], ['container', cn]]) {
-        const hostMs = fs.statSync(path.join(dir, name)).mtimeMs;
+      probe.send(`M /outbox/${cn}`);
+      if ((await probe.waitLine((l) => l === `MADE /outbox/${cn}`, 5000)) === null) throw new Error('mtime: container write timed out');
+      for (const [writer, hostFile, name] of [['host', path.join(dirs.repo, hn), `/repo/${hn}`], ['container', path.join(dirs.outbox, cn), `/outbox/${cn}`]]) {
+        const hostMs = fs.statSync(hostFile).mtimeMs;
         probe.send(`STAT ${name}`);
         const line = await probe.waitLine((l) => l.startsWith(`STAT ${name} `) || l.startsWith('CMDERR STAT'), 5000);
         const containerMs = line && line.startsWith('STAT ') ? Number(line.split(' ')[2]) : NaN;
@@ -1377,15 +1535,22 @@ async function bindLocation(scope, dir) {
   if (dir.includes(',')) {
     throw new Error(`bind source ${dir} contains a comma, which docker --mount cannot take; use a TEMP / SBUILD_BIND_TEST_DIR path without commas`);
   }
-  const r = docker(['run', '-d', '--rm', '--label', TEST_LABEL, '--mount', `type=bind,source=${dir},target=/repo`, BIND_IMAGE, 'sleep', 'infinity']);
+  // The two binds of runArgs that carry file changes (M7): the clone read-only, the outbox writable, beside each other.
+  const dirs = { repo: path.join(dir, 'clone'), outbox: path.join(dir, 'outbox') };
+  for (const d of Object.values(dirs)) fs.mkdirSync(d);
+  const r = docker([
+    'run', '-d', '--rm', '--ulimit', 'core=1', '--label', TEST_LABEL,
+    '--mount', `type=bind,source=${dirs.repo},target=/repo,readonly`, '--mount', `type=bind,source=${dirs.outbox},target=/outbox`,
+    BIND_IMAGE, 'sleep', 'infinity',
+  ]);
   if (r.code !== 0) throw new Error(`docker run ${BIND_IMAGE} failed: ${oneLine(r.err)}`);
   const cid = r.out;
   try {
-    await bindAtomic(scope, cid, dir);
-    await bindGitRead(scope, cid, dir);
-    await bindGitCheckout(scope, cid, dir);
-    await bindProbe(scope, cid, dir);
-    await bindWatch(scope, cid, dir);
+    bindMounts(scope, cid, dirs);
+    await bindAtomic(scope, cid, dirs);
+    await bindGitCheckout(scope, cid, dirs.repo);
+    await bindProbe(scope, cid, dirs);
+    await bindWatch(scope, cid, dirs.repo);
   } finally {
     removeContainer(cid);
   }

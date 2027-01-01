@@ -153,7 +153,8 @@ test('each failing step stops with its notice', async () => {
     [{ envFacts: facts({ id: ENV_ID, onBuild: 1 }) }, 'devTargetRejected'],
     [{ overlay: { kind: 'failed' } }, 'devTargetOverlayFailed'],
     [{ overlay: { kind: 'canceled' } }, 'devTargetOverlayFailed'],
-    [{ probe: { kind: 'failed' } }, 'devTargetUnsupported', { codes: [] }],
+    // The probe did not run to its end: nothing is known about the image.
+    [{ probe: { kind: 'failed' } }, 'devTargetUnsupported', { unverified: true }],
     [{ probe: { kind: 'stop', codes: ['musl', 'missing:bash'] } }, 'devTargetUnsupported', { codes: ['musl', 'missing:bash'] }],
     [{ probe: { kind: 'stop', codes: ['hidden:2'] } }, 'devTargetHiddenContent', { at: 'build.writable[0]' }],
     [{ probe: { kind: 'stop', codes: ['hidden:0', 'link:1'] } }, 'devTargetMountClash', { at: 'build.caches[1]' }],

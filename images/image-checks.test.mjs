@@ -1,9 +1,32 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { LANGS } from '../scripts/lib/languages.mjs';
+import { IMAGE_DIRS, LANGS } from '../scripts/lib/languages.mjs';
 import { TOOL_CHECKS } from './image-checks.mjs';
 
 const plain = (checks) => checks.map(([args, expect]) => [args, expect.source, expect.flags]);
+const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+
+test('the offline mirror guide names the pinned bases of the image Dockerfiles, and no other', () => {
+  const bases = IMAGE_DIRS.filter((dir) => dir !== 'common').flatMap((dir) => {
+    const found = [...read(`images/${dir}/Dockerfile`).matchAll(/^(?:FROM |COPY --from=)(\S+:\S+)/gm)].map((m) => m[1]).filter((ref) => ref !== '${BASE_IMAGE}');
+    assert.ok(found.length > 0, dir);
+    return found;
+  });
+  for (const base of bases) assert.match(base, /@sha256:[0-9a-f]{64}$/);
+  const guide = read('docs/operations/offline-mirror.md');
+  assert.deepEqual([...new Set([...guide.matchAll(/[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}/g)].map((m) => m[0]))].sort(), [...new Set(bases)].sort());
+  const snapshot = /http:\/\/snapshot\.debian\.org\/archive\/debian\/\d{8}T\d{6}Z/.exec(read('images/dev-target/Dockerfile'));
+  assert.ok(snapshot !== null && guide.includes(snapshot[0]));
+});
+
+test('the Go image, the guard, the example and the guides name one Go line', () => {
+  const [, line] = /^FROM golang:(\d+\.\d+)-bookworm@/m.exec(read('images/dev-go/Dockerfile'));
+  for (const mod of ['packages/cli/guard/go.mod', 'examples/go/go.mod', 'scripts/e2e/fixtures/m3b/go/go.mod']) assert.equal(/^go (\S+)$/m.exec(read(mod))?.[1], line, mod);
+  assert.equal(/^FROM golang:(\d+\.\d+)-alpine@/m.exec(read('examples/go/build.Dockerfile'))?.[1], line);
+  assert.ok(read('README.md').includes(`| Go | ${line} or later |`));
+  assert.ok(read('README.ko.md').includes(`| Go | ${line} 이상 |`));
+});
 
 test('there is a tool check list for every language and for no other', () => {
   assert.deepEqual(Object.keys(TOOL_CHECKS).sort(), [...LANGS].sort());
@@ -25,9 +48,9 @@ test('every language has at least one check, each a command and a pattern', () =
 // The checks checkTools in test-images.mjs ran before they became data (M5-A Task 3).
 test('go checks are the ones checkTools ran', () => {
   assert.deepEqual(plain(TOOL_CHECKS.go), [
-    [['gopls', 'version'], 'v0\\.18\\.1\\b', ''],
-    [['go', 'version'], '^go version go1\\.24', 'm'],
-    [['dlv', 'version'], '^Version: 1\\.25\\.2\\b', 'm'],
+    [['gopls', 'version'], 'v0\\.25\\.0\\b', ''],
+    [['go', 'version'], '^go version go1\\.27\\b', 'm'],
+    [['dlv', 'version'], '^Version: 1\\.28\\.0\\b', 'm'],
     [['bash', '-lc', 'command -v go'], '^\\/usr\\/local\\/go\\/bin\\/go$', 'm'],
     [['bash', '-lc', 'command -v gopls'], '^\\/go\\/bin\\/gopls$', 'm'],
     [['bash', '-lc', 'command -v dlv'], '^\\/usr\\/local\\/bin\\/dlv$', 'm'],
