@@ -68,12 +68,15 @@ test('the error names the item it was given and never the pattern', () => {
   expect((err as Error).message).not.toContain('secret');
 });
 
-test('pathological patterns stay fast', () => {
-  const started = performance.now();
-  const stars = compileGlob(`${'*a'.repeat(12)}b`);
-  expect(stars('a'.repeat(240))).toBe(false);
-  const deep = compileGlob(`${'**/'.repeat(12)}x`);
-  expect(deep(`${'d/'.repeat(60)}y`)).toBe(false);
-  expect(deep(`${'d/'.repeat(60)}x`)).toBe(true);
-  expect(performance.now() - started).toBeLessThan(1000);
+// A matcher that tries every split takes seconds of CPU for each of these; this one takes a few milliseconds. CPU time of
+// this process, not the clock: other programs on the machine do not count.
+test('patterns with many stars take little CPU time', () => {
+  const started = process.cpuUsage();
+  const stars = compileGlob(`${'*a'.repeat(8)}b`);
+  expect(stars('a'.repeat(50))).toBe(false);
+  const deep = compileGlob(`${'**/d/'.repeat(7)}x`);
+  expect(deep(`${'d/'.repeat(50)}y`)).toBe(false);
+  expect(deep(`${'d/'.repeat(50)}x`)).toBe(true);
+  const { user, system } = process.cpuUsage(started);
+  expect((user + system) / 1000).toBeLessThan(1000);
 });

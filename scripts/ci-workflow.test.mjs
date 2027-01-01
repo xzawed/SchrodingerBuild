@@ -1,10 +1,11 @@
 // The shape of ci.yml that nothing else would miss: a test file CI never runs, or a check that stopped being called,
-// leaves CI green. release-workflows.test.mjs does the same for the release workflows.
+// leaves CI green. The same for image-contract.yml, whose path list decides when it runs at all.
+// release-workflows.test.mjs does the same for the release workflows.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, resolve } from 'node:path';
+import { dirname, posix, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { nodeTestFiles } from './run-node-tests.mjs';
@@ -81,5 +82,68 @@ test('the version rules run on pull requests and on the master push', () => {
   assert.deepEqual(steps, [
     { if: "github.event_name == 'pull_request'", run: 'node scripts/check-ws-bump.mjs "origin/$GITHUB_BASE_REF"' },
     { if: "github.event_name == 'push' && github.ref == 'refs/heads/master'", run: 'node scripts/check-ws-bump.mjs HEAD^1' },
+  ]);
+});
+
+const CONTRACT = '.github/workflows/image-contract.yml';
+
+/** A script and the files it loads when it starts: its relative imports, and what they read beside themselves. */
+function loadedBy(file, found = new Set()) {
+  if (found.has(file)) return found;
+  found.add(file);
+  if (!file.endsWith('.mjs')) return found;
+  const text = readFileSync(resolve(ROOT, file), 'utf8');
+  for (const [, rel] of text.matchAll(/(?:from |new URL\()'(\.\.?\/[^']+)'/g)) loadedBy(posix.join(posix.dirname(file), rel), found);
+  return found;
+}
+
+test('the image contract runs by hand, and when what it measures changes', () => {
+  const wf = parse(readFileSync(resolve(ROOT, CONTRACT), 'utf8'));
+  // The images, the run arguments and the probe, the seccomp profile, the language list, the two examples the
+  // targets are built from.
+  const paths = [
+    'images/**',
+    'packages/ext-ui/src/container.ts',
+    'packages/ext-ui/src/run-flags.json',
+    'packages/ext-ui/src/target-image.ts',
+    'packages/ext-ui/src/target-start.ts',
+    'scripts/lib/seccomp*',
+    'scripts/lib/seccomp/**',
+    'scripts/lib/languages.mjs',
+    'packages/ext-protocol/src/languages.json',
+    'examples/cpp/build.Dockerfile',
+    'examples/go/build.Dockerfile',
+    CONTRACT,
+  ];
+  assert.deepEqual(wf.on, { push: { branches: ['master'], paths }, pull_request: { paths }, workflow_dispatch: null });
+  // A renamed file would leave the job never started, not failed.
+  for (const path of paths) assert.ok(existsSync(resolve(ROOT, path.replace(/(\/\*\*|\*)$/, (end) => (end === '*' ? '.mjs' : '')))), path);
+  // Without one of its files the script fails at once, and a change to that file alone would not show it.
+  const starts = (file) =>
+    paths.some((path) => {
+      if (path.endsWith('/**')) return file.startsWith(path.slice(0, -2));
+      return path.endsWith('*') ? posix.dirname(file) === posix.dirname(path) && file.startsWith(path.slice(0, -1)) : file === path;
+    });
+  assert.deepEqual([...loadedBy('images/test-images.mjs')].filter((file) => !starts(file)), []);
+  assert.deepEqual(wf.concurrency, ci.concurrency);
+});
+
+test('the image contract job runs the target half of the image test, always', () => {
+  const wf = parse(readFileSync(resolve(ROOT, CONTRACT), 'utf8'));
+  assert.deepEqual(Object.keys(wf.jobs), ['image-contract']);
+  const job = wf.jobs['image-contract'];
+  assert.equal(job.if, undefined);
+  assert.equal(job['runs-on'], 'ubuntu-latest');
+  assert.ok(job['timeout-minutes'] > 0 && job['timeout-minutes'] <= 30, `timeout-minutes ${job['timeout-minutes']}`);
+  for (const step of job.steps) {
+    assert.equal(step.if, undefined);
+    assert.equal(step['continue-on-error'], undefined);
+  }
+  // Node's own modules and files of the repository only: nothing is installed.
+  assert.deepEqual(job.steps.map((step) => step.run ?? step.uses.split('@')[0]), [
+    'actions/checkout',
+    'actions/setup-node',
+    'docker version',
+    'node images/test-images.mjs --target',
   ]);
 });
