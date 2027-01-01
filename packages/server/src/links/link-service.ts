@@ -20,10 +20,6 @@ export interface ActiveLink {
   userId: string;
   email: string;
   purpose: LinkPurpose;
-  attempts: number;
-  expiresAt: Date;
-  hasPendingTotp: boolean;
-  emailCodeSentAt: Date | null;
 }
 
 // Audit labels for link.verify. `password`/`totp`/`email_code` are second factors (current password,
@@ -83,10 +79,6 @@ interface ActiveRow {
   user_id: string;
   email: string;
   purpose: LinkPurpose;
-  attempts: number;
-  expires_at: Date;
-  has_pending_totp: boolean;
-  email_code_sent_at: Date | null;
 }
 
 // Lock order: the users row before any account_links row, and account_links rows in id order.
@@ -138,25 +130,14 @@ export class LinkService {
 
   async findActive(token: string): Promise<ActiveLink | undefined> {
     const { rows } = await this.#pool.query<ActiveRow>(
-      `SELECT l.id, l.user_id, u.email, l.purpose, l.attempts, l.expires_at,
-              l.pending_totp_secret_enc IS NOT NULL AS has_pending_totp, l.email_code_sent_at
+      `SELECT l.id, l.user_id, u.email, l.purpose
          FROM account_links l JOIN users u ON u.id = l.user_id
         WHERE l.token_hash = $1 AND u.disabled_at IS NULL
           AND l.used_at IS NULL AND l.invalidated_at IS NULL AND l.expires_at > now()`,
       [hashToken(token)],
     );
     const r = rows[0];
-    if (!r) return undefined;
-    return {
-      id: r.id,
-      userId: r.user_id,
-      email: r.email,
-      purpose: r.purpose,
-      attempts: r.attempts,
-      expiresAt: r.expires_at,
-      hasPendingTotp: r.has_pending_totp,
-      emailCodeSentAt: r.email_code_sent_at,
-    };
+    return r && { id: r.id, userId: r.user_id, email: r.email, purpose: r.purpose };
   }
 
   async recordFailure(

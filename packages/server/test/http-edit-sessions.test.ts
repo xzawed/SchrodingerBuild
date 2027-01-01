@@ -399,8 +399,11 @@ describe('HTTP edit sessions', () => {
     const missing = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/99', headers: bearer(s.token) });
     expect(missing.statusCode).toBe(404);
     expect(missing.json()).toEqual({ error: 'NOT_FOUND' });
-    const bad = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/0', headers: bearer(s.token) });
-    expect(bad.statusCode).toBe(400);
+    for (const version of ['0', '-1', '1.5', 'abc', '99999999999', '2147483648']) {
+      const bad = await f.t.app.inject({ method: 'GET', url: `/edit-sessions/current/keys/${version}`, headers: bearer(s.token) });
+      expect(bad.statusCode, version).toBe(400);
+      expect(bad.json().error).toBe('BAD_REQUEST');
+    }
     const { rows } = await f.t.deps.pool.query(
       `SELECT result, detail FROM audit_log WHERE action = 'key.fetch' AND result = 'denied' ORDER BY id`,
     );

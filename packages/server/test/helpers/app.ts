@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { Secret, TOTP } from 'otpauth';
 import type { TokenPair } from '../../src/auth/auth-service.js';
@@ -38,6 +38,22 @@ export interface TestApp {
 
 export function totpCode(secret: string, timestamp = Date.now()): string {
   return TOTP.generate({ secret: Secret.fromBase32(secret), algorithm: 'SHA1', digits: 6, period: 30, timestamp });
+}
+
+/** Opens an edit session with an access token of a fresh login: the way a member gets the active data key. */
+export async function openEditSession(
+  app: TestApp,
+  projectId: string,
+  accessToken: string,
+): Promise<{ token: string; dek: { version: number; key: string } }> {
+  const res = await app.app.inject({
+    method: 'POST',
+    url: `/projects/${projectId}/edit-sessions`,
+    headers: { authorization: `Bearer ${accessToken}` },
+    payload: { cloneId: randomUUID() },
+  });
+  if (res.statusCode !== 201) throw new Error(`edit session failed: ${res.statusCode} ${res.json().error}`);
+  return res.json();
 }
 
 // Waits until a backend running a statement that contains `fragment` is blocked on a lock.
