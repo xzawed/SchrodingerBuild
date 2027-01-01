@@ -47,6 +47,19 @@ describe('createDeps', () => {
     expect(created.equals(nameKey)).toBe(false);
   });
 
+  test('the clean-up it creates follows AUDIT_RETENTION_DAYS', async () => {
+    const { pool, cleanup } = await open(new EnvKeyProvider(rootA));
+    await pool.query(`INSERT INTO audit_log (at, action, result) VALUES (now() - interval '91 days', 'test.old', 'ok')`);
+    const old = async () => (await pool.query(`SELECT 1 FROM audit_log WHERE action = 'test.old'`)).rowCount;
+    expect(await cleanup.run()).not.toHaveProperty('audit_log');
+    expect(await old()).toBe(1);
+
+    config = { ...config, auditRetentionDays: 90 };
+    const keeping = await open(new EnvKeyProvider(rootA));
+    expect(await keeping.cleanup.run()).toMatchObject({ audit_log: 1 });
+    expect(await old()).toBe(0);
+  });
+
   test('fails fast when a TOTP secret is sealed under a root key the provider cannot open', async () => {
     const a = await open(new EnvKeyProvider(rootA));
     await a.userService.create({ email: 'dev@x.com', password: 'long enough password', role: 'developer' });

@@ -4,6 +4,7 @@ import { AuthService } from './auth/auth-service.js';
 import { LockoutService } from './auth/lockout.js';
 import { TokenService } from './auth/token-service.js';
 import { BuildTokenService } from './build-tokens/build-token-service.js';
+import { CleanupService } from './cleanup/cleanup-service.js';
 import type { Config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
@@ -33,6 +34,7 @@ export interface AppDeps {
   deployCredentials: DeployCredentialService;
   audit: AuditService;
   mail: MailDispatcher;
+  cleanup: CleanupService;
 }
 
 export interface CreateDepsOptions {
@@ -73,6 +75,7 @@ export async function createDeps(config: Config, keys: KeyProvider, opts: Create
       deployCredentials: new DeployCredentialService(pool, audit),
       audit,
       mail,
+      cleanup: new CleanupService(pool, config),
     };
   } catch (err) {
     await pool.end();

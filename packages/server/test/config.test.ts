@@ -38,7 +38,16 @@ describe('loadConfig', () => {
       editSessionRateLimitPerMin: 10,
       deployCredentialRateLimitPerMin: 60,
       rekeyLeaseSec: 1800,
+      auditRetentionDays: undefined,
     });
+  });
+
+  test('AUDIT_RETENTION_DAYS is off unless set, and refuses anything but 1 to 36500 days', () => {
+    expect(loadConfig(ENV)).toHaveProperty('auditRetentionDays', undefined);
+    expect(loadConfig({ ...ENV, AUDIT_RETENTION_DAYS: '365' }).auditRetentionDays).toBe(365);
+    for (const AUDIT_RETENTION_DAYS of ['0', '-1', 'abc', '', '1.5', '36501']) {
+      expect(() => loadConfig({ ...ENV, AUDIT_RETENTION_DAYS })).toThrow(/AUDIT_RETENTION_DAYS/);
+    }
   });
 
   test('REKEY_LEASE_SEC defaults to 1800 and is capped at a day', () => {

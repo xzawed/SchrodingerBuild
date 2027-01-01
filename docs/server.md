@@ -1,6 +1,6 @@
 # 인증 서버
 
-`packages/server`는 조직 하나당 프로세스 하나다. 기동하면 환경 변수를 검사하고, 루트 키를 읽고, 마이그레이션을 적용하고, 마스터 키가 없으면 만들고(있으면 현재 또는 이전 루트 키로 풀리는지 확인하고), 이름 키가 없는 프로젝트에 이름 키를 만들고, 봉인된 OTP·대기 비밀이 현재 또는 이전 루트 키로 풀리는지 확인한 뒤 포트를 연다. 이 중 하나라도 실패하면 프로세스는 종료한다. Compose는 재시작 정책을 켜기 전까지(아래 "헬스와 종료") 그 종료를 재시작하지 않는다.
+`packages/server`는 조직 하나당 프로세스 하나다. 기동하면 환경 변수를 검사하고, 루트 키를 읽고, 마이그레이션을 적용하고, 마스터 키가 없으면 만들고(있으면 현재 또는 이전 루트 키로 풀리는지 확인하고), 이름 키가 없는 프로젝트에 이름 키를 만들고, 봉인된 OTP·대기 비밀이 현재 또는 이전 루트 키로 풀리는지 확인한 뒤 포트를 연다. 이 중 하나라도 실패하면 프로세스는 종료한다. Compose는 재시작 정책을 켜기 전까지(아래 "헬스, 정리, 종료") 그 종료를 재시작하지 않는다.
 
 이 문서는 서버가 노출하는 HTTP와, 그 앞단을 붙일 때 어긋나기 쉬운 제약만 적는다. 에디터 확장의 동작은 [`extension.md`](extension.md)에 있다. 로컬 실행과 온프레미스 배포 절차는 [`README.md`](../README.md)에 있다.
 
@@ -246,15 +246,26 @@ curl -sS http://127.0.0.1:8080/projects \
 
 링크로 한 일의 감사 행(`link.verify`, `link.use`, 틀린 횟수로 무효가 된 `link.invalidate`, `account.unlock`, `credential.change`)에는 요청의 `ip`가 있다. `client`는 브라우저라서 `unknown`이다. 뒤에서 보내는 메일의 `mail.send`에는 `ip`가 없다. 기록하지 않는 거부는 위 "관리자 API"의 목록에 있다.
 
-## 헬스와 종료
+## 헬스, 정리, 종료
 
 `GET /healthz`는 DB에 `SELECT 1`을 하고 `{ "ok": true }`를 돌려준다. DB가 죽으면 500이다. `REQUIRE_HTTPS` 대상이 아니다. DB와의 연결이 요청 도중에 끊겨도 서버는 계속 돈다. 그 요청은 500이고 확정되지 않은 변경은 되돌아가며, DB가 돌아오면 다음 요청이 새 연결을 쓴다.
 
-`SIGINT`/`SIGTERM`이면 스케줄러를 멈추고, 서버를 닫고, 나가던 메일이 끝날 때까지 기다린 뒤 풀을 닫는다. SMTP 한도는 연결 10초, 인사 10초, 소켓 30초라 멈춘 릴레이가 종료를 길게 잡지 않는다. 그래도 메일 한 통에 50초까지 걸릴 수 있어서 `docker-compose.yml`은 `stop_grace_period: 60s`로 기다린다. 다른 방법으로 띄우면 강제 종료까지의 시간을 그만큼 준다. 짧으면 나가던 메일과 그 감사 행을 잃을 수 있다.
+`SIGINT`/`SIGTERM`이면 스케줄러를 멈추고, 서버를 닫고, 나가던 메일과 돌던 정리의 한 단계(아래)가 끝날 때까지 기다린 뒤 풀을 닫는다. SMTP 한도는 연결 10초, 인사 10초, 소켓 30초라 멈춘 릴레이가 종료를 길게 잡지 않는다. 그래도 메일 한 통에 50초까지 걸릴 수 있어서 `docker-compose.yml`은 `stop_grace_period: 60s`로 기다린다. 다른 방법으로 띄우면 강제 종료까지의 시간을 그만큼 준다. 짧으면 나가던 메일과 그 감사 행을 잃을 수 있다.
 
 Compose의 `server`에는 재시작 정책이 없다. 설정이 틀려 기동하지 못하는 서버가 끝없이 다시 뜨지 않게 하려는 것이다. 한 번 제대로 뜬 것을 확인했으면 `docker-compose.yml`의 `restart: unless-stopped` 줄을 켜고 `docker compose up -d`를 다시 돌린다. 이미 뜬 컨테이너는 다시 만들 때까지 옛 정책을 쓴다. 켜지 않으면 서버가 죽거나 호스트가 다시 시작한 뒤에 직접 띄워야 한다.
 
 Compose는 두 컨테이너의 로그를 10MB 파일 5개까지만 둔다. 로그 드라이버도 `json-file`로 고정해서, 호스트의 기본 드라이버(journald나 원격 드라이버 등)로 모으던 곳에서는 두 컨테이너의 로그가 그리로 가지 않는다. 그럴 때나 더 오래 두려면 `docker-compose.yml`의 `x-logging`을 바꾼다. 감사 기록은 데이터베이스에 있으므로 이 한도와 상관없다.
+
+기동 직후와 이후 24시간마다, 만료된 지 30일이 지난 리프레시 토큰, 빌드 토큰, 계정 링크, 편집 세션의 행을 지운다. 만료 시각만 본다. 쓰였거나 폐기된 행도 만료 뒤 30일까지는 남는다. 30일은 환경 변수가 아니라 `packages/server/src/cleanup/cleanup-service.ts`의 상수(`EXPIRED_ROW_DAYS`)다.
+
+- 지운 뒤에는 모르는 토큰과 같은 답이 나간다. `REFRESH_REUSED`는 `INVALID_TOKEN`, `BUILD_TOKEN_EXPIRED`와 `BUILD_TOKEN_USED`는 `BUILD_TOKEN_INVALID`, `EDIT_SESSION_EXPIRED`와 `EDIT_SESSION_REVOKED`는 `EDIT_SESSION_INVALID`가 된다. 모두 401인 것은 같다. 에디터 확장은 `EDIT_SESSION_INVALID`를 폐기로 본다.
+- 1000행씩 나눠 지우고, 단계마다 트랜잭션이 따로다. 다른 요청이 잡고 있는 행은 기다리지 않고 건너뛰어 다음 날 지운다. 서버 둘이 동시에 돌려도 서로 다른 행을 지운다. 종료 신호를 받으면 하던 단계까지만 하고, 나머지는 다음 기동 때 지운다.
+- 프로젝트의 재암호화 점유에 이름이 남은 편집 세션은 지우지 않는다. 프로젝트마다 많아야 하나이고, 점유가 풀리거나 다른 세션이 점유하면 지울 수 있게 된다.
+- 배포 자격 증명, 데이터 키, 마스터 키, 사용자는 오래돼도 지우지 않는다. 만료된 배포 자격 증명은 만든 사람을 비활성화할 때 어느 프로젝트의 키를 돌릴지 정하는 데 쓴다.
+- 지운 행이 있으면 로그에 표마다 행 수를 `clean-up deleted refresh_tokens=12 ...`로 남긴다. 감사에는 남기지 않는다.
+- 한 표에서 실패하면 `clean-up of <표> failed: ...`를 남기고 다음 표로 넘어간다. 남은 행은 다음 날이나 다음 기동 때 지운다. 실패하기 전에 지운 행도 위의 수에 들어간다. 다만 답이 오기 전에 연결이 끊긴 단계는 지워졌어도 세지 못하고(많아야 1000행), 서버가 도중에 강제로 끝나면 그때까지의 수가 남지 않는다.
+
+감사 기록은 기본으로 지우지 않는다. `AUDIT_RETENTION_DAYS`(1–36500)를 두면 같은 정리가 그 일수보다 오래된 행을 모두 지운다. 종류를 가리지 않고 되돌릴 수 없으므로, 보존 의무가 있으면 먼저 밖으로 옮긴다(이어 읽는 법은 위 "관리자 API"). 지워진 행의 id를 `GET /admin/audit`의 `before`로 보내면 `400 BAD_REQUEST`다.
 
 잠금 해제 창(`UNLOCK_WINDOW_MIN`)이 지나면 계정은 그 즉시 잠긴 상태로 계산된다. 약 60초마다 도는 정리 작업이 지난 창을 지우고 감사 `account.relock`(`detail.reason=window_expired`)을 남긴다.
 
@@ -264,7 +275,7 @@ Compose는 두 컨테이너의 로그를 10MB 파일 5개까지만 둔다. 로�
 
 | 증상 | 확인할 것 |
 |---|---|
-| `Invalid configuration: ...` | `DATABASE_URL`·`PUBLIC_BASE_URL` 누락, 빈 환경 변수(`PORT=`), 양의 정수가 아닌 숫자 값이나 범위 초과(`PORT`≤65535, `SMTP_PORT` 1–65535, `REKEY_LEASE_SEC` 1–86400, `LINK_TTL_HOURS`≤720, `UNLOCK_*`≤1440, `LOCK_*`≤1000), `true`/`false`가 아닌 불리언, `TRUST_PROXY` 형식, `PUBLIC_BASE_URL`(https만 허용, `http`는 `localhost`와 `127.0.0.1`만, 쿼리·프래그먼트·자격 증명 금지), SMTP일 때 `SMTP_HOST`·`MAIL_FROM` 누락, `SMTP_USER`와 `SMTP_PASSWORD`를 짝으로 두지 않음. 문제를 한 줄에 `;`로 모아 보여 준다 |
+| `Invalid configuration: ...` | `DATABASE_URL`·`PUBLIC_BASE_URL` 누락, 빈 환경 변수(`PORT=`), 양의 정수가 아닌 숫자 값이나 범위 초과(`PORT`≤65535, `SMTP_PORT` 1–65535, `REKEY_LEASE_SEC` 1–86400, `AUDIT_RETENTION_DAYS` 1–36500, `LINK_TTL_HOURS`≤720, `UNLOCK_*`≤1440, `LOCK_*`≤1000), `true`/`false`가 아닌 불리언, `TRUST_PROXY` 형식, `PUBLIC_BASE_URL`(https만 허용, `http`는 `localhost`와 `127.0.0.1`만, 쿼리·프래그먼트·자격 증명 금지), SMTP일 때 `SMTP_HOST`·`MAIL_FROM` 누락, `SMTP_USER`와 `SMTP_PASSWORD`를 짝으로 두지 않음. 문제를 한 줄에 `;`로 모아 보여 준다 |
 | `ROOT_KEY_ID is required` / `ROOT_KEY_ID must be 1-255 bytes` | `ROOT_KEY_ID`가 없거나 비었거나 255바이트를 넘음 |
 | `set exactly one of ROOT_KEY or ROOT_KEY_FILE` | 둘 다 있거나 둘 다 없음. Compose 안에서는 파일이 주입되므로 `.env`에 키를 두지 않는다 |
 | `ROOT_KEY must be base64 of 32 bytes` (`ROOT_KEY_FILE ...`, `ROOT_KEY_PREVIOUS ...`도 같음) | 잘린 값, hex, 32바이트가 아닌 키, 정규형이 아닌 base64. 앞뒤 공백과 끝 줄바꿈은 지운 뒤 검사한다. `randomBytes(32).toString('base64')` |

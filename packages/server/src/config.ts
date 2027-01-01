@@ -27,15 +27,18 @@ export interface Config {
   editSessionRateLimitPerMin: number;
   deployCredentialRateLimitPerMin: number;
   rekeyLeaseSec: number;
+  /** undefined: audit rows are never deleted. */
+  auditRetentionDays: number | undefined;
 }
 
-const positiveInt = (def: number, max = Number.MAX_SAFE_INTEGER) =>
+const positiveIntUpTo = (max: number) =>
   z
     .string()
     .regex(/^\d+$/, 'must be a positive integer')
     .transform(Number)
-    .pipe(z.number().int().min(1).max(max))
-    .prefault(String(def));
+    .pipe(z.number().int().min(1).max(max));
+
+const positiveInt = (def: number, max = Number.MAX_SAFE_INTEGER) => positiveIntUpTo(max).prefault(String(def));
 
 const bool = (def: boolean) =>
   z
@@ -124,6 +127,7 @@ const envSchema = z.object({
   EDIT_SESSION_RATE_LIMIT_PER_MIN: positiveInt(10),
   DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN: positiveInt(60),
   REKEY_LEASE_SEC: positiveInt(1800, 86400),
+  AUDIT_RETENTION_DAYS: positiveIntUpTo(36500).optional(),
 });
 
 // Startup must fail without working mail: a locked-out user can only unlock through the mailed link.
@@ -188,5 +192,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     editSessionRateLimitPerMin: e.EDIT_SESSION_RATE_LIMIT_PER_MIN,
     deployCredentialRateLimitPerMin: e.DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN,
     rekeyLeaseSec: e.REKEY_LEASE_SEC,
+    auditRetentionDays: e.AUDIT_RETENTION_DAYS,
   };
 }
