@@ -115,6 +115,11 @@ export class UnwrittenScan {
   /** A count has begun and is not complete: its next call goes on. */
   private open = false;
   private startOver = false;
+  private held = false;
+  /** The open count was complete once: only a caller that says `goOn` may take it up. */
+  private whole = false;
+  /** The last walk ended at rules that cannot be read: more time does not help. */
+  blocked = false;
   private running: Promise<Unwritten | undefined> | undefined;
   private deadline = 0;
 
@@ -128,6 +133,26 @@ export class UnwrittenScan {
     if (this.open || this.engine.stopped()) this.touched.add(plainRel);
   }
 
+  /** Until `release`, a complete count stays open for calls with `goOn`: they look only at what was touched since. */
+  hold(): void {
+    this.held = true;
+  }
+
+  release(): void {
+    this.held = false;
+    if (this.whole) this.open = this.whole = false;
+  }
+
+  /** The next call begins anew: an open count does not know of a change nobody told it of. */
+  again(): void {
+    this.startOver = true;
+  }
+
+  /** As `again`, but one that is not complete yet goes on: begun anew at every call, a long one would never end. */
+  againIfWhole(): void {
+    if (this.whole) this.startOver = true;
+  }
+
   /** The record of `plainRel` changed, or a write to it was answered. */
   recheck(plainRel: string): void {
     if (this.open && this.visited.has(plainRel)) this.touched.add(plainRel);
@@ -138,8 +163,8 @@ export class UnwrittenScan {
     if (this.open && !this.found.has(plainRel)) this.touched.add(plainRel);
   }
 
-  async count(opts: { timeoutMs: number; fresh?: true }): Promise<Unwritten> {
-    if (opts.fresh === true) this.startOver = true;
+  async count(opts: { timeoutMs: number; fresh?: true; goOn?: true }): Promise<Unwritten> {
+    if (opts.fresh === true || (this.whole && opts.goOn !== true)) this.startOver = true;
     const mine = performance.now() + opts.timeoutMs;
     // Calls at the same time share one walk; it goes on for the one with the most time.
     this.deadline = this.running === undefined ? mine : Math.max(this.deadline, mine);
@@ -155,25 +180,26 @@ export class UnwrittenScan {
 
   /** The complete answer, or undefined once the time is up. At least one step is made, so repeated calls get there. */
   private async run(): Promise<Unwritten | undefined> {
+    this.blocked = false;
     try {
       do {
         if (this.startOver || !this.open) this.begin();
         if (!(await this.step()) && !this.startOver) {
           // In one turn with the last look at what was touched: nothing can change in between.
-          this.open = false;
+          this.open = this.whole = this.held;
           return this.answer(true);
         }
       } while (performance.now() < this.deadline);
     } catch {
       // A .gitignore that cannot be read: what is ignored is not known, and so is the number.
-      this.startOver = true;
+      this.blocked = this.startOver = true;
     }
     return undefined;
   }
 
   private begin(): void {
     this.open = true;
-    this.startOver = false;
+    this.startOver = this.whole = false;
     this.folders = [''];
     this.paths = [];
     this.walked.clear();
