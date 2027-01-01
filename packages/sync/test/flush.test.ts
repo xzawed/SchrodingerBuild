@@ -300,6 +300,17 @@ test('conflicts of every kind, found by the flush itself', async () => {
   expect(issues.map((issue) => issue.code)).toEqual(['CONFLICT', 'CONFLICT', 'CONFLICT', 'CONFLICT']);
 });
 
+test('a folder whose place a file has in the clone is settled whatever its name is', async () => {
+  const { pair, keys, engine, issues } = await synced({ 'a.txt': 'a\n' });
+  await putPlain(pair.ws, 'rules/below.txt', 'mine\n');
+  await putCipher(pair.repo, keys, 'rules', 'theirs\n');
+
+  expect(await engine.flushWorkspace({ timeoutMs: 5_000 })).toEqual(DONE);
+
+  expect(await readText(join(pair.ws, 'rules'))).toBe('theirs\n');
+  expect(issues.map((issue) => issue.code)).toEqual(['CONFLICT']);
+});
+
 test('a file that became a folder and a folder that became a file', async () => {
   const { pair, keys, engine, issues } = await synced({ 'a.txt': 'a\n', 'dir/b.txt': 'b\n', 'dir/c/d.txt': 'd\n' });
   await fsp.rm(join(pair.ws, 'a.txt'));
@@ -592,6 +603,18 @@ for (const known of ['recorded', 'new', 'queued'] as const) {
     expect(issues).toEqual([]);
   });
 }
+
+test('a .gitignore of the clone that cannot be looked at once is asked for again', async () => {
+  let path = '';
+  const { fs } = faultyFs([{ method: 'lstat', match: (p) => path !== '' && p === path, times: 1 }]);
+  const { pair, keys, engine } = await synced({ 'sub/b.txt': 'b\n' }, { fs });
+  path = join(pair.repo, await putCipher(pair.repo, keys, 'sub/.gitignore', '*.log\n'));
+  await putPlain(pair.ws, 'sub/new.log', 'left out\n');
+
+  expect(await engine.flushWorkspace(LONG)).toEqual(DONE);
+
+  expect(await inClone(pair, keys, ['sub/new.log'])).toEqual({ 'sub/new.log': undefined });
+});
 
 test('a .gitignore in a folder that will be ignored is not taken', async () => {
   const { pair, keys, engine } = await synced({ 'a.txt': 'a\n' });

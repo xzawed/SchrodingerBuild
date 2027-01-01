@@ -438,12 +438,15 @@ export class UnwrittenScan {
   }
 
   private async isIgnored(rel: string, isDir: boolean): Promise<boolean> {
-    await this.loadRules(parentRel(rel));
-    if (this.rules.isIgnored(rel, isDir)) return true;
-    const before = this.engine.movedFrom(rel);
-    if (before === undefined) return false;
-    await this.loadRules(parentRel(before));
-    return this.rules.isIgnored(before, isDir);
+    for (;;) {
+      const { rules } = this;
+      await this.loadRules(parentRel(rel));
+      const before = this.engine.movedFrom(rel);
+      if (before !== undefined) await this.loadRules(parentRel(before));
+      // The count started over meanwhile, and its rules are not loaded for this path yet. The vault asks beside it.
+      if (rules !== this.rules) continue;
+      return rules.isIgnored(rel, isDir) || (before !== undefined && rules.isIgnored(before, isDir));
+    }
   }
 
   /** The `.gitignore` of a folder and of those above it, each read once, from the root down. */

@@ -1865,6 +1865,36 @@ test('sealIgnored tries a failed write once more', async () => {
   expect(await recordText(t, keys, 'a.env')).toBe('a\n');
 });
 
+test('sealIgnored tries a failed removal once more', async () => {
+  const t = await tmpTriple();
+  let armed = false;
+  const { fs } = faultyFs([{ method: 'unlink', match: (p) => armed && /[0-9a-f]{64}$/.test(p), times: 1 }]);
+  for (const rel of ['gone.env', 'stays.env']) await putPlain(t.ws, rel, `${rel}\n`);
+  const { keys, engine } = await vaulted({ t, gitignore: '*.env\n', fs });
+  expect(await records(t)).toHaveLength(2);
+  await engine.dispose();
+  armed = true;
+  await fsp.rm(join(t.ws, 'gone.env'));
+
+  expect(await engine.sealIgnored(SEAL)).toEqual(SEALED);
+  expect(await records(t)).toEqual([vaultFileName(keys.nameKey, 'stays.env')]);
+});
+
+test('sealIgnored ends with a record that cannot be removed', async () => {
+  const t = await tmpTriple();
+  let armed = false;
+  const { fs } = faultyFs([{ method: 'unlink', match: (p) => armed && /[0-9a-f]{64}$/.test(p), times: 99 }]);
+  await putPlain(t.ws, 'gone.env', 'g\n');
+  const { engine } = await vaulted({ t, gitignore: '*.env\n', fs });
+  await engine.dispose();
+  armed = true;
+  await fsp.rm(join(t.ws, 'gone.env'));
+
+  // No file is missed: what stays is a record too many.
+  expect(await engine.sealIgnored(SEAL)).toEqual(SEALED);
+  expect(await records(t)).toHaveLength(1);
+});
+
 test('sealIgnored drops the record of a file that goes after its write has failed', async () => {
   const t = await tmpTriple();
   let armed = false;
