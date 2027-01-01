@@ -213,7 +213,7 @@ test('the walk pages through first-parent changes of the path', async () => {
   expect(result.lines).toHaveLength(120);
   expect(result.walkOrder.map(label)).toEqual(labels(120, 1));
   expect([...result.commits.keys()].sort()).toEqual([...result.walkOrder].sort());
-  expect(result).toMatchObject({ noFile: false, canContinue: false });
+  expect(result).toMatchObject({ noFile: false });
   expect(result.whole).toBeUndefined();
 });
 
@@ -288,7 +288,6 @@ test('a comparison past its time stops the walk as too-large, and a later run tr
   expect(who(result).slice(0, 2)).toEqual(['C3', '#too-large']);
   expect(new Set(who(result))).toEqual(new Set(['C3', '#too-large']));
   expect(result.walkOrder.map(label)).toEqual(['C3']);
-  expect(result.canContinue).toBe(false);
   // Not the host's doing: a blame that follows HEAD shows it and does not walk again at every state.
   expect(result.hostFailed).toBe(false);
   slow = false;
@@ -340,7 +339,7 @@ test('an unreadable target version is a whole boundary', async () => {
     for (const target of [WORKSPACE, { plainRel: PATH, commit: commitId(2), blob: blobId(2) }]) {
       const { runner, yieldNow } = setup([{ text: 'a\n' }, spec]);
       const result = ok(await runner.run(target));
-      expect(result, reason).toMatchObject({ whole: reason, noFile: false, owners: [], lines: [], walkOrder: [], canContinue: false });
+      expect(result, reason).toMatchObject({ whole: reason, noFile: false, owners: [], lines: [], walkOrder: [] });
       expect(yieldNow).not.toHaveBeenCalled();
     }
   }
@@ -391,7 +390,6 @@ test('the walk limit stops at 200 versions and continue resumes', async () => {
   const { model, runner } = setup(Array.from({ length: 250 }, (_, k) => ({ text: stack(k + 1) })));
   const first = ok(await runner.run(WORKSPACE));
   // The target and 199 old versions: 199 commits proven, the rest is the limit.
-  expect(first.canContinue).toBe(true);
   expect(first.walkOrder).toHaveLength(BLAME_MAX_VERSIONS - 1);
   expect(who(first)).toEqual([...labels(250, 52), ...Array<string>(51).fill('#walk-limit')]);
   // No version past the limit was read, so no key past it was asked for.
@@ -401,7 +399,6 @@ test('the walk limit stops at 200 versions and continue resumes', async () => {
   expect(more.key).toBe(first.key);
   expect(who(more)).toEqual(labels(250, 1));
   expect(more.walkOrder.map(label)).toEqual(labels(250, 1));
-  expect(more.canContinue).toBe(false);
   expect(runner.result(first.key)).toBe(more);
   // Nothing more to walk: the same result.
   expect(await runner.continue(first.key)).toBe(more);
@@ -414,7 +411,6 @@ test('the walk limit stops at 32 MiB of plaintext and continue resumes', async (
   const { model, runner } = setup(Array.from({ length: 40 }, (_, k) => ({ text: version(k + 1) })));
   const fits = Math.floor(BLAME_MAX_BYTES / 1_000_000);
   const first = ok(await runner.run(WORKSPACE));
-  expect(first.canContinue).toBe(true);
   expect(first.walkOrder).toHaveLength(fits - 1);
   // The plaintext the walk decrypted, read ahead included, stays within 32 MiB.
   const readBytes = [...model.read()].reduce((sum, id) => sum + (model.blobs.get(id)?.plaintext.length ?? 0), 0);
@@ -426,12 +422,11 @@ test('the walk limit stops at 32 MiB of plaintext and continue resumes', async (
   expect(who(first)).toEqual(expected.map((owner, j) => (j < 39 && j + 2 >= oldestWalked ? owner : '#walk-limit')));
   const more = ok(await runner.continue(first.key));
   expect(who(more)).toEqual(expected);
-  expect(more.canContinue).toBe(false);
 });
 
 test('a file that became a link or a submodule at HEAD is a whole not-regular boundary', async () => {
   const { model, runner } = setup([{ text: 'a\n' }, { kind: 'to-link' }]);
-  expect(ok(await runner.run(WORKSPACE))).toMatchObject({ noFile: false, whole: 'not-regular', owners: [], walkOrder: [], canContinue: false });
+  expect(ok(await runner.run(WORKSPACE))).toMatchObject({ noFile: false, whole: 'not-regular', owners: [], walkOrder: [] });
   expect(model.versions).not.toHaveBeenCalled();
 });
 
@@ -450,7 +445,7 @@ test('versions over 1 MiB read ahead are not decrypted', async () => {
 test('a workspace target whose path is not in HEAD is noFile', async () => {
   for (const specs of [[], [{ text: 'a\n' }, { kind: 'D' }]] as Spec[][]) {
     const { runner } = setup(specs);
-    expect(ok(await runner.run(WORKSPACE))).toMatchObject({ noFile: true, owners: [], lines: [], walkOrder: [], canContinue: false });
+    expect(ok(await runner.run(WORKSPACE))).toMatchObject({ noFile: true, owners: [], lines: [], walkOrder: [] });
   }
 });
 
@@ -470,7 +465,6 @@ test('a host failure at the start is the error, and later a failed boundary', as
   later.model.onLog = (skip) => (skip === 50 ? { error: 'busy' } : undefined);
   const result = ok(await later.runner.run(WORKSPACE));
   expect(who(result)).toEqual([...labels(60, 11), ...Array<string>(10).fill('#failed')]);
-  expect(result.canContinue).toBe(false);
   // A failed result is not kept as final: the next run walks again.
   later.model.onLog = undefined;
   const calls = later.model.log.mock.calls.length;
@@ -607,7 +601,7 @@ test('a continue that finishes after a newer walk of its target does not replace
   const specs: Spec[] = Array.from({ length: 250 }, (_, k) => (k + 1 === 30 ? { text: stack(k + 1), version: 2 } : { text: stack(k + 1) }));
   const { model, runner } = setup(specs);
   const first = ok(await runner.run(WORKSPACE));
-  expect(first.canContinue).toBe(true);
+  expect(who(first)).toContain('#walk-limit');
   let newer: BlameResult | undefined;
   let waited!: () => void;
   const atWait = new Promise<void>((resolve) => {

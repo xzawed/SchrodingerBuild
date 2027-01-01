@@ -7,13 +7,11 @@
  * protocol codes only.
  */
 import { type CommitInfo, type CompareMode, type GitPerson, type HistoryBoundaryReason, type HistorySummary, isObjectId } from '@sbuild/ext-protocol';
-import { type BlameOwner, type Clock, mapBuffer } from '@sbuild/sync';
+import { type BlameOwner, type Clock, MAX_MERGE_BYTES, MAX_MERGE_LINES, mapBuffer } from '@sbuild/sync';
 import type { BlameResult } from './blame-run.js';
 import type { ObjectView } from './git-model.js';
-import { type DocTarget, REOPEN_TEXT, historyQuery, viewText } from './git-scm-rules.js';
+import { type DocTarget, MIN_GIT_LABEL, REOPEN_TEXT, viewText } from './git-scm-rules.js';
 import type { HistoryChanges, HistoryError, HistoryFile } from './history-model.js';
-
-export { historyQuery };
 
 export const HISTORY_VIEW_ID = 'sbuild.history';
 
@@ -50,8 +48,8 @@ export function historyDocText(view: ObjectView, cleared: boolean): string {
  * `<generation>/<kind>/<commit id or cmp>/<index>`: no plaintext (the editor may keep expanded ids in workspace
  * state), and unique in the tree since the commit id scopes the index. The generation grows at every refill. A file's
  * index is `<list revision>.<index>` (M10 design 5.4): a pair makes one line of two, so a new list moves the indexes.
+ * `scope` is a commit id or `cmp`; anything else (a wrong caller) becomes `x`, so no text reaches the id.
  */
-/** `scope` is a commit id or `cmp`; anything else (a wrong caller) becomes `x`, so no text reaches the id. */
 export function treeItemId(generation: number, kind: 'h' | 'c' | 'f' | 'm' | 'e', scope: string, index: number | string): string {
   const safe = scope === 'cmp' || isObjectId(scope) ? scope : 'x';
   const at = typeof index === 'number' || /^\d+\.\d+$/.test(index) ? index : 'x';
@@ -250,7 +248,7 @@ const BOUNDARY_TEXT: Record<HistoryBoundaryReason, string> = {
   'no-key': '경계 — 서버가 이 키 판을 주지 않음',
   missing: '경계 — 호스트 저장소에 이 git 객체가 없음',
   'not-text': '경계 — 텍스트가 아닌 판',
-  'too-large': '경계 — 너무 크거나(1 MiB나 5만 줄 넘음) 비교가 오래 걸리는 판',
+  'too-large': `경계 — 너무 크거나(${MAX_MERGE_BYTES / 1024 ** 2} MiB나 ${MAX_MERGE_LINES / 10_000}만 줄 넘음) 비교가 오래 걸리는 판`,
   'path-or-damaged': '경계 — 경로가 다르거나 손상된 판',
   'walk-limit': '경계 — 걷기 상한(더 이전 기록 읽기)',
   shallow: '경계 — 얕은 클론의 끝',
@@ -280,7 +278,7 @@ export function blameLabel(owner: BufferOwner, commits: ReadonlyMap<string, Comm
 }
 
 const UNAVAILABLE_TEXT: Record<Extract<HistoryError, { error: 'unavailable' }>['why'], string> = {
-  'git-too-old': 'SchrodingerBuild: 호스트 git이 2.41보다 낮아 기록을 볼 수 없습니다.',
+  'git-too-old': `SchrodingerBuild: 호스트 git이 ${MIN_GIT_LABEL}보다 낮아 기록을 볼 수 없습니다.`,
   'no-git': 'SchrodingerBuild: 호스트에서 git을 찾지 못해 기록을 볼 수 없습니다.',
   'not-a-repo': 'SchrodingerBuild: 클론이 git 저장소의 맨 위가 아니라 기록을 볼 수 없습니다.',
   'hooks-folder': 'SchrodingerBuild: 호스트의 빈 훅 폴더가 비어 있지 않아 기록을 볼 수 없습니다.',
@@ -339,7 +337,8 @@ export function changesNote(c: Pick<HistoryChanges, 'shallow' | 'unreadable' | '
   const parts: string[] = [];
   if (c.shallow) parts.push('이전 기록 없음(얕은 클론)');
   if (c.unreadable > 0) parts.push(`이름을 풀 수 없는 항목 ${c.unreadable}개 뺌`);
-  if (c.skipped > 0) parts.push(`링크·하위 모듈 ${c.skipped}개 뺌`);
+  // Also a file the product never shows: an engine temp file, another name of `.git`.
+  if (c.skipped > 0) parts.push(`링크·하위 모듈 등 ${c.skipped}개 뺌`);
   if (c.truncated) parts.push('항목이 많아 잘렸습니다');
   return parts.length === 0 ? undefined : parts.join(', ');
 }

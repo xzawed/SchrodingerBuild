@@ -167,6 +167,11 @@ test('a copy record adds only the new path', () => {
   expect(parsePorcelainV2(out).entries).toEqual([{ kind: 'changed', path: 'copy', index: A, indexMode: F, staged: 'added' }]);
 });
 
+test('entries under another name of .git are skipped and counted', () => {
+  const out = z(ordinary('.M', A, A, 'git~1'), ordinary('.M', A, A, 'git~2'), ordinary('A.', Z, B, 'GIT~9', '000000 100644 100644'), '? a/Git~3/x', '? kept');
+  expect(parsePorcelainV2(out)).toEqual({ skipped: 4, truncated: false, entries: [{ kind: 'untracked', path: 'kept' }] });
+});
+
 test('submodule and symlink entries are skipped and counted', () => {
   const out = z(
     ordinary('.M', A, A, 'link-head', '120000 100644 100644'),
