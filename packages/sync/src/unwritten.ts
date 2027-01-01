@@ -202,6 +202,8 @@ export class UnwrittenScan {
     this.restAdded = false;
     this.foundAgain = false;
     for (const rel of this.engine.waiting()) this.touched.add(rel);
+    // A count that begins sees the whole workspace anyway; the job for it may stay in the queue for long.
+    this.touched.delete('');
   }
 
   private answer(complete: boolean): Unwritten {
@@ -301,6 +303,12 @@ export class UnwrittenScan {
     try {
       entries = await this.engine.fs.readdir(this.abs(dir), { withFileTypes: true });
     } catch (err) {
+      if (errorCode(err) === 'ENOTDIR') {
+        // A file by now.
+        this.walked.delete(dir);
+        this.paths.push(dir);
+        return;
+      }
       // Gone: its records are looked at one by one. Not readable: what it holds is not in the clone as far as anyone
       // can tell, so the folder itself is counted.
       if (!isGone(err)) this.found.set(dir, { kind: 'file', mtimeMs: 0 });
@@ -371,6 +379,9 @@ export class UnwrittenScan {
     if (real === undefined) {
       real = (async () => (await this.isReal(parentRel(dir))) && (await this.engine.fs.lstat(this.abs(dir))).isDirectory())();
       this.real.set(dir, real);
+      // Only a yes is kept: the folder may come back before its files are looked at.
+      const forget = () => void this.real.delete(dir);
+      real.then((yes) => yes || forget(), forget);
     }
     return real;
   }
