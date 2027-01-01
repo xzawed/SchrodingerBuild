@@ -43,7 +43,7 @@
 | **긴 작업을 끊는 방법 (요청자 확인)** | `WS.flush`는 되돌릴 수 없는 `interruptLong()` 대신 세대 번호를 올린다. 요청할 때 받은 번호와 다른 긴 작업만 끝난다. 뒤에 요청한 것은 돈다 | `편집 계속`에 푸는 명령이 따로 필요 없고, 그 명령의 답이 없어 막힌 채 남는 일도 없다 |
 | **끊긴 가져오기 (요청자 확인)** | 5.2는 `편집 계속`에서 풀 수 있게 한다고 했지만, 가져오기는 막힘만 풀리고 이어 하지는 못한다. `편집 계속` 뒤에 그렇게 알린다(`importCut`) | 가져오기는 빈 작업 공간에서만 되고 한 번만 부른다(`importPending`) |
 | **끝에 버리는 작업** | 5.1은 기다리던 단건 작업을 버리지 않는다. `last`만 양보하는 작업을 버리고 새로 받지 않는다 | `w:`의 경로는 세기가 먼저 본다. `r:`는 곧 사라질 작업 공간만 바꾼다. 클론의 `.gitignore`는 먼저 받는다(Task 4) |
-| **답하지 않는 호스트** | `last`는 호스트 쓰기 하나가 `HOST_SILENT_MS = 2_000` 동안 답이 없으면 9초를 기다리지 않고 끝낸다. 9초는 그대로 바깥 한계다 | 최소화한 창의 답은 30–60초 뒤에 온다. 아낀 7초를 임시본에 쓴다. 3초로는 300개가 들지 모른다 |
+| **답하지 않는 호스트** | `last`는 호스트 쓰기 하나가 `HOST_SILENT_MS = 2_000` 동안 답이 없으면 9초를 기다리지 않고 끝낸다. 9초는 그대로 바깥 한계다 | 최소화한 창의 답은 30–60초 뒤에 온다. 아낀 7초를 임시본에 쓴다. 3초로는 300개가 들지 모른다. 임시본이 쓰는 시간은 12초에서 편집기와 동기화가 쓴 시간을 뺀 것이다. 호스트가 조용하면 편집기가 없을 때 10초, 편집기가 5초를 다 썼을 때 5초다. 호스트가 답을 이어 주면 3초까지 줄지만, 그동안은 동기화가 클론에 쓴다. 들지 못한 것은 `lost`로 센다 |
 | **무시 파일은 엔진을 멈춘 뒤에 보관한다** | `last`는 보관소를 갱신하지 않는다. `dispose()` 뒤 큐와 호스트 없이 세기가 찾은 무시 파일을 보관소에 맞추고 정리(`prune`)한다. 보관소가 받아야 하는데 담지 못한 것은 `lost`, 다 보지 못했으면 모름이다 | 답을 기다리는 쓰기 하나가 큐를 막으면 그 뒤의 `.env` 저장이 보관소에도, 임시본에도, 수에도 들지 않는다 |
 | **호스트 없이 끝나는 길** | 핑 잠금과 `deactivate`(창 닫기, 다시 읽기)는 바로 `dispose()`하고 4초 안에 보관소와 못 쓴 파일을 쓴다. 잠금은 편집기를 먼저 쓴다(1.5초). `deactivate`는 편집기를 쓰지 않는다 | 창이 닫히면 답할 UI도 없고 편집기는 5초만 기다린다. 닫을 때 저장하지 않은 편집기는 hot exit가 되살리므로 임시본까지 쓰면 겹친다 |
 | **보낸 글의 해시** | 답을 받지 못한 쓰기의 평문 해시를 `sent`로 임시본에 함께 둔다. 되살릴 때 기준처럼 본다 | 앞 판이 늦게 클론에 들어가면 클론이 기준과도 새 내용과도 달라, 호스트가 바꾸지 않은 파일이 사본이 된다 |
@@ -147,8 +147,8 @@
 | S1 거짓(한 편집기라도) | **멈춤 조건.** Task 9를 하지 않고 결과를 요청자에게 알린다. 나머지 작업은 그대로 한다. E3은 30초와 안내(`unconfirmed`)를 그대로 보고, 되살아난 수는 적기만 한다 |
 | S2 참: 글자 수가 두 편집기에서 같다 | `WS.stop`에 인자가 없다. 제목 없는 편집기는 작업 공간 확장이 자기 문서 목록에서 읽고, `WS.saveDrafts`와 그 형식을 없앤다 |
 | S2 거짓 | `WS.stop({ untitled })`가 글을 받고, `StopResult.untitled`(다룬 수)를 더한다. UI는 `보낸 수 − untitled`를 못 남긴 수에 더한다. 신호가 먼저 왔으면 단계는 할 일이 끝나도 그 명령이 오거나 12초가 될 때까지 키를 남기고, 온 글을 이어 쓴다(UI는 어차피 답이나 13초를 기다린다). 그보다 늦게 온 글은 못 남긴 수에 든다 |
-| S3 쓰기: 300개가 6초 안에 든다 | 가장 빠른 동시 수를 `writeSaved`의 기본값으로 한다. 1초에 드는 수를 "알려진 한계"에 적는다(Task 7) |
-| S3 쓰기: 6초를 넘는다 | **멈춤 조건.** 답하지 않는 호스트를 2초 만에 놓아도 E3의 300개가 들지 않는다. Task 7을 시작하기 전에 결과와 선택지를 요청자에게 알린다 |
+| S3 쓰기: 300개가 5초 안에 든다(편집기가 5초를 다 쓰고 호스트가 조용할 때 남는 시간) | 가장 빠른 동시 수를 `writeSaved`의 기본값으로 한다. 1초에 드는 수를 "알려진 한계"에 적는다(Task 7) |
+| S3 쓰기: 5초를 넘는다 | **멈춤 조건.** 답하지 않는 호스트를 2초 만에 놓아도, 저장하지 않은 편집기가 많은 끝내기에서는 E3의 300개가 들지 않는다. Task 7을 시작하기 전에 결과와 선택지를 요청자에게 알린다 |
 | S3 세기: 50,000개의 `lstat`이 2초를 넘는다 | 잰 값을 한계로 적고, E4의 50,000개에서는 알림을 보지 않고 `lost` 0만 본다 |
 | S4: 짧은 쪽의 시간 L | `NO_HOST_STEP.filesMs`는 4,000과 `L − 1_000` 가운데 작은 값이다. 1,000보다 작으면 `deactivate`에서는 단계를 돌리지 않고 한계로 적으며, 잠금은 4,000 그대로 쓴다 |
 
@@ -290,7 +290,7 @@ sealIgnored(opts: { timeoutMs: number }): Promise<{ missed: number; complete: bo
   1. 기록이 있는 `.gitignore` 모두와, 큐의 `r:` 가운데 이름을 푼 것이 `.gitignore`인 것을 `reverseSafe`로 받는다(nonce가 같으면 바로 돌아온다).
   2. 보관소에 든 파일의 폴더와 그 위 폴더를 뿌리부터 보며 클론의 `.gitignore` 자리를 `lstat`한다. 무시되는 폴더 안으로는 가지 않는다. 있고 기록이 없으면 받고 규칙을 다시 읽는다.
   3. 규칙을 다시 읽고 세기가 찾은 것을 쓴다. 기록이 없는 파일을 쓰기 전에, 그 폴더와 위 폴더의 클론 쪽 `.gitignore` 자리를 부름마다 폴더 하나에 한 번만 본다. 찾으면 받고 규칙을 다시 읽어 그 파일을 다시 판정하고 세기를 다시 시작한다.
-- [ ] **Step 5: 긴 작업, `last`, `sealIgnored`를 구현한다.** 긴 작업은 요청할 때 `longCut`을 받아 두고 파일마다 비교한다. 다르면 `LongJobInterruptedError`다. `flushWorkspace`가 부를 때마다 `longCut`을 올린다. `last`는 돌고 있는 `!flush`가 있으면 그것이 끝난 뒤 자기 돌이를 하고, 세기를 처음부터 하고(`fresh`), 남은 것이 0이 되거나, 시간이 다하거나, 호스트가 조용할 때까지 `retryDelaysMs` 사이로 되풀이한다. 조용한지는 `last`의 시작과 그 쓰기의 시작 가운데 늦은 쪽부터 잰다. 나가 있는 쓰기를 끊는 것은 바로 뒤의 `dispose()`다(Task 7). `sealIgnored`는 보관소에 막지 않는 `fs`와, 기록·규칙·클론의 `lstat`만으로 답하는 `belongs`를 빌려준다. 시한이나 0이 된 키는 항목 사이에서 멈춘다.
+- [ ] **Step 5: 긴 작업, `last`, `sealIgnored`를 구현한다.** 긴 작업은 요청할 때 `longCut`을 받아 두고 파일마다 비교한다. 다르면 `LongJobInterruptedError`다. `flushWorkspace`가 부를 때마다 `longCut`을 올린다. `last`는 돌고 있는 `!flush`가 있으면 그것이 끝난 뒤 자기 돌이를 하고, 세기를 처음부터 하고(`fresh`), 남은 것이 0이 되거나, 시간이 다하거나, 호스트가 조용할 때까지 `retryDelaysMs` 사이로 되풀이한다. 조용한지는 `last`의 시작과 그 쓰기의 시작 가운데 늦은 쪽부터 잰다. 나가 있는 쓰기를 끊는 것은 바로 뒤의 `dispose()`다(Task 7). `sealIgnored`는 그 한 번 동안만 보관소에 셋을 빌려준다. 막지 않는 `fs`(엔진의 `guard`를 거치지 않은 것이고 `atomicWrite`도 이것을 쓴다), 기록·규칙·클론의 `lstat`만으로 답하는 `belongs`(`isTracked`는 안에서 `check()`를 부르므로 쓰지 않는다), 시한과 0이 된 키만 보는 `check`다. 보관소의 `update`와 `prune`은 쓰기 전에 `host.check()`를 부르고, 엔진의 `check()`는 `dispose()` 뒤에 늘 `Stopped`를 던진다. 그대로 두면 하나도 보관하지 못한다. 시한이나 0이 된 키는 항목 사이에서 멈춘다.
 - [ ] **Step 6: 통과를 본다.** 같은 명령과 전체 → PASS. 커밋: `feat(sync): 세션 끝 Task 4 마지막 동기화가 규칙을 먼저 맞추고 보관소를 따로 맞춘다`.
 
 ---
@@ -308,7 +308,7 @@ sealIgnored(opts: { timeoutMs: number }): Promise<{ missed: number; complete: bo
 
 - [ ] **Step 1: 실패하는 시험.**
   - `normal saves are not batched`를 둘로 바꾼다. `a single save is one call`(저장마다 `idle()` → `[1, 1, 1]`)과 `saves queued behind a running write go in one call in queue order`(첫 쓰기를 `hold()`로 잡고 70개 → `[1, 64, 6]`). 느린 디스크에서 시간 한도가 먼저 와 흔들리지 않게 엔진의 시계를 넣어 준다.
-  - `300 deletes and a renamed folder of 300 go in at most 20 calls`: 첫 쓰기를 잡아 두고 한다. 끝에 클론에 빈 폴더가 없다. 묶음 밖의 폴더 삭제는 지금의 시험(200개 삭제, 폴더마다 `prune` 하나) 그대로다.
+  - `300 deletes and a renamed folder of 300 go in at most 20 calls`: 첫 쓰기를 잡아 두고 한다. 끝에 클론에 빈 폴더가 없다. 묶음 밖의 폴더 삭제는 지금의 시험(200개 삭제, 폴더마다 `prune` 하나) 그대로다. 그 시험의 엔진에는 `batch`가 없으므로, `a full rescan with batching on still sends its deletes one by one`을 더한다.
   - `a file put back while its write waits ends with the put-back text`, `a new file deleted while its write waits is not left in the clone`
   - `a host that answers failed to every write`: 경로마다 혼자 `retryDelaysMs`만큼 다시 하고 `IO_ERROR` 하나씩, 큐는 끝난다.
   - `a delete answered changed brings the host's file back`, `a file made again keeps its folder`
@@ -319,7 +319,7 @@ sealIgnored(opts: { timeoutMs: number }): Promise<{ missed: number; complete: bo
 - [ ] **Step 3: 구현.** 다음 작업이 `w:`이고 `alone`이 아니고 `.gitignore`가 아닌 동안 `batched()` 안에서 잇는다. 첫 쓰기가 `BATCH_RUN_WAIT_MS`를 기다렸으면 보낸다. 세 가지를 지킨다.
   - 묶음에 든 경로나 그 위 폴더를 다시 보기 전에 묶음을 먼저 보낸다. 기록은 답이 온 뒤에 바뀌므로, 옛 글로 되돌린 파일이 기록과 같아 보인다.
   - 양보할 때는 앞 작업들의 쓰기를 보낸 뒤 다시 던진다. 그 작업들은 이미 큐에 없다.
-  - 삭제는 `writeRepoLater`로 넣고, 빈 폴더는 묶음 끝에서 깊은 것부터 `prune`한다.
+  - 삭제는 `writeRepoLater`로 넣고, 빈 폴더는 묶음 끝에서 깊은 것부터 `prune`한다. 이어진 `w:` 작업을 돌 때만 그렇게 한다. 전체 맞춤과 재암호화도 `batched()` 안에서 돌므로 `this.batching`으로 가리지 않고 `forwardRun`만 세우는 표시를 따로 둔다. 전체 맞춤의 삭제는 지금처럼 하나씩 간다(요청자가 확인한 범위는 밀린 `w:` 작업이다).
 - [ ] **Step 4: 문서.** M7 설계 5.7에 묶는 조건, 삭제, 혼자 다시 하기. `docs/extension.md` "알려진 한계"에는 최소화한 동안 편집기가 강제 종료되면 밀린 저장도 잃는다고 적는다(3장 비목표).
 - [ ] **Step 5: 통과를 본다.** 같은 명령과 전체 → PASS. 커밋: `perf(sync): 세션 끝 Task 5 밀린 저장과 삭제를 한 번에 보낸다`.
 
@@ -417,7 +417,7 @@ export function asksWorkspaceToFinish(reason: EndSessionReason): boolean; // rep
   - `order: editors, interrupt, flush, dispose, vault and files, keys`: 키를 지운 뒤 시작하는 쓰기가 없다.
   - `editors that use all 5 s leave 4 s for the flush`: 동기화의 `timeoutMs`가 4,000, 키는 12초까지. 동기화가 먼저 끝나면 파일은 그때 시작한다.
   - `without the host the first saved file starts within 1 s`: `flushWorkspace`는 0번, 키는 4초까지.
-  - `a flush, a dispose, a count, a vault pass or a draft write that never returns`: 다섯 경우 모두 12초까지 키가 지워지고 `done`으로 센 만큼 답한다.
+  - `a flush, a dispose, a count, a vault pass or a draft write that never returns`: 다섯 경우 모두 12초까지 키가 지워지고 `done`으로 센 만큼 답하며, 그때까지 `dispose()`가 한 번 불려 있다. `files.lost`는 `dispose()` 뒤의 세기와 보관소 맞춤이 둘 다 끝났을 때만 있다. 멈춘 동기화는 9초에 놓고 `dispose()`로 가므로 그 뒤의 세기가 끝나면 수가 있다. `dispose`, 세기, 보관소가 멈추면 없다. 임시본 쓰기만 멈추면 수가 있고, 답이 오지 않은 파일은 `lost`에 든다.
   - `newest first until 12 s`: 못 쓴 100개, 쓰기 하나 100 ms, 동시 1 → 최근 것부터 들어가고 나머지는 `lost`.
   - `a newer file found later goes before the older ones that still wait`: 첫 조각에서 옛 파일 50개, 다음 조각에서 새 파일 하나 → 새 파일이 바로 다음 쓰기다. 임시본 합계 한도가 모자랄 때도 같다.
   - `a count that does not finish leaves lost absent`: 찾은 것은 그동안에도 쓴다. `kept`는 센 수다. `a vault pass that does not finish leaves lost absent`, `missed adds to lost`.
@@ -435,13 +435,13 @@ export function asksWorkspaceToFinish(reason: EndSessionReason): boolean; // rep
 - [ ] **Step 3: 실패하는 시험, 나머지.** `host-repo-writer.test.ts`: `abort while entries are being written: no host call follows`. `abort during the wait for a write to show answers no-session` → `… answers unconfirmed`. `end-rules.test.ts`: 상한의 합계 30,000, `asksWorkspaceToFinish`는 `container_gone`만 거짓.
 - [ ] **Step 4: 실패를 본다.** `pnpm --filter @sbuild/ext-protocol --filter sbuild-workspace --filter sbuild-ui test` → FAIL.
 - [ ] **Step 5: 구현, 작업 공간 쪽.**
-  - `endStep`의 기다림은 모두 남은 시각과 겨루게 하고, `disposeKeys()`는 `finally`에서 부른다. `dispose()` 뒤에 보관소(`sealIgnored`)와 못 쓴 파일을 나란히 한다. 파일은 1초씩 끊어 세고(`unwritten`), 이미 넘긴 `plainRel`을 기억해 새로 찾은 것만 한 대기열에 더한다. 다음에 쓸 것은 조각과 상관없이 대기열에서 가장 최근 것이다.
+  - `endStep`의 기다림은 모두 남은 시각과 겨루게 한다. `finally`에서는 아직 부르지 않았으면 `dispose()`를 기다리지 않고 불러 나가 있는 쓰기를 끊고(`repoWriter.abort`), 그다음 `disposeKeys()`를 부른다. `dispose()` 뒤에 보관소(`sealIgnored`)와 못 쓴 파일을 나란히 한다. 파일은 1초씩 끊어 세고(`unwritten`), 이미 넘긴 `plainRel`을 기억해 새로 찾은 것만 한 대기열에 더한다. 다음에 쓸 것은 조각과 상관없이 대기열에서 가장 최근 것이다.
   - `HeldDrafts`는 되살렸지만 아직 지우지 못한 레코드를 경로로 찾는다(지금 `startSession` 안에만 있는 `kept`를 컨트롤러로 옮긴다). 내용이 같으면 새로 쓰지 않고 남긴 것으로 센다.
   - `startSession`은 작업 공간이 비어 있지 않으면 `initialLoad()` 앞에서 `adoptBases(await drafts.savedBases())`를 부른다.
   - 지금 `draftInputs`가 말없이 버리는 편집기(100개를 넘는 제목 없는 편집기, 받지 않는 경로)는 `failed`로 센다.
   - `HostRepoWriter.stage()`는 끊긴 뒤 다음 항목에서 멈추고 호스트를 부르지 않는다. 호스트의 답을 받은 뒤 끊기면 그 답을 돌려주고, `ok`는 `unconfirmed`로 한다.
 - [ ] **Step 6: 구현, UI 쪽.** `end-session.ts`의 두 단계를 하나로 합친다. 로그: `end: WS.stop done editors=<saved>/<failed> files=<kept>/<lost|?>`, 답이 없으면 지금처럼 `timed out`.
-- [ ] **Step 7: 문서.** 한계에 적을 것: 1초에 드는 수(S3), 지운 파일은 다음 세션에 다시 보임, 시작이 끝나기 전에 끝내면 앞의 시작을 기다림, 잠금은 컨테이너의 감시와 같은 290초에서 겨루므로(5초 안) 다 쓰지 못할 수 있음, 창을 닫으면 4초까지만 씀, 세는 데 1초를 넘는 큰 작업 공간에서는 먼저 찾은 옛 파일 몇 개가 새 파일보다 먼저 들 수 있음, 메모리 매핑 쓰기.
+- [ ] **Step 7: 문서.** 한계에 적을 것: 1초에 드는 수(S3), 지운 파일은 다음 세션에 다시 보임, 시작이 끝나기 전에 끝내면 앞의 시작을 기다림, 잠금과 컨테이너의 감시는 같은 290초를 따로 5초마다 보므로 감시가 먼저 보면 하나도 쓰지 못하고 늦게 보아도 5초까지만 쓸 수 있음(핑 한도는 설계 5.4가 바꾸지 않기로 해서 잠금을 앞당기지 않는다. 다음 시작이나 정리가 확인하지 못했다고 알린다), 창을 닫으면 4초까지만 씀, 세는 데 1초를 넘는 큰 작업 공간에서는 먼저 찾은 옛 파일 몇 개가 새 파일보다 먼저 들 수 있음, 메모리 매핑 쓰기.
 - [ ] **Step 8: 통과를 본다.** 같은 명령, `pnpm typecheck`, `node scripts/test-linux.mjs` → PASS. 커밋: `feat(ext-workspace): 세션 끝 Task 7 끝낼 때 못 쓴 저장 파일을 임시본으로 남긴다`.
 
 ---
