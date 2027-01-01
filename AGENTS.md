@@ -114,6 +114,7 @@ pnpm test
 - 리뷰를 요청하기 전(draft를 풀기 전)에 타입 검사, 빌드, 시험을 실제로 돌리고 그 숫자를 PR 본문에 적는다. 돌리지 못한 검사는 그렇다고 적는다.
 - PowerShell에서는 `gh`의 PR 본문과 댓글을 `--body-file`로 넘긴다(따옴표 문제). 병합은 `gh pr merge <N> --merge`. 그다음 그 브랜치를 기준(base)으로 한 열린 PR을 모두 병합한 PR의 기준으로 바꾸고(`gh pr edit <M> --base <N의 baseRefName>`), `git push origin --delete <브랜치>`로 원격 브랜치를 지운 뒤 로컬 worktree와 브랜치를 지운다. 기준 브랜치가 지워진 열린 PR은 GitHub가 닫는다(병합된 PR의 머리 브랜치일 때만 기준을 대신 바꿔 준다). 닫은 PR의 브랜치를 지울 때도 그 브랜치를 기준으로 한 열린 PR의 기준을 먼저 닫은 PR의 기준으로 바꾼다. `--delete-branch`는 쓰지 않는다. gh가 로컬 브랜치를 먼저 지우다 worktree 때문에 실패하면 원격 브랜치가 남는다.
 - 동작을 바꾸면 같은 PR에서 `docs/`와 `.env.example`을 고친다. 루트 문서(README, CONTRIBUTING, SECURITY)는 영어 원문과 `*.ko.md`를 함께 고친다. 설계·운영 문서와 사용자에게 보이는 문구는 한국어이고, 코드·식별자·주석은 영어다.
+- 릴리스를 게시하기 전에 고정한 판(베이스 이미지, 도구, seccomp 기본 프로필)을 점검한다(`docs/operations/image-updates.md`). 게시의 조건과 순서는 `docs/superpowers/specs/2026-12-11-phase1-completion-roadmap-design.md` 10.1이다.
 - 임시 스크립트와 측정 산출물은 커밋하지 않는다(`.env`, `secrets/`, `dist/`, `*.vsix`는 이미 무시된다).
 
 ## 병렬 작업

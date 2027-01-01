@@ -16,12 +16,11 @@ describe('env image', () => {
   // The CLI reads the Dockerfile with readFile(…, 'utf8') and the editor decodes the bytes it read; both hash the
   // decoded text, so the same file gives the same tag on either side (a BOM and CRLF included).
   test('the tag hashes the decoded text', () => {
-    const bytes = Buffer.from('﻿FROM alpine\r\nRUN true\r\n', 'utf8');
-    const a = bytes.toString('utf8');
-    const b = Buffer.from(bytes).toString('utf8');
-    expect(envImageTag(PROJECT, a)).toBe(envImageTag(PROJECT, b));
-    expect(envImageTag(PROJECT, a)).toBe(`sbuild-env-0f6a1c2e:${createHash('sha256').update(a).digest('hex').slice(0, 12)}`);
-    expect(envImageTag(PROJECT, a)).not.toBe(envImageTag(PROJECT, 'FROM alpine\nRUN true\n'));
+    // A BOM, CRLF and two bytes that are no UTF-8 and decode to U+FFFD. The tag is written out: another one for the same
+    // file means that every image built before is built again.
+    const file = Buffer.from('efbbbf46524f4d20616c70696e650d0a2320ffc00d0a52554e20747275650d0a', 'hex');
+    expect(envImageTag(PROJECT, file.toString('utf8'))).toBe('sbuild-env-0f6a1c2e:c9fbb66b8f4f');
+    expect(envImageTag(PROJECT, file.toString('utf8').replaceAll('\r', ''))).not.toBe('sbuild-env-0f6a1c2e:c9fbb66b8f4f');
   });
 
   test('the env image builds from stdin with the project label', () => {

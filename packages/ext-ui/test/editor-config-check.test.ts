@@ -149,14 +149,23 @@ describe('lookForEditorConfig', () => {
     const root = await clone();
     await mkdir(join(root, '.vscode'));
     const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-    const never = (() => new Promise(() => {})) as never;
-    vi.mocked(fsp.readdir).mockImplementation(never);
+    /** The look with `read` never answering: the clock moves to the limit once it was called, however long that took. */
+    const lookUntilLimit = async (read: 'readdir' | 'lstat') => {
+      const called = new Promise<void>((resolve) => {
+        vi.mocked(fsp[read]).mockImplementation((() => (resolve(), new Promise(() => {}))) as never);
+      });
+      const looking = lookForEditorConfig(root, { deadlineMs: 200 });
+      await called;
+      vi.advanceTimersByTime(200);
+      return looking;
+    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      expect(await lookForEditorConfig(root, { deadlineMs: 200 })).toEqual({ present: true, digest: undefined });
+      expect(await lookUntilLimit('readdir')).toEqual({ present: true, digest: undefined });
       // Not even the names are known: nothing to say.
-      vi.mocked(fsp.lstat).mockImplementation(never);
-      expect(await lookForEditorConfig(root, { deadlineMs: 200 })).toEqual({ present: false });
+      expect(await lookUntilLimit('lstat')).toEqual({ present: false });
     } finally {
+      vi.useRealTimers();
       vi.mocked(fsp.readdir).mockImplementation(actual.readdir as never);
       vi.mocked(fsp.lstat).mockImplementation(actual.lstat as never);
     }
@@ -193,9 +202,10 @@ describe('lookForEditorConfig', () => {
     const root = await clone();
     await mkdir(join(root, '.vscode'));
     await writeFile(join(root, '.vscode', 'tasks.json'), '{}');
+    // The scan's clock is past the limit, the timer is far from it: the names were looked up, however long that took.
     let calls = 0;
     const now = () => (calls++ === 0 ? 0 : 1_000_000);
-    expect(await lookForEditorConfig(root, { deadlineMs: 10, now })).toEqual({ present: true, digest: undefined });
+    expect(await lookForEditorConfig(root, { deadlineMs: 30_000, now })).toEqual({ present: true, digest: undefined });
 
     const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
     vi.mocked(fsp.readdir).mockImplementation(((p: string, o: never) =>

@@ -11,15 +11,16 @@ import {
   END_HOST_CLEANUP_TIMEOUT_MS,
   END_REMOVE_TIMEOUT_MS,
   END_SAVE_TIMEOUT_MS,
-  END_TOKEN_DELETE_TIMEOUT_MS,
-  END_TOKEN_TIMEOUT_MS,
   WS_STOP_TIMEOUT_MS,
   confirmedGone,
   dropsSessionRecord,
   endStateWrites,
+  endToken,
   reopenDecision,
-  tokenAtEnd,
+  trustOutcome,
+  withTimeout,
   writesDrafts,
+  type TrustOutcome,
 } from './end-rules.js';
 import type { UiContext } from './extension.js';
 import { safeErrorName, type EndSessionReason } from './notices.js';
@@ -108,41 +109,15 @@ async function revertAndCloseDirty(abort: { aborted: boolean }): Promise<void> {
   }
 }
 
-async function withTimeout<T>(p: Thenable<T>, ms: number): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      Promise.resolve(p),
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/** `tokenAtEnd` says what is done. The server session ends first, then the token leaves SecretStorage. */
-async function endToken(ctx: UiContext, target: EndTarget, reason: EndSessionReason): Promise<void> {
+function endTargetToken(ctx: UiContext, target: EndTarget, reason: EndSessionReason): Promise<void> {
   const { record, client } = target;
-  const todo = tokenAtEnd(reason);
-  if (todo === 'keep') return;
-  try {
-    if (todo === 'revoke') {
-      const revoke = async () => {
-        // A stop pressed early in setup arrives before the window has read its token.
-        const token = target.token ?? (await ctx.tokens.get(record.projectId, record.cloneId, client.baseUrl).catch(() => undefined));
-        if (token !== undefined) await client.endEditSession(token).catch(() => {});
-      };
-      if ((await withTimeout(revoke().then(() => true).catch(() => true), END_TOKEN_TIMEOUT_MS)) === undefined) {
-        ctx.log('ending the server session timed out');
-      }
-    }
-    const deleting = ctx.tokens.delete(record.projectId, record.cloneId).then(() => true);
-    if ((await withTimeout(deleting, END_TOKEN_DELETE_TIMEOUT_MS)) === undefined) ctx.log('token delete timed out');
-  } catch {
-    // SecretStorage failures must not keep the window in the container.
-  }
+  return endToken(reason, {
+    token: target.token,
+    stored: () => ctx.tokens.get(record.projectId, record.cloneId, client.baseUrl),
+    endAtServer: (token) => client.endEditSession(token),
+    deleteStored: () => ctx.tokens.delete(record.projectId, record.cloneId),
+    log: ctx.log,
+  });
 }
 
 /** Counts only. */
@@ -235,7 +210,7 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
     // M3-B design 5.12: only a container confirmed gone can no longer write into the clone.
     return confirmedGone(from, (limitMs) => withTimeout(containerGone(name, limitMs), limitMs));
   };
-  const [removed] = await Promise.all([remove(), endToken(ctx, target, reason)]);
+  const [removed] = await Promise.all([remove(), endTargetToken(ctx, target, reason)]);
   ctx.log(`end: container removed=${removed}`);
 
   // 7-8. Back to the ciphertext view; the local window shows the notice (9). M3-B design 5.12: only a clone with
@@ -253,11 +228,8 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   }
   const decision = reopenDecision({ removed, scan, baseline: record.cloneBaseline ?? 'unknown' });
   // The clone's lasting record: trusted again only after a clean check or an explicit open (M3-B design 5.12).
-  const trust = async (outcome: 'open' | 'accepted' | 'flagged' | 'stay'): Promise<CloneTrust> => {
-    // Never trusted while any container of this clone exists: another window may have started one meanwhile.
-    const clear = outcome !== 'open' && outcome !== 'accepted' ? true : (await cloneContainerCount(record.cloneId).catch(() => undefined)) === 0;
-    return endTrust(record.cloneBaseline ?? 'unknown', clear ? outcome : 'flagged', scan, record.clonePath);
-  };
+  const trust = async (outcome: TrustOutcome): Promise<CloneTrust> =>
+    endTrust(record.cloneBaseline ?? 'unknown', await trustOutcome(outcome, () => cloneContainerCount(record.cloneId)), scan, record.clonePath);
   // The only global state write of the end flow, once the slow work and the prompt are done (endStateWrites). The
   // record, with the clone baseline, stays until then: if the editor dies during the scan or the prompt, the next
   // start still compares against it (M3-B design 5.12).

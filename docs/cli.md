@@ -28,7 +28,7 @@ sbuild --version
 - 설치한 `sbuild`로 띄운다. 묶음을 `node`로 직접 띄울 때는 `node -- <…>/sbuild.mjs`로 쓴다. `--`가 없으면 Node가 `--env-file`을 자기 선택지로도 읽어, 앱에 줄 `NODE_OPTIONS`가 CLI에도 적용된다.
 - `--network`를 여러 번 주려면 Docker 25(API 1.44) 이상이어야 한다. 더 낮은 엔진은 그 실행을 오류로 거부한다.
 - Go는 감시 바이너리(`packages/cli/guard`)를 만들 때만 필요하다. 쓰는 기계에는 필요 없다.
-- 도우미 이미지(`sbuild-helper:<버전>-<내용 해시>`)는 처음 쓸 때 CLI가 만든다.
+- 도우미 이미지(`sbuild-helper:<버전>-<내용 해시>`)는 처음 쓸 때 CLI가 만든다. 그때 베이스 이미지(`node`)를 레지스트리에서 받는다. 환경 이미지도 처음 만들 때 Dockerfile의 베이스를 받는다. 레지스트리에 닿지 못하는 기계에는 만든 이미지를 옮긴다(`docs/operations/offline-mirror.md` "`sbuild build`·`test`·`run`의 이미지").
   - CLI를 올리면 옛 도우미 이미지가 남는다. `docker image ls --filter "reference=sbuild-helper"`로 보고, `sbuild --version`과 다른 버전의 것을 `docker image rm sbuild-helper:<버전>-<내용 해시>`로 지운다. `-f`는 붙이지 않는다. 쓰는 것을 지웠으면 다음 실행이 다시 만든다.
   - `docker system prune`은 쓰지 않는다. 이 기계에 있는 다른 프로젝트의 멈춘 컨테이너, 이미지, 빌드 캐시까지 지운다. 편집기의 옛 이미지는 `docs/extension.md` "기본 개발 이미지"에 있다.
 
