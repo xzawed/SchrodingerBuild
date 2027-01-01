@@ -420,7 +420,7 @@ export function asksWorkspaceToFinish(reason: EndSessionReason): boolean; // rep
   - `a flush, a dispose, a count, a vault pass or a draft write that never returns`: 다섯 경우 모두 12초까지 키가 지워지고 `done`으로 센 만큼 답하며, 그때까지 `dispose()`가 한 번 불려 있다. `files.lost`는 `dispose()` 뒤의 세기와 보관소 맞춤이 둘 다 끝났을 때만 있다. 멈춘 동기화는 9초에 놓고 `dispose()`로 가므로 그 뒤의 세기가 끝나면 수가 있다. `dispose`, 세기, 보관소가 멈추면 없다. 임시본 쓰기만 멈추면 수가 있고, 답이 오지 않은 파일은 `lost`에 든다.
   - `newest first until 12 s`: 못 쓴 100개, 쓰기 하나 100 ms, 동시 1 → 최근 것부터 들어가고 나머지는 `lost`.
   - `a newer file found later goes before the older ones that still wait`: 첫 조각에서 옛 파일 50개, 다음 조각에서 새 파일 하나 → 새 파일이 바로 다음 쓰기다. 임시본 합계 한도가 모자랄 때도 같다.
-  - `a count that does not finish leaves lost absent`: 찾은 것은 그동안에도 쓴다. `kept`는 센 수다. `a vault pass that does not finish leaves lost absent`, `missed adds to lost`.
+  - `a count that does not finish leaves lost absent`: 찾은 것은 그동안에도 쓴다. `kept`는 센 수다. `a vault pass that does not finish leaves lost absent`, `a changed .env that only a later slice finds is in the vault`(보관소의 첫 답 뒤에 찾은 것), `missed adds to lost`.
   - `a file found in two partial counts is sealed once`, `deleted files are lost`
 - [ ] **Step 2: 실패하는 시험, `session.test.ts`**(진짜 엔진):
   - `a writer that never answers`: 고친 파일, 새 파일, UTF-8이 아닌 파일, 지운 파일, 고친 `.env` → `{ kept: 3, lost: 1 }`. 다음 세션에서 셋이 제자리에 있고 `.env`는 새 내용이고 지운 파일은 다시 보인다.
@@ -435,7 +435,7 @@ export function asksWorkspaceToFinish(reason: EndSessionReason): boolean; // rep
 - [ ] **Step 3: 실패하는 시험, 나머지.** `host-repo-writer.test.ts`: `abort while entries are being written: no host call follows`. `abort during the wait for a write to show answers no-session` → `… answers unconfirmed`. `end-rules.test.ts`: 상한의 합계 30,000, `asksWorkspaceToFinish`는 `container_gone`만 거짓.
 - [ ] **Step 4: 실패를 본다.** `pnpm --filter @sbuild/ext-protocol --filter sbuild-workspace --filter sbuild-ui test` → FAIL.
 - [ ] **Step 5: 구현, 작업 공간 쪽.**
-  - `endStep`의 기다림은 모두 남은 시각과 겨루게 한다. `finally`에서는 아직 부르지 않았으면 `dispose()`를 기다리지 않고 불러 나가 있는 쓰기를 끊고(`repoWriter.abort`), 그다음 `disposeKeys()`를 부른다. `dispose()` 뒤에 보관소(`sealIgnored`)와 못 쓴 파일을 나란히 한다. 파일은 1초씩 끊어 세고(`unwritten`), 이미 넘긴 `plainRel`을 기억해 새로 찾은 것만 한 대기열에 더한다. 다음에 쓸 것은 조각과 상관없이 대기열에서 가장 최근 것이다.
+  - `endStep`의 기다림은 모두 남은 시각과 겨루게 한다. `finally`에서는 아직 부르지 않았으면 `dispose()`를 기다리지 않고 불러 나가 있는 쓰기를 끊고(`repoWriter.abort`), 그다음 `disposeKeys()`를 부른다. `dispose()` 뒤에 보관소(`sealIgnored`)와 못 쓴 파일을 나란히 한다. `sealIgnored`는 그때까지 세기가 찾은 것만 맞추므로, 세기의 조각이 끝날 때마다 다시 부르고 세기가 끝난 뒤에 `complete`가 참인 답을 받아야 보관소가 끝난 것이다. 파일은 1초씩 끊어 세고(`unwritten`), 이미 넘긴 `plainRel`을 기억해 새로 찾은 것만 한 대기열에 더한다. 다음에 쓸 것은 조각과 상관없이 대기열에서 가장 최근 것이다.
   - `HeldDrafts`는 되살렸지만 아직 지우지 못한 레코드를 경로로 찾는다(지금 `startSession` 안에만 있는 `kept`를 컨트롤러로 옮긴다). 내용이 같으면 새로 쓰지 않고 남긴 것으로 센다.
   - `startSession`은 작업 공간이 비어 있지 않으면 `initialLoad()` 앞에서 `adoptBases(await drafts.savedBases())`를 부른다.
   - 지금 `draftInputs`가 말없이 버리는 편집기(100개를 넘는 제목 없는 편집기, 받지 않는 경로)는 `failed`로 센다.
@@ -628,7 +628,7 @@ export function statusCommand(s: UiState): string; // status.ts
 | E1 | 파일 3,000개 클론, `writeFile` 직후 `stopEditing`, 다시 시작. 옛 판과 새 판 3회씩 | 새 판은 3회 모두 그 내용의 해시가 다음 시작에 있고, 임시본에서 온 것이 아니다: 끝 로그가 `write-out: done … left=0`과 `files=0/0`, 다음 `WS.start done`이 `drafts=0/0/0/0`. 옛 판의 결과는 적기만 한다 |
 | E2 | 파일 1,000개를 바꾸고 `stopEditing`. 답 없이, `지금 끝내기`, `편집 계속`(`expectKept`) 한 번씩. 3초 안에 다 써서 알림이 뜨지 않으면 5,000개로 늘린다 | 답 없이: `left`가 줄어 0이 되고 끝나며 E1의 세 줄이 같다. `지금 끝내기`: 다음 시작에 새 내용으로 있는 수와 `files=`의 `lost`를 더하면 바꾼 수이고, `lost`가 `?`가 아니고, 사본 0, 안내의 값(`endNoticeFlags`)이 그 줄과 맞는다. `편집 계속`: 세션이 이어지고 끝에 모두 클론에 있다. 알림은 `endWriting` 하나다 |
 | E3 | 최소화 5분 뒤 300개를 바꾸고, 그 가운데 30개는 끝날 때까지 10초마다 새 내용으로 다시 쓴다. `onprem.mjs admin disable`. 끝나면 창을 되돌리고 계정을 살려 다시 시작 | 끝내기를 시작한 로그 줄부터 30초 안에 컨테이너가 없다. 다음 시작에 270개는 마지막 내용이다. 다시 쓰던 30개는 글에 쓴 시각을 넣어 두고, 되살아난 글의 시각에 10초를 더하면 끝내기를 시작한 때보다 뒤다(끝 단계가 이미 봉인한 뒤의 쓰기는 들지 않아도 맞다). 사본 0. 안내는 `unconfirmed` |
-| E4 | 바꾼 것이 없는 끝내기 10번씩, 옛 판과 새 판. 새 판은 파일 50,000개 클론에서도 3번 | `write-out`의 `ms`와 `cleanup`의 합의 중앙값이 옛 판의 `cleanup`보다 0.5초 넘게 늘지 않는다. 알림 0. 50,000개: 3번 모두 `files=0/0`, 알림 0, 시간은 적기만 한다 |
+| E4 | 바꾼 것이 없는 끝내기 10번씩, 옛 판과 새 판. 새 판은 파일 50,000개 클론에서도 3번 | `write-out`의 `ms`와 `cleanup`의 합의 중앙값이 옛 판의 `cleanup`보다 0.5초 넘게 늘지 않는다. 알림 0. 50,000개: 3번 모두 `files=0/0`, 알림 0(S3에서 `lstat`이 2초를 넘었으면 알림은 보지 않는다), 시간은 적기만 한다 |
 
 - [ ] **Step 2: 통과하지 못한 것을 고친다.** 고침마다 `master`에서 딴 `fix(…)` PR 하나다(실패하는 시험, 비어 있는 다음 판 번호). 병합한 뒤 VSIX를 새로 만들어 그 측정과 E4를 다시 잰다. 보고서 PR에는 문서만 든다. E3이 S1과 다른 까닭으로 틀리면 요청자에게 알린다.
 - [ ] **Step 3: 정리.** 격리 프로필(`m3b.mjs cleanup`), 컨테이너와 볼륨, 서버(`onprem.mjs down`). 기본 WSL 배포판이 아직 돌면 요청자에게 알린다.
