@@ -9,7 +9,7 @@ import { buildApp } from '../src/http/app.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
 import { MemoryNotifier } from '../src/mail/notifier.js';
 import { UserDisabledError } from '../src/users/user-service.js';
-import { createTestApp, totpCode, type TestApp, type TestUser } from './helpers/app.js';
+import { createTestApp, openEditSession, totpCode, type TestApp, type TestUser } from './helpers/app.js';
 import { writerOf } from './helpers/db.js';
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
@@ -52,6 +52,9 @@ describe('HTTP admin API', () => {
   }
 
   const projectName = () => `p-${randomBytes(4).toString('hex')}`;
+
+  const memberIds = async (f: Fixture, projectId: string) =>
+    (await f.t.deps.projectService.listMembers(projectId)).map((m) => m.userId);
 
   async function memberOf(f: Fixture, user: TestUser, count: number): Promise<string[]> {
     const ids: string[] = [];
@@ -103,7 +106,7 @@ describe('HTTP admin API', () => {
 
     const { pool, projectService } = f.t.deps;
     expect(await projectService.get(projectId)).toMatchObject({ activeVersion: 1, rekeyRequired: false });
-    expect(await projectService.isMember(projectId, dev.id)).toBe(true);
+    expect(await memberIds(f, projectId)).toEqual([dev.id]);
     const { rows } = await pool.query(
       `SELECT (SELECT count(*)::int FROM users) AS users, (SELECT count(*)::int FROM projects) AS projects,
               (SELECT count(*)::int FROM master_keys) AS masters,
@@ -302,13 +305,9 @@ describe('HTTP admin API', () => {
     const dev = await f.t.createUser('developer');
     const [projectId] = await memberOf(f, dev, 1);
     const { accessToken } = await f.t.loginAs(dev);
-    const fetched = await f.t.app.inject({
-      method: 'GET',
-      url: `/projects/${projectId}/keys/active`,
-      headers: bearer(accessToken),
-    });
-    expect(fetched.json().version).toBe(1);
-    const oldKey = Buffer.from(fetched.json().key, 'base64');
+    const session = await openEditSession(f.t, projectId!, accessToken);
+    expect(session.dek.version).toBe(1);
+    const oldKey = Buffer.from(session.dek.key, 'base64');
 
     expect((await f.req('POST', `/admin/users/${dev.id}/disable`)).statusCode).toBe(200);
 
@@ -327,11 +326,7 @@ describe('HTTP admin API', () => {
       'pub fn secret() {}',
     );
 
-    const refetch = await f.t.app.inject({
-      method: 'GET',
-      url: `/projects/${projectId}/keys/2`,
-      headers: bearer(accessToken),
-    });
+    const refetch = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/2', headers: bearer(session.token) });
     expect(refetch.statusCode).toBe(401);
   });
 
@@ -359,7 +354,7 @@ describe('HTTP admin API', () => {
     const res = await f.req('POST', `/admin/projects/${projectId}/members`, { userId: dev.id });
     expect(res.statusCode).toBe(409);
     expect(res.json()).toEqual({ error: 'USER_DISABLED' });
-    expect(await f.t.deps.projectService.isMember(projectId, dev.id)).toBe(false);
+    expect(await memberIds(f, projectId)).toEqual([]);
   });
 
   test('addMember waits for an in-flight disable and then refuses the disabled user', async () => {
@@ -394,7 +389,7 @@ describe('HTTP admin API', () => {
     } finally {
       disabling.release();
     }
-    expect(await projectService.isMember(projectId, dev.id)).toBe(false);
+    expect(await memberIds(f, projectId)).toEqual([]);
   });
 
   test('destroy is refused until the project is re-encrypted, or forced', async () => {
@@ -492,8 +487,8 @@ describe('HTTP admin API', () => {
     expect(destroyed.statusCode).toBe(204);
     expect(destroyed.body).toBe('');
 
-    const { accessToken } = await f.t.loginAs(dev);
-    const fetch = await f.t.app.inject({ method: 'GET', url: `/projects/${projectId}/keys/1`, headers: bearer(accessToken) });
+    const { token } = await openEditSession(f.t, projectId!, (await f.t.loginAs(dev)).accessToken);
+    const fetch = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/1', headers: bearer(token) });
     expect(fetch.statusCode).toBe(410);
     expect(fetch.json()).toEqual({ error: 'KEY_DESTROYED' });
 
@@ -719,12 +714,7 @@ describe('HTTP admin API', () => {
     const dev = await f.t.createUser('developer');
     const [projectId] = await memberOf(f, dev, 1);
     const { accessToken } = await f.t.loginAs(dev);
-    const fetched = await f.t.app.inject({
-      method: 'GET',
-      url: `/projects/${projectId}/keys/active`,
-      headers: bearer(accessToken),
-    });
-    const oldKey = fetched.json().key as string;
+    const oldKey = (await openEditSession(f.t, projectId!, accessToken)).dek.key;
     expect((await f.req('POST', `/admin/users/${dev.id}/disable`)).statusCode).toBe(200);
     const newKey = (await f.t.deps.keyService.getActiveProjectKey(projectId!)).key.toString('base64');
 
@@ -851,7 +841,7 @@ describe('HTTP admin API', () => {
 
     const added = await f.req('POST', `/admin/projects/${id}/members`, { userId: dev.id });
     expect(added.statusCode).toBe(204);
-    expect(await f.t.deps.projectService.isMember(id, dev.id)).toBe(true);
+    expect(await memberIds(f, id)).toEqual([dev.id]);
     expect((await f.req('POST', `/admin/projects/${randomUUID()}/members`, { userId: dev.id })).statusCode).toBe(404);
     expect((await f.req('POST', `/admin/projects/${id}/members`, { userId: randomUUID() })).statusCode).toBe(404);
 

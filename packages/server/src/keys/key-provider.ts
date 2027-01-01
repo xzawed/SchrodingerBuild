@@ -44,6 +44,13 @@ export class EnvKeyProvider implements KeyProvider {
       if (previous.id === current.id) {
         throw new Error('previous root key id must differ from the current root key id');
       }
+      // A rotation that forgot to replace the key: it would run to its end and leave the old key in use.
+      if (previous.key.equals(current.key)) {
+        throw new Error(
+          'ROOT_KEY (or ROOT_KEY_FILE) and ROOT_KEY_PREVIOUS (or ROOT_KEY_PREVIOUS_FILE) hold the same key; ' +
+            'the first must be the new one',
+        );
+      }
     }
     this.#current = current;
     this.#previous = previous;
@@ -66,14 +73,20 @@ export class EnvKeyProvider implements KeyProvider {
       : decodeKey('ROOT_KEY_FILE', readFileSync(file!, 'utf8'));
 
     const previousId = env.ROOT_KEY_PREVIOUS_ID;
-    const previousKey = env.ROOT_KEY_PREVIOUS;
-    if (Boolean(previousId) !== Boolean(previousKey)) {
-      throw new Error('ROOT_KEY_PREVIOUS_ID and ROOT_KEY_PREVIOUS must be set together');
+    const previousInline = env.ROOT_KEY_PREVIOUS;
+    const previousFile = env.ROOT_KEY_PREVIOUS_FILE;
+    if (previousInline && previousFile) {
+      throw new Error('set only one of ROOT_KEY_PREVIOUS or ROOT_KEY_PREVIOUS_FILE');
     }
-    const previous =
-      previousId && previousKey ? { id: previousId, key: decodeKey('ROOT_KEY_PREVIOUS', previousKey) } : undefined;
+    if (Boolean(previousId) !== Boolean(previousInline || previousFile)) {
+      throw new Error('ROOT_KEY_PREVIOUS_ID and ROOT_KEY_PREVIOUS (or ROOT_KEY_PREVIOUS_FILE) must be set together');
+    }
+    if (!previousId) return new EnvKeyProvider({ id, key });
+    const previousKey = previousInline
+      ? decodeKey('ROOT_KEY_PREVIOUS', previousInline)
+      : decodeKey('ROOT_KEY_PREVIOUS_FILE', readFileSync(previousFile!, 'utf8'));
 
-    return new EnvKeyProvider({ id, key }, previous);
+    return new EnvKeyProvider({ id, key }, { id: previousId, key: previousKey });
   }
 
   current(): RootKey {

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { Secret, TOTP } from 'otpauth';
 import type { TokenPair } from '../../src/auth/auth-service.js';
@@ -40,15 +40,37 @@ export function totpCode(secret: string, timestamp = Date.now()): string {
   return TOTP.generate({ secret: Secret.fromBase32(secret), algorithm: 'SHA1', digits: 6, period: 30, timestamp });
 }
 
-// Waits until a backend running a statement that contains `fragment` is blocked on a lock.
-export async function waitForLockWait(app: TestApp, fragment: string): Promise<void> {
+/** Opens an edit session with an access token of a fresh login: the way a member gets the active data key. */
+export async function openEditSession(
+  app: TestApp,
+  projectId: string,
+  accessToken: string,
+): Promise<{ token: string; dek: { version: number; key: string } }> {
+  const res = await app.app.inject({
+    method: 'POST',
+    url: `/projects/${projectId}/edit-sessions`,
+    headers: { authorization: `Bearer ${accessToken}` },
+    payload: { cloneId: randomUUID() },
+  });
+  if (res.statusCode !== 201) throw new Error(`edit session failed: ${res.statusCode} ${res.json().error}`);
+  return res.json();
+}
+
+/** The hash a login of this user checks the password against. */
+export async function passwordHashOf(app: TestApp, userId: string): Promise<string> {
+  const { rows } = await app.deps.pool.query<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = $1', [userId]);
+  return rows[0]!.password_hash;
+}
+
+// Waits until `backends` of them, each running a statement that contains `fragment`, are blocked on a lock.
+export async function waitForLockWait(app: TestApp, fragment: string, backends = 1): Promise<void> {
   for (let i = 0; ; i++) {
     const { rows } = await app.deps.pool.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM pg_stat_activity
         WHERE datname = current_database() AND wait_event_type = 'Lock' AND position($1 in query) > 0`,
       [fragment],
     );
-    if (rows[0]!.n > 0) return;
+    if (rows[0]!.n >= backends) return;
     if (i > 500) throw new Error(`no backend waited on a lock running: ${fragment}`);
     await new Promise((r) => setTimeout(r, 10));
   }

@@ -149,7 +149,7 @@ export class AuthService {
       return deny('credential_pending', user.id);
     }
     if (!(await verifyPassword(input.password, user.password_hash))) {
-      await this.#lockout.recordFailure(user.id, 'password', meta);
+      await this.#lockout.recordFailure(user.id, user.password_hash, 'password', meta);
       return deny('bad_password', user.id);
     }
 
@@ -161,7 +161,7 @@ export class AuthService {
       zeroize(secret);
     }
     if (step === null) {
-      await this.#lockout.recordFailure(user.id, 'totp', meta);
+      await this.#lockout.recordFailure(user.id, user.password_hash, 'totp', meta);
       return deny('bad_totp', user.id);
     }
 

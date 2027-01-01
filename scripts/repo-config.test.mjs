@@ -45,6 +45,16 @@ test('the deployment keeps bounded container logs and gives the server time to s
   assert.equal(services.server.stop_grace_period, '60s');
 });
 
+// The server drops a connection whose statement took too long. Without this setting PostgreSQL does not look at the
+// connection while the statement waits for a lock, so the dropped ones would add up. The overlay replaces `command`.
+test('PostgreSQL notices within seconds that the server dropped a connection', () => {
+  for (const name of ['docker-compose.yml', 'scripts/e2e/compose.hostnet.yml']) {
+    // The overlay has Compose's own tags, which the parser only warns about.
+    const { services } = parse(readFileSync(new URL(`../${name}`, import.meta.url), 'utf8'), { logLevel: 'error' });
+    assert.match(services.postgres.command ?? '', /^postgres .*-c client_connection_check_interval=10s\b/, name);
+  }
+});
+
 test('every manifest that names a license names the one in LICENSE', () => {
   const manifests = spawnSync('git', ['ls-files', '-z', '--', 'package.json', '*/package.json'], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\0').filter((path) => path !== '');
   const named = manifests.map((path) => [path, JSON.parse(readFileSync(resolve(ROOT, path), 'utf8')).license]).filter(([, license]) => license !== undefined);

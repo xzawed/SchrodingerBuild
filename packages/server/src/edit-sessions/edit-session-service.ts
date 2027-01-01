@@ -36,7 +36,6 @@ export interface EditSession {
   id: string;
   userId: string;
   projectId: string;
-  cloneId: string;
   expiresAt: Date;
 }
 
@@ -50,7 +49,6 @@ interface StatusRow {
   id: string;
   user_id: string;
   project_id: string;
-  clone_id: string;
   expires_at: Date;
   disabled: boolean;
   member: boolean;
@@ -125,7 +123,7 @@ export class EditSessionService {
          RETURNING expires_at`,
         [id, userId, projectId, cloneId, hashToken(token), this.#ttlSec],
       );
-      return { token, session: { id, userId, projectId, cloneId, expiresAt: rows[0]!.expires_at } };
+      return { token, session: { id, userId, projectId, expiresAt: rows[0]!.expires_at } };
     });
   }
 
@@ -133,7 +131,7 @@ export class EditSessionService {
   // because disable and member removal also revoke.
   async validate(token: string): Promise<EditSessionStatus> {
     const { rows } = await this.#pool.query<StatusRow>(
-      `SELECT s.id, s.user_id, s.project_id, s.clone_id, s.expires_at,
+      `SELECT s.id, s.user_id, s.project_id, s.expires_at,
               u.disabled_at IS NOT NULL AS disabled,
               EXISTS (SELECT 1 FROM project_members m
                        WHERE m.project_id = s.project_id AND m.user_id = s.user_id) AS member,
@@ -159,7 +157,6 @@ export class EditSessionService {
       id: row.id,
       userId: row.user_id,
       projectId: row.project_id,
-      cloneId: row.clone_id,
       expiresAt: row.expires_at,
       expiresInSec: Math.max(0, Math.floor(Number(row.remaining_sec))),
       activeVersion: row.active_version,
