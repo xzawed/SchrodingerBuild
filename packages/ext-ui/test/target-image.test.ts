@@ -168,13 +168,10 @@ test('overlay tag changes with each input', async () => {
   expect(() => overlayTag(PROJECT, ENV_ID, 'cobol' as never, recipe)).toThrow(TypeError);
 });
 
-test('overlay build args carry no Dockerfile text', () => {
-  const canary = 'RUN echo CANARY-1f2e3d';
+test('the overlay build args are the pin, the language and the built-in recipe, and nothing else', () => {
   const pin = overlayPinTag(PROJECT);
   const tag = overlayTag(PROJECT, ENV_ID, 'cpp', 'c'.repeat(64));
   const args = overlayBuildArgs({ tag, projectId: PROJECT, pin, lang: 'cpp', imagesDir: IMAGES_DIR, proxy: 'http://proxy.local:3128' });
-  expect(args.join('\n')).not.toContain('CANARY');
-  expect(canary).toContain('CANARY');
   expect(args[0]).toBe('build');
   expect(args.slice(1, 9)).toEqual(proxyBuildArgs('http://proxy.local:3128'));
   expect(args.slice(9)).toEqual([
@@ -196,7 +193,7 @@ test('probe args', () => {
   expect(name).toMatch(/^sbuild-probe-01234567-[0-9a-f]{6}$/);
   const args = probeRunArgs({ name, image: ENV_ID, projectId: PROJECT, seccompProfile: SECCOMP });
   expect(args).toEqual([
-    'run', '--rm', '-i', '--network', 'none', '--read-only', '--ulimit', 'core=1',
+    'run', '--rm', '-i', '--network', 'none', '--read-only', '--pids-limit', '16384', '--ulimit', 'core=1',
     '--security-opt', `seccomp=${SECCOMP}`, '--user', '0:0', '--entrypoint', '/bin/sh', ...FIXED_EXEC_ENV,
     '--name', name, '--label', 'io.sbuild=1', '--label', `io.sbuild.project=${PROJECT}`, ENV_ID, '-c', PROBE_SCRIPT,
   ]);

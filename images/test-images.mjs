@@ -1034,11 +1034,11 @@ function buildTargetSubject(subject, i) {
   }
 }
 
-/** As probeRunArgs: no mount or network, read-only, seccomp, core 1, the fixed environment, the paths on stdin. */
+/** As probeRunArgs: no mount or network, read-only, the limit on tasks, seccomp, core 1, the fixed environment, the paths on stdin. */
 function runTargetProbe(image, paths) {
   const r = docker(
     [
-      'run', '--rm', '-i', '--network', 'none', '--read-only', '--ulimit', 'core=1',
+      'run', '--rm', '-i', '--network', 'none', '--read-only', '--pids-limit', flagValues('--pids-limit').join(), '--ulimit', 'core=1',
       '--security-opt', `seccomp=${SECCOMP_PROFILE}`, '--user', '0:0', '--entrypoint', '/bin/sh', ...FIXED_EXEC_ENV,
       '--label', TEST_LABEL, image, '-c', PROBE_SCRIPT,
     ],

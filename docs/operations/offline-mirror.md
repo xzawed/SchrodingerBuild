@@ -65,6 +65,41 @@ docker load -i sbuild-dev-csharp-<버전>.tar
 
 `docker image inspect sbuild-dev-go:<버전>`의 라벨 `io.sbuild.dev-image`가 `1`이면 확장이 그 태그를 쓴다.
 
+## `sbuild build`·`test`·`run`의 이미지
+
+CLI는 이미지 두 가지를 스스로 만든다. 태그가 있으면 다시 만들지 않는다.
+
+| 이미지 | 태그 | 만들 때 받는 것 | 태그가 바뀌는 때 |
+|---|---|---|---|
+| 도우미 | `sbuild-helper:<CLI 버전>-<해시 12자>` | 베이스 `node` 이미지(`packages/cli/helper/Dockerfile`, 다이제스트 고정) | CLI를 올렸을 때. 해시는 도우미 코드와 그 Dockerfile의 것이라, 같은 버전이라도 따로 묶은 CLI끼리는 다를 수 있다(체크아웃의 줄 끝이 다를 때 등) |
+| 환경 | `sbuild-env-<프로젝트 ID 앞 8자>:<해시 12자>` | Dockerfile의 `FROM`과 `RUN`이 받는 것 | Dockerfile의 글자가 하나라도 바뀌었을 때(주석과 줄 끝도). 해시는 Dockerfile 전체의 것이다 |
+
+`sbuild build`와 `sbuild test`는 대상의 빌드 Dockerfile로, `sbuild run`은 봉인 파일에 든 실행 Dockerfile로 환경 이미지를 고른다.
+
+두 이미지가 있으면 CLI는 레지스트리에 아무것도 묻지 않는다. 이 PC의 Docker에 태그가 있는지와 환경 이미지가 선언한 볼륨만 묻고(`docker image inspect`), 도우미는 태그로, 환경 이미지는 ID로 띄운다. `docker run`은 이미지가 있으면 받지 않는다. 그래서 인터넷이 있는 PC에서 만든 것을 옮기면 된다.
+
+1. 연결된 PC에서 대상마다 `sbuild build`, `sbuild test`, `sbuild run`을 한 번씩 돌린다. 받는 쪽과 아키텍처(amd64, arm64)와 클론의 커밋이 같아야 한다. CLI는 두 기계 모두 같은 tarball로 설치한다(릴리스의 파일, 또는 한 번 묶어 두 기계에 복사한 파일). 버전이 같아도 따로 묶은 것이면 도우미 이미지의 태그가 달라, 옮긴 이미지를 쓰지 못할 수 있다.
+2. 이미지를 저장한다. 첫 명령이 보여 주는 태그 가운데 방금 쓴 것을 모두 적는다.
+
+   ```bash
+   docker image ls --filter "reference=sbuild-helper" --filter "reference=sbuild-env-<프로젝트 ID 앞 8자>"
+   docker save -o sbuild-cli-images.tar sbuild-helper:<태그> sbuild-env-<프로젝트 ID 앞 8자>:<태그> …
+   ```
+
+3. 받는 쪽에서 `docker load -i sbuild-cli-images.tar`를 돌린다.
+
+봉인 파일을 실행만 하는 서버에는 도우미와 실행 환경 이미지만 있으면 된다.
+
+- **다시 옮겨야 하는 때:** CLI를 올렸거나 다른 tarball로 다시 설치했으면 도우미 이미지를, 빌드나 실행 Dockerfile을 바꿨으면 그 환경 이미지를 다시 만들어 옮긴다. 태그가 맞지 않으면 CLI가 새로 만들려 하고, 레지스트리에 닿지 못하면 1로 끝난다.
+- `--rebuild-env`는 늘 레지스트리에 묻는다(`docs/cli.md` "sbuild build"). 받는 쪽에서는 쓰지 않는다.
+- 빌드와 시험 명령이 받는 의존성은 이미지에 없다. 캐시 볼륨(`sbuild-cache-*`)은 함께 옮겨지지 않는다. 사내 저장소를 가리키게 하거나 빌드 Dockerfile에서 미리 받아 둔다.
+  - 미리 받은 것은 `/work`, `/tmp`, `/root`, `build.writable`, `build.caches` 밖의 폴더에 두고, 도구가 그 폴더를 보게 `ENV`로 정한다. 빌드와 시험 중에는 tmpfs나 전에 쓴 캐시 볼륨이 이미지의 그 경로를 가린다. npm과 Maven의 기본 폴더(`/root/.npm`, `/root/.m2`)도 여기에 든다.
+  - 루트가 읽기 전용이라, 빌드와 시험 중에는 그 폴더에 쓸 수 없다(`docs/cli.md` "빌드·실행 컨테이너의 규칙").
+- 세 명령 모두 인증 서버에는 닿아야 한다.
+- 잰 것(2026-12-27, Docker 29.10.2, containerd 이미지 저장소): 같은 베이스로 만든 다른 이름의 이미지를 저장하고, 지우고, 다시 읽어 들였다. 이미지 ID가 같았고 `docker run --pull never`가 태그로도 ID로도 띄웠다. 레지스트리가 끊긴 PC에서 `sbuild` 명령을 처음부터 끝까지 돌려 보지는 않았다.
+
+**편집기의 `dev.target`**은 같은 빌드 환경 이미지를 쓰지만, 그 위에 얹는 덧층(`sbuild-devenv-*`, `docs/extension.md` "대상의 빌드 환경으로 편집기 컨테이너")을 처음 만들 때 Debian 이미지와 apt 꾸러미를 받는다. 그래서 첫 시작에는 레지스트리와 Debian 저장소가 필요하다. 덧층의 태그에는 환경 이미지의 ID가 들어가고, 그 ID는 Docker의 이미지 저장소 종류에 따라 다를 수 있다. 덧층을 옮겨 쓸 수 있는지는 재지 않았다.
+
 ## 언어 확장
 
 언어별 확장 묶음(`docs/extension.md` "언어 확장과 게시자 신뢰")은 컨테이너가 확장 마켓에 닿을 때 설치된다. 닿지 못하면 확장은 경고만 하고 편집과 동기화는 계속된다.
