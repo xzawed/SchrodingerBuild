@@ -435,7 +435,7 @@ describe('HTTP deploy credentials', () => {
       const headers = bearer(made.secret);
       const requests = [
         [{ method: 'GET', url: '/me', headers }, 'INVALID_TOKEN'],
-        [{ method: 'GET', url: `/projects/${f.projectId}/keys/active`, headers }, 'INVALID_TOKEN'],
+        [{ method: 'POST', url: `/projects/${f.projectId}/build-tokens`, headers }, 'INVALID_TOKEN'],
         [{ method: 'GET', url: base(f.projectId), headers }, 'INVALID_TOKEN'],
         [{ method: 'GET', url: '/edit-sessions/current/keys', headers }, 'EDIT_SESSION_INVALID'],
         [{ method: 'POST', url: '/build-tokens/redeem', payload: { token: made.secret } }, 'BUILD_TOKEN_INVALID'],

@@ -30,7 +30,7 @@ describe('ProjectService', () => {
     const audit = new AuditService(db.pool);
     keys = new KeyService(db.pool, new EnvKeyProvider({ id: 'root', key: randomBytes(32) }), audit);
     await keys.verifyOrInit();
-    svc = new ProjectService(db.pool, keys, audit);
+    svc = new ProjectService(db.pool, keys, audit, { rekeyLeaseSec: 1800 });
     sessions = new EditSessionService(db.pool, { editSessionTtlSec: 86400 });
   });
 
@@ -106,15 +106,15 @@ describe('ProjectService', () => {
     await expect(svc.get(randomUUID())).rejects.toThrow(ProjectNotFoundError);
   });
 
-  test('addMember, isMember and listForUser', async () => {
+  test('addMember, listMembers and listForUser', async () => {
     const [a, b, c] = [await svc.create('b-proj'), await svc.create('a-proj'), await svc.create('c-proj')];
     const user = await insertUser();
     await svc.addMember(a, user);
     await svc.addMember(b, user);
     await svc.addMember(b, user);
 
-    expect(await svc.isMember(a, user)).toBe(true);
-    expect(await svc.isMember(c, user)).toBe(false);
+    expect((await svc.listMembers(a)).map((m) => m.userId)).toEqual([user]);
+    expect(await svc.listMembers(c)).toEqual([]);
     expect(await svc.listForUser(user)).toEqual([
       { id: b, name: 'a-proj', rekeyRequired: false, activeVersion: 1 },
       { id: a, name: 'b-proj', rekeyRequired: false, activeVersion: 1 },
@@ -139,7 +139,7 @@ describe('ProjectService', () => {
 
     expect(await svc.removeMember(project, user)).toEqual({ newVersion: 2 });
 
-    expect(await svc.isMember(project, user)).toBe(false);
+    expect(await svc.listMembers(project)).toEqual([]);
     expect(await svc.get(project)).toMatchObject({ activeVersion: 2, rekeyRequired: true });
     expect(await dataKeys(project)).toEqual([
       { version: 1, status: 'readonly' },
@@ -614,6 +614,6 @@ describe('ProjectService', () => {
     expect(await svc.canAccessKeys(project, user)).toBe(true);
     await db.pool.query('UPDATE users SET disabled_at = now() WHERE id = $1', [user]);
     expect(await svc.canAccessKeys(project, user)).toBe(false);
-    expect(await svc.isMember(project, user)).toBe(true);
+    expect((await svc.listMembers(project)).map((m) => m.userId)).toEqual([user]);
   });
 });

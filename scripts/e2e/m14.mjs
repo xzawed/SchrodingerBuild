@@ -148,8 +148,6 @@ export const SECRET_ROUTES = [
   'POST /build-tokens/redeem',
   'GET /projects',
   'GET /projects/:id',
-  'GET /projects/:id/keys/active',
-  'GET /projects/:id/keys/:version',
   'POST /projects/:id/build-tokens',
   'POST /projects/:id/rekey-complete',
   'POST /projects/:id/edit-sessions',

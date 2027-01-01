@@ -21,7 +21,7 @@ describe('BuildTokenService', () => {
     const audit = new AuditService(db.pool);
     const keys = new KeyService(db.pool, new EnvKeyProvider({ id: 'root', key: randomBytes(32) }), audit);
     await keys.verifyOrInit();
-    projects = new ProjectService(db.pool, keys, audit);
+    projects = new ProjectService(db.pool, keys, audit, { rekeyLeaseSec: 1800 });
     svc = new BuildTokenService(db.pool, 300);
     userId = randomUUID();
     await db.pool.query(
