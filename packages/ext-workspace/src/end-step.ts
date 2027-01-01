@@ -45,6 +45,8 @@ export interface EndStepDeps {
 const SLICE_MS = 1_000;
 /** The least time between two slices. A count whose rules cannot be read ends at once. */
 const SLICE_PAUSE_MS = 100;
+/** How long the answer waits for the records that were being written when the keys went. They are sealed already. */
+const LAST_WRITES_MS = 500;
 /** Spike S4: more at once is no faster. */
 const WRITES_AT_ONCE = 8;
 
@@ -114,6 +116,8 @@ export async function endStep(deps: EndStepDeps): Promise<StopResult> {
     files.end();
     deps.disposeKeys();
   }
+  // Such a record is there a moment later: without it the answer would call the file lost.
+  await within(filesMs + LAST_WRITES_MS, () => files.written());
   const unkept = files.unkept();
   return {
     editors: { saved: sealedEditors, failed: editors.length - sealedEditors },
@@ -146,6 +150,10 @@ class SavedFiles {
   /** The count is done, or not (undefined); resolves once nothing waits any more. */
   async counted(all: Unwritten | undefined): Promise<void> {
     this.all = all;
+    await this.written();
+  }
+
+  async written(): Promise<void> {
     while (this.writing.size > 0) await Promise.race(this.writing);
   }
 
