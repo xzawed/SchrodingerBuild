@@ -4,10 +4,13 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { decryptFile, encryptFile, encryptPath, zeroize } from '@sbuild/crypto';
 import {
   DEFAULT_IGNORED_MAX_BYTES,
+  END_SIGNAL_CHECK_MS,
+  END_SIGNAL_LATE_MAX_MS,
+  END_STEP,
   MAX_DESTROYED_VERSIONS,
   MAX_IGNORED_MAX_BYTES,
   MAX_PROJECT_CONFIG_BYTES,
@@ -185,12 +188,15 @@ function fakeGitMethods() {
   };
 }
 
+const SIGNAL = `end-${'0'.repeat(32)}`;
+
 /** `[meta, nameKey, key]` with nameKey filled with `fill` and the version 1 key with `fill + 1`. */
 function startArgs(
   fill = 1,
   projectId = PROJECT,
   ignoredMaxBytes = DEFAULT_IGNORED_MAX_BYTES,
   destroyedVersions: number[] = [],
+  endSignal = SIGNAL,
 ): [StartMeta, Uint8Array, Uint8Array] {
   const [meta, nameKey, key] = encodeStartArgs({
     projectId,
@@ -199,6 +205,7 @@ function startArgs(
     keys: [{ version: 1, key: new Uint8Array(32).fill(fill + 1) }],
     ignoredMaxBytes,
     destroyedVersions,
+    endSignal,
   });
   return [meta, nameKey as Uint8Array, key as Uint8Array];
 }
@@ -216,6 +223,8 @@ interface FakeControllerOptions {
   onHistoryChange?: () => void;
   createRepoWriter?: () => RepoWriter;
   editors?: () => readonly DraftInput[];
+  endSignalCheckMs?: number;
+  lstat?: (path: string) => Promise<unknown>;
 }
 
 /** For the controllers over fake engines, which write nothing. */
@@ -263,6 +272,8 @@ async function fakeController(opts: FakeControllerOptions = {}) {
     outboxRoot: join(dir, 'outbox'),
     createRepoWriter: opts.createRepoWriter ?? (() => NO_WRITER),
     editorDrafts: opts.editors ?? (() => []),
+    endSignalCheckMs: opts.endSignalCheckMs,
+    lstat: opts.lstat,
   });
   return {
     ctl,
@@ -277,6 +288,7 @@ async function fakeController(opts: FakeControllerOptions = {}) {
     ignored,
     ws: join(dir, 'ws'),
     importRoot: join(dir, 'import'),
+    outbox: join(dir, 'outbox'),
   };
 }
 
@@ -652,6 +664,7 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
       keys: [{ version: 1, key: dek }],
       ignoredMaxBytes: 0,
       destroyedVersions: [],
+      endSignal: SIGNAL,
     }),
   );
 
@@ -704,6 +717,7 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
         keys: [{ version: 1, key: badDek }],
         ignoredMaxBytes: 0,
         destroyedVersions: [],
+        endSignal: SIGNAL,
       }),
     ),
   ).rejects.toThrow();
@@ -1364,6 +1378,163 @@ test('a rescan that is late does not remove the record the end of the session co
   vi.useRealTimers();
   await new Promise((resolve) => setTimeout(resolve, 100));
   expect(await readdir(drafts)).toEqual([record]);
+});
+
+// Session-end design 5.4: a minimized window lets a command through every 30-60 s, but the outbox needs no window.
+describe('the end signal in the outbox', () => {
+  const OTHER = `end-${'1'.repeat(32)}`;
+  const answer = { editors: { saved: 1, failed: 0 }, files: { kept: 0, lost: 0 } };
+  const editors = () => [{ plainRel: 'a.txt', text: 'x' }];
+  const missing = () => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+
+  const KINDS: Record<string, (path: string) => Promise<unknown>> = {
+    'a file': (path) => writeFile(path, ''),
+    'a folder': (path) => mkdir(path),
+    'a dangling link': (path) => symlink(join(path, '..', 'nowhere'), path, 'junction'),
+  };
+  for (const [kind, make] of Object.entries(KINDS)) {
+    test(`${kind} at the name starts the end step, and WS.stop gives its answer`, async () => {
+      const { ctl, engines, outbox, drafts } = await fakeController({ editors, endSignalCheckMs: 5 });
+      await mkdir(outbox);
+      await ctl.start(startArgs());
+      await make(join(outbox, SIGNAL));
+      await vi.waitFor(() => expect(engines[0].dispose).toHaveBeenCalled(), { timeout: 5_000 });
+      expect(await ctl.stop()).toEqual(answer);
+      expect(engines[0].dispose).toHaveBeenCalledTimes(1);
+      expect(await readdir(drafts)).toHaveLength(1);
+      // Without a WS.stop the next ping is what tells the UI.
+      expect((await ctl.ping()).engineStopped).toBe(true);
+    });
+  }
+
+  test('another name, also that of an earlier session, starts nothing', async () => {
+    const { ctl, engines, outbox } = await fakeController({ endSignalCheckMs: 5 });
+    await mkdir(outbox);
+    await ctl.start(startArgs());
+    await mkdir(join(outbox, SIGNAL));
+    await vi.waitFor(() => expect(engines[0].dispose).toHaveBeenCalled(), { timeout: 5_000 });
+    await ctl.stop();
+
+    await ctl.start(startArgs(1, PROJECT, DEFAULT_IGNORED_MAX_BYTES, [], OTHER));
+    await mkdir(join(outbox, '0'.repeat(32)));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(engines[1].dispose).not.toHaveBeenCalled();
+    expect((await ctl.ping()).engineStopped).toBe(false);
+    await mkdir(join(outbox, OTHER));
+    await vi.waitFor(() => expect(engines[1].dispose).toHaveBeenCalled(), { timeout: 5_000 });
+    await ctl.stop();
+  });
+
+  for (const first of ['signal', 'WS.stop', 'both in one tick'] as const) {
+    test(`${first} first: one step, one answer, and whoever comes later waits for it`, async () => {
+      vi.useFakeTimers();
+      let there = false;
+      const { ctl, engines } = await fakeController({ editors, lstat: () => (there ? Promise.resolve({}) : missing()) });
+      await ctl.start(startArgs());
+      let flushed!: () => void;
+      engines[0].flushWorkspace.mockImplementation(() => new Promise((resolve) => (flushed = () => resolve({ files: [], deleted: [], complete: true }))));
+      const answers: unknown[] = [];
+      const stop = () => void ctl.stop().then((a) => answers.push(a));
+      if (first === 'WS.stop') stop();
+      if (first === 'both in one tick') setTimeout(stop, END_SIGNAL_CHECK_MS);
+      there = true;
+      await vi.advanceTimersByTimeAsync(END_SIGNAL_CHECK_MS);
+      await vi.waitFor(() => expect(engines[0].flushWorkspace).toHaveBeenCalled());
+      if (first === 'signal') stop();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(answers).toEqual([]);
+      flushed();
+      await vi.waitFor(() => expect(answers).toEqual([answer]));
+      expect(engines[0].flushWorkspace).toHaveBeenCalledTimes(1);
+      expect(engines[0].dispose).toHaveBeenCalledTimes(1);
+      // The checks went with the session.
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  }
+
+  for (const [late, left] of [[2_500, END_STEP.flushMs - 2_500], [40_000, END_STEP.flushMs - END_SIGNAL_LATE_MAX_MS]] as const) {
+    test(`a check that is ${late} ms late leaves the step ${left} ms for the last sync`, async () => {
+      vi.useFakeTimers();
+      let seen!: (value: unknown) => void;
+      let calls = 0;
+      // The check after the start and the next one find nothing; the one after that hangs.
+      const { ctl, engines } = await fakeController({ lstat: () => (++calls <= 2 ? missing() : new Promise((resolve) => (seen = resolve))) });
+      await ctl.start(startArgs());
+      await vi.advanceTimersByTimeAsync(END_SIGNAL_CHECK_MS + late);
+      expect(calls).toBe(3);
+      seen({});
+      // Before `waitFor`, which moves the clock on.
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(engines[0].flushWorkspace).toHaveBeenCalled());
+      expect(engines[0].flushWorkspace.mock.calls[0][0].timeoutMs).toBe(left);
+      await ctl.stop();
+    });
+  }
+
+  test('a signal that was there before the first check has waited for an unknown time', async () => {
+    vi.useFakeTimers();
+    const { ctl, engines } = await fakeController({ lstat: async () => ({}) });
+    await ctl.start(startArgs());
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(engines[0].flushWorkspace).toHaveBeenCalled());
+    expect(engines[0].flushWorkspace.mock.calls[0][0].timeoutMs).toBe(END_STEP.flushMs - END_SIGNAL_LATE_MAX_MS);
+    await ctl.stop();
+  });
+
+  test('a folder that cannot be looked at is no signal; it is looked at again, and its name is said nowhere', async () => {
+    vi.useFakeTimers();
+    let code = 'EIO';
+    const paths: string[] = [];
+    const { ctl, engines, shown, infos, outbox } = await fakeController({
+      lstat: async (path) => {
+        paths.push(path);
+        if (code !== '') throw Object.assign(new Error(`${code}: ${path}`), { code });
+      },
+    });
+    const started = await ctl.start(startArgs());
+    await vi.advanceTimersByTimeAsync(5 * END_SIGNAL_CHECK_MS);
+    code = 'ENOTDIR';
+    await vi.advanceTimersByTimeAsync(END_SIGNAL_CHECK_MS);
+    expect(engines[0].flushWorkspace).not.toHaveBeenCalled();
+    expect(new Set(paths)).toEqual(new Set([join(outbox, SIGNAL)]));
+    code = '';
+    await vi.advanceTimersByTimeAsync(END_SIGNAL_CHECK_MS);
+    await vi.waitFor(() => expect(engines[0].flushWorkspace).toHaveBeenCalled());
+    const said = JSON.stringify([started, await ctl.ping(), await ctl.stop(), shown, infos]);
+    expect(said).not.toContain(SIGNAL.slice(4));
+  });
+
+  test('a check never overlaps itself, and one in flight from an ended session does nothing to the next', async () => {
+    vi.useFakeTimers();
+    const seen: Array<(value: unknown) => void> = [];
+    const { ctl, engines } = await fakeController({ lstat: () => new Promise((resolve) => seen.push(resolve)) });
+    await ctl.start(startArgs());
+    await vi.advanceTimersByTimeAsync(5 * END_SIGNAL_CHECK_MS);
+    expect(seen).toHaveLength(1);
+    await ctl.stop();
+    await ctl.start(startArgs(1, PROJECT, DEFAULT_IGNORED_MAX_BYTES, [], OTHER));
+    seen[0]({});
+    await vi.advanceTimersByTimeAsync(5 * END_SIGNAL_CHECK_MS);
+    expect(engines[1].dispose).not.toHaveBeenCalled();
+
+    // Also when the next start is already in line as the signal is seen.
+    const next = ctl.start(startArgs());
+    seen[1]({});
+    await next;
+    await vi.advanceTimersByTimeAsync(END_SIGNAL_CHECK_MS);
+    expect(engines[1].dispose).toHaveBeenCalledTimes(1);
+    expect(engines[2].dispose).not.toHaveBeenCalled();
+    await ctl.stop();
+  });
+});
+
+test('takeStartArgs needs the name of the end signal, zeroing keys otherwise', () => {
+  expect(takeStartArgs(startArgs()).endSignal).toBe(SIGNAL);
+  for (const bad of [undefined, '', '../x', '0'.repeat(32), 1]) {
+    const [meta, ...keys] = startArgs();
+    expect(() => takeStartArgs([{ ...meta, endSignal: bad }, ...keys])).toThrow('endSignal');
+    for (const key of keys) expect(key.every((b) => b === 0)).toBe(true);
+  }
 });
 
 test('a start over a live session finishes it first and writes no editor draft', async () => {
@@ -2126,6 +2297,7 @@ async function v1DraftThenV2Start(ws: string, drafts: string, destroyedVersions:
     keys: [{ version: 2, key: new Uint8Array(32).fill(2) }],
     ignoredMaxBytes: DEFAULT_IGNORED_MAX_BYTES,
     destroyedVersions,
+    endSignal: SIGNAL,
   });
 }
 
@@ -2651,6 +2823,7 @@ test('real engine: a version destroyed at start is unavailable from the initial 
       keys: [{ version: 2, key: new Uint8Array(32).fill(3) }],
       ignoredMaxBytes: 0,
       destroyedVersions,
+      endSignal: SIGNAL,
     });
 
   // Version 1 writes a.txt into the repo; its ciphertext stands in for the HEAD blob.

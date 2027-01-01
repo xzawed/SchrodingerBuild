@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { END_STEP, NO_HOST_STEP, type StopResult, parseStopResult } from '../src/index.js';
+import { END_SIGNAL_LATE_MAX_MS, END_STEP, NO_HOST_STEP, type StopResult, isEndSignalName, parseStopResult } from '../src/index.js';
 
 const ok: StopResult = { editors: { saved: 2, failed: 0 }, files: { kept: 3, lost: 1 } };
 
@@ -9,6 +9,18 @@ test('the end step: each part ends before the next one must', () => {
   // The editor gives `deactivate` 4.9 s (spike S4); the answer needs no time there.
   expect(NO_HOST_STEP.editorsMs).toBeLessThan(NO_HOST_STEP.filesMs);
   expect(NO_HOST_STEP.filesMs).toBeLessThan(4_918 - 900);
+});
+
+test('isEndSignalName takes one shape only: no path, no upper case, no outbox entry id', () => {
+  const hex = '0123456789abcdef'.repeat(2);
+  expect(isEndSignalName(`end-${hex}`)).toBe(true);
+  for (const bad of [undefined, null, 1, [`end-${hex}`], '', '..', hex, `END-${hex}`, `end-${hex.toUpperCase()}`, `end-${hex}0`, `end-${hex.slice(1)}`, `../end-${hex}`, `end-${hex}/x`, `end-${hex}\n`]) {
+    expect(isEndSignalName(bad)).toBe(false);
+  }
+});
+
+test('a step that a late check starts still has time for the files', () => {
+  expect(END_SIGNAL_LATE_MAX_MS).toBeLessThan(END_STEP.filesMs - END_STEP.flushMs + 1);
 });
 
 test('parseStopResult takes the counts, and nothing else with them', () => {

@@ -23,6 +23,7 @@ import {
   withTimeout,
   type TrustOutcome,
 } from './end-rules.js';
+import { raiseEndSignal } from './end-signal.js';
 import type { UiContext } from './extension.js';
 import { safeErrorName, type EndSessionReason } from './notices.js';
 import { BUTTONS } from './prompt-ids.js';
@@ -41,6 +42,8 @@ export interface EndTarget {
   stopLoops(): void;
   /** M7 design 5.6: no new repo apply call; waits up to END_REPO_APPLY_WAIT_MS for the calls already taken. */
   closeRepoApply(): Promise<void>;
+  /** The name this window sent with `WS.start`, if it sent one (end-signal.ts). */
+  endSignal?: string;
 }
 
 function tabUri(tab: vscode.Tab): vscode.Uri | undefined {
@@ -148,6 +151,8 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   // does not have yet, the files it did not get become drafts too, and the keys go. Only the counts come back.
   let result: StopResult | undefined;
   if (asksWorkspaceToFinish(reason)) {
+    // Beside the command: whichever comes first starts the step, and both get its answer.
+    if (target.endSignal !== undefined) raiseEndSignal({ outboxPath: sessionDataDirs(record).outbox, name: target.endSignal, log: ctx.log });
     try {
       const finishing = Promise.resolve(vscode.commands.executeCommand<unknown>(WS.stop)).then((answer) => ({ answer }));
       const done = await withTimeout(finishing, END_WRITE_TIMEOUT_MS);

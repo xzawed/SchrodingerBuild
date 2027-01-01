@@ -48,6 +48,8 @@ export interface StartMeta {
    * deleted when their key is not among `versions`. Distinct, at most `MAX_DESTROYED_VERSIONS`.
    */
   destroyedVersions: number[];
+  /** `isEndSignalName`. Anything of this name in the outbox ends the session as `WS.stop` does. */
+  endSignal: string;
 }
 
 export const MAX_DESTROYED_VERSIONS = 1000;
@@ -61,6 +63,7 @@ export function encodeStartArgs(p: {
   keys: readonly VersionedKey[];
   ignoredMaxBytes: number;
   destroyedVersions: readonly number[];
+  endSignal: string;
 }): StartArgs {
   return [
     {
@@ -69,6 +72,7 @@ export function encodeStartArgs(p: {
       versions: p.keys.map((k) => k.version),
       ignoredMaxBytes: p.ignoredMaxBytes,
       destroyedVersions: [...p.destroyedVersions],
+      endSignal: p.endSignal,
     },
     p.nameKey,
     ...p.keys.map((k) => k.key),
@@ -155,7 +159,15 @@ export const PING_DEADLINE_MS = 290_000;
 export const DEFAULT_IGNORED_MAX_BYTES = 1_048_576;
 export const MAX_IGNORED_MAX_BYTES = 100 * 1024 * 1024;
 
-export { END_STEP, NO_HOST_STEP, type StopResult, parseStopResult } from './end.js';
+export {
+  END_SIGNAL_CHECK_MS,
+  END_SIGNAL_LATE_MAX_MS,
+  END_STEP,
+  NO_HOST_STEP,
+  type StopResult,
+  isEndSignalName,
+  parseStopResult,
+} from './end.js';
 export { noticeText } from './notice-text.js';
 
 export {

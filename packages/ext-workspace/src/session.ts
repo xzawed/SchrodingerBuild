@@ -1,10 +1,12 @@
 import { constants, existsSync } from 'node:fs';
-import { open, readdir, utimes, writeFile } from 'node:fs/promises';
-import { posix } from 'node:path';
+import { lstat, open, readdir, utimes, writeFile } from 'node:fs/promises';
+import { join, posix } from 'node:path';
 import { KEY_LENGTH, zeroize } from '@sbuild/crypto';
 import {
   ALIVE_FILE,
   DRAFTS_ROOT,
+  END_SIGNAL_CHECK_MS,
+  END_SIGNAL_LATE_MAX_MS,
   IGNORED_ROOT,
   IMPORT_ROOT,
   MAX_DESTROYED_VERSIONS,
@@ -23,6 +25,7 @@ import {
   type StartMeta,
   type StartResult,
   type StopResult,
+  isEndSignalName,
   parseProjectConfig,
 } from '@sbuild/ext-protocol';
 import {
@@ -177,6 +180,7 @@ interface TakenStart {
   keys: Array<{ version: number; key: Buffer }>;
   ignoredMaxBytes: number;
   destroyedVersions: number[];
+  endSignal: string;
 }
 
 /** `WS.start(meta, nameKey, ...keys)`. */
@@ -201,6 +205,8 @@ export function takeStartArgs(args: readonly unknown[]): TakenStart {
       throw new TypeError(`destroyedVersions must be a list of at most ${MAX_DESTROYED_VERSIONS} versions`);
     }
     if (new Set(destroyed).size !== destroyed.length) throw new TypeError('destroyedVersions must not repeat');
+    const endSignal = meta.endSignal;
+    if (!isEndSignalName(endSignal)) throw new TypeError('endSignal must be the name of an end signal');
     return {
       projectId,
       nameKey,
@@ -208,6 +214,7 @@ export function takeStartArgs(args: readonly unknown[]): TakenStart {
       keys,
       ignoredMaxBytes: ignoredMaxBytes as number,
       destroyedVersions: [...destroyed],
+      endSignal,
     };
   } catch (err) {
     zeroTaken(nameKey, ...taken);
@@ -809,6 +816,9 @@ export interface ControllerDeps {
    */
   createRepoWriter(): RepoWriter;
   outboxRoot?: string;
+  endSignalCheckMs?: number;
+  /** Looks for the end signal; tests only. */
+  lstat?(path: string): Promise<unknown>;
   /** The UI extension's git commands; without it every object read and resolve fails. */
   git?: GitHost;
   /** Called when the session's git model changes, and once more when a stopped session drops it. */
@@ -1202,6 +1212,7 @@ export class WorkspaceController {
         ),
       );
       this.readySession = session;
+      this.watchEndSignal(session, join(this.deps.outboxRoot ?? OUTBOX_ROOT, args.endSignal));
       return {
         files,
         pendingVersions: engine.pendingVersions(),
@@ -1221,6 +1232,41 @@ export class WorkspaceController {
     }
   }
 
+  /**
+   * The same end as `WS.stop`, also where the window delays that command (session-end design 5.4). The name reaches no
+   * message: whatever knows it can end the session.
+   */
+  private watchEndSignal(session: Session, path: string): void {
+    const look = this.deps.lstat ?? lstat;
+    /** When the last look that found nothing began: the signal is younger, and the UI extension has waited no longer. */
+    let absentAt = -Infinity;
+    let looking = false;
+    const check = async (): Promise<void> => {
+      if (looking) return;
+      looking = true;
+      const began = performance.now();
+      try {
+        await look(path);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') absentAt = began;
+        return;
+      } finally {
+        looking = false;
+      }
+      await this.serial(async () => {
+        // Ended meanwhile, or even the next one: this signal was not for it.
+        if (this.session !== session) return;
+        const elapsedMs = Math.min(performance.now() - absentAt, END_SIGNAL_LATE_MAX_MS);
+        this.ended = await this.stopSession({ host: true, editors: () => this.deps.editorDrafts(), elapsedMs });
+      }).catch(() => {
+        // As in `lock`: the keys are gone either way.
+      });
+    };
+    this.timers.push(unref(setInterval(() => void check(), this.deps.endSignalCheckMs ?? END_SIGNAL_CHECK_MS)));
+    void check();
+  }
+
   /** `ignoredVault.exclude` from schrodinger.yml; on any failure one warning (no content) and none. */
   private async configExcludes(): Promise<string[]> {
     try {
@@ -1233,7 +1279,7 @@ export class WorkspaceController {
   }
 
   /** Runs the end step of the session, if there is one. */
-  private async stopSession(how: Pick<EndStepDeps, 'host' | 'editors'>): Promise<StopResult | undefined> {
+  private async stopSession(how: Pick<EndStepDeps, 'host' | 'editors' | 'elapsedMs'>): Promise<StopResult | undefined> {
     for (const timer of this.timers.splice(0)) clearInterval(timer);
     this.deadline = undefined;
     const { session, held } = this;

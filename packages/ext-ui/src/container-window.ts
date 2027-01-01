@@ -64,6 +64,7 @@ import { LANGUAGES } from './languages.js';
 import { pinnedFile } from './pinned-download.js';
 import { END_REPO_APPLY_WAIT_MS, UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
+import { newEndSignalName } from './end-signal.js';
 import type { UiContext } from './extension.js';
 import { GitLoop, resolvedNotice, type ResolvedCounts, type WriteNotice } from './git-loop.js';
 import { HistoryLoop, notReadyLine } from './history-loop.js';
@@ -269,6 +270,8 @@ export class ContainerWindow {
   /** Notice records (`noticeShownKey`, `toolsNoticeKey`) to write with the import's record, still to come (M8). */
   private noticesForImportWrite: string[] = [];
   private importRecordWritten = false;
+  /** Sent with `WS.start`; the end flow raises it in the outbox. Never logged or stored. */
+  private endSignalName: string | undefined;
   /** Versions the server answered with 410 KEY_DESTROYED, at the start and on pings. */
   private readonly destroyed = new Set<number>();
 
@@ -415,6 +418,7 @@ export class ContainerWindow {
         token: this.token,
         stopLoops: () => this.stopLoops(),
         closeRepoApply: () => this.closeRepoApply(),
+        endSignal: this.endSignalName,
       },
       reason,
     ).catch(() => {
@@ -1083,6 +1087,7 @@ export class ContainerWindow {
     // Pings run during the initial load so the container watchdog sees liveness; see judgePing.
     this.startPingTimer();
     this.startInFlight = true;
+    this.endSignalName = newEndSignalName();
     const startedAt = performance.now();
     try {
       const result = await vscode.commands.executeCommand<Partial<StartResult> | undefined>(
@@ -1094,6 +1099,7 @@ export class ContainerWindow {
           keys,
           ignoredMaxBytes,
           destroyedVersions: startDestroyedVersions(this.destroyed),
+          endSignal: this.endSignalName,
         }),
       );
       const pending = Array.isArray(result?.pendingVersions) ? String(result.pendingVersions.length) : 'n/a';
