@@ -804,10 +804,130 @@ async function checkWatchEndsAgentHost(lang) {
   }
 }
 
+// Item 15: what run-flags.json says about privileges holds in the running container, for PID 1 and for a `docker exec` as
+// the editors start their servers: exactly the kept capabilities, no new privileges, the limit on tasks. The dropped
+// capabilities of Docker's default set are refused in practice, and the kept ones do what they are kept for
+// (docs/extension.md). NET_BIND_SERVICE is only seen in the numbers: its use needs a file that carries it.
+// The outbox is a folder of this user (0700) on the host, which on Linux is not the container's root.
+const PRIVILEGES_ITEM = '15 capabilities, no new privileges and task limit';
+/** Bit numbers of capability(7): Docker's default set. */
+const DEFAULT_CAPS = {
+  CHOWN: 0, DAC_OVERRIDE: 1, FOWNER: 3, FSETID: 4, KILL: 5, SETGID: 6, SETUID: 7, SETPCAP: 8, NET_BIND_SERVICE: 10,
+  NET_RAW: 13, SYS_CHROOT: 18, MKNOD: 27, AUDIT_WRITE: 29, SETFCAP: 31,
+};
+const flagValues = (flag) => RUN_FLAGS.flatMap((a, i) => (a === flag ? [RUN_FLAGS[i + 1]] : []));
+const PRIVILEGE_STATUS = [
+  'for p in 1 self; do grep -E "^(CapPrm|CapEff|CapBnd|NoNewPrivs):" /proc/$p/status; done',
+  'cat /sys/fs/cgroup/pids.max 2>/dev/null || cat /sys/fs/cgroup/pids/pids.max',
+].join('; ');
+// Prints one errno per dropped capability, 1 (EPERM) when refused: a raw socket, a capability on a file.
+const DROPPED_PERL = [
+  'socket(my $raw, 2, 3, 1); print "NET_RAW ", ($raw && fileno($raw) ? 0 : $! + 0), "\n";',
+  'my $arch = `uname -m`; chomp $arch; my $nr = { x86_64 => 188, aarch64 => 5 }->{$arch};',
+  'my ($f, $name, $cap) = ("/tmp/sbuild-cap", "security.capability", pack("V5", 0x02000001, 1 << 10, 0, 0, 0)); open(my $o, ">", "/tmp/sbuild-cap");',
+  '$! = 0; my $r = defined $nr ? syscall($nr, $f, $name, $cap, 20, 0) : 0; print "SETFCAP ", ($r == 0 ? 0 : $! + 0), "\n";',
+].join(' ');
+// A message to the kernel's audit log, as sshd sends one at a login with a terminal, which it cuts off when that is
+// refused (EPERM). A kernel without audit has nothing to refuse.
+const AUDIT_PERL =
+  'if (socket(my $a, 16, 3, 9)) { syswrite($a, pack("VvvVV", 16 + 8, 1005, 5, 1, 0) . "sbuild  "); sysread($a, my $b, 64); exit(unpack("x16 l<", $b) == -1) }';
+const KEPT_USE = [
+  'd=/tmp/sbuild-own; mkdir $d && echo x > $d/f && chmod 0600 $d/f && chown -R 1000:1000 $d && chmod 0700 $d && echo "own ok"',
+  'echo y >> $d/f && chmod 2755 $d && [ "$(stat -c %a $d)" = 2755 ] && echo "other ok"',
+  'setpriv --reuid 1000 --regid 1000 --clear-groups --bounding-set=-all sleep 60 & p=$!',
+  'sleep 0.5; [ "$(stat -c %u /proc/$p)" = 1000 ] && kill "$p" && echo "user ok"',
+  'chroot / true && echo "chroot ok"',
+  `perl -e '${AUDIT_PERL}' && echo "audit ok"`,
+  'echo z > /outbox/a && mv /outbox/a /outbox/b && echo "outbox ok"',
+].join('\n');
+
+function checkPrivileges(lang) {
+  const kept = flagValues('--cap-add');
+  const dropped = Object.keys(DEFAULT_CAPS).filter((name) => !kept.includes(name));
+  const want = kept.reduce((sum, name) => sum + 2 ** DEFAULT_CAPS[name], 0).toString(16).padStart(16, '0');
+  const outbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sbuild-outbox-'));
+  let id;
+  try {
+    id = runContainer(lang, {}, ['--mount', `type=bind,source=${outbox},target=/outbox`]);
+    const lines = docker(['exec', id, '/bin/sh', '-c', PRIVILEGE_STATUS]).out.split('\n').map((l) => l.trim().split(/\s+/));
+    const masks = lines.filter(([name]) => /^Cap/.test(name)).map(([, mask]) => mask);
+    const noNew = lines.filter(([name]) => name === 'NoNewPrivs:').map(([, value]) => value);
+    const limit = lines.at(-1)[0];
+    const refused = Object.fromEntries(docker(['exec', id, 'perl', '-e', DROPPED_PERL]).out.split('\n').map((l) => l.split(' ')));
+    const node = docker(['exec', id, 'mknod', '/tmp/sbuild-null', 'c', '1', '3']);
+    refused.MKNOD = node.code !== 0 && /Operation not permitted/.test(node.err) ? '1' : '0';
+    const use = docker(['exec', id, '/bin/sh', '-c', KEPT_USE]);
+    const works = (use.out.match(/^(own|other|user|chroot|audit|outbox) ok$/gm) ?? []).length;
+    const onHost = fs.existsSync(path.join(outbox, 'b'));
+    const pass =
+      want !== '0'.repeat(16) && masks.length === 6 && masks.every((mask) => mask === want) &&
+      noNew.join() === '1,1' && flagValues('--pids-limit').join() === limit &&
+      dropped.length > 0 && dropped.every((name) => refused[name] === '1') &&
+      works === 6 && onHost;
+    record(
+      lang,
+      PRIVILEGES_ITEM,
+      pass,
+      `permitted/effective/bounding of PID 1 and exec: ${[...new Set(masks)].join(',')} (want ${want} on 6: ${masks.length}); no new privileges ${noNew.join('/')}; task limit ${limit}; ` +
+        `refused (errno, want 1): ${dropped.map((name) => `${name} ${refused[name]}`).join(', ')}; kept ones in use ${works}/6${works === 6 ? '' : ` ${oneLine(use.err)}`}; outbox entry on the host ${onHost}`,
+    );
+  } finally {
+    if (id) removeContainer(id);
+    fs.rmSync(outbox, { recursive: true, force: true });
+  }
+}
+
+// Item 16: at the limit on tasks (--pids-limit) nothing can be started, and the watch has only what its shell does itself.
+// It must neither end a container whose alive file is touched nor keep one whose is not. Two helpers that start nothing
+// more themselves: one touches the alive file for 14 s and then says on the container's first output when it did last (a
+// `docker exec` still gets its shell, but that cannot start a `touch`), the other takes every free slot, again and
+// again. The status lines go on, or VS Code's window would end the session. The editor's cleanup cannot look at the
+// processes there, so it must give no answer rather than a clean one. The limit here is small, so that the PC does not
+// notice. One image is enough: the shell is dash in all of them.
+const TASK_LIMIT_ITEM = '16 watch at the task limit';
+const SMALL_TASK_LIMIT = 64;
+const TOUCH_PERL =
+  'my $end = time + 14; my $at; while (time < $end) { $at = time; utime(undef, undef, "/run/sbuild/alive"); select(undef, undef, undef, 0.5) } open(my $o, ">", "/proc/1/fd/2"); print $o "sbuild-test: last touch $at\n"; close $o; sleep 600;';
+const FILL_PERL =
+  '$SIG{CHLD} = "IGNORE"; while (1) { my $p = fork; if (!defined $p) { select(undef, undef, undef, 0.005) } elsif ($p == 0) { sleep 600; exit } }';
+
+async function checkWatchAtTaskLimit(lang) {
+  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC }, ['--pids-limit', String(SMALL_TASK_LIMIT)]);
+  try {
+    const touched = touchAlive(id) !== null;
+    const helpers = [TOUCH_PERL, FILL_PERL].every((script) => docker(['exec', '-d', id, 'perl', '-e', script]).code === 0);
+    await sleep(3000);
+    const tasks = Number(docker(['stats', '--no-stream', '--format', '{{.PIDs}}', id]).out);
+    const cleanup = docker(['exec', '-i', ...FIXED_EXEC_ENV, id, '/bin/sh', '-c', HOST_FORWARD_CLEANUP_SCRIPT]);
+    const noAnswer = cleanup.code !== 0 && cleanup.out === '';
+    const t0 = performance.now();
+    let last;
+    while (last === undefined && isRunning(id) && performance.now() - t0 < 40_000) {
+      last = /^sbuild-test: last touch (\d+)$/m.exec(docker(['logs', id]).err)?.[1];
+      await sleep(500);
+    }
+    const running = isRunning(id);
+    const said = oneLine(docker(['logs', '--tail', '2', id]).err, 160);
+    const lines = watchStatusLines(id);
+    const gaps = lines.slice(1).map((line, i) => line.at - lines[i].at);
+    const status = lines.length >= 3 && gaps.every((gap) => gap <= 10) && lines.every((line) => !line.seen);
+    const sec = last === undefined ? null : await endedAfter(id, Number(last));
+    record(
+      lang,
+      TASK_LIMIT_ITEM,
+      touched && helpers && tasks === SMALL_TASK_LIMIT && last !== undefined && running && status && noAnswer && goneOk(sec, TOUCHED_MIN_SEC),
+      `helpers started ${touched && helpers}; tasks after 3s ${tasks} of ${SMALL_TASK_LIMIT}; the editor's cleanup there exits ${cleanup.code} with "${cleanup.out}" (want an error and no answer); running after 14s of touches ${last !== undefined && running}${last === undefined ? ` (it said: ${said})` : `; status lines ${gaps.map((gap) => gap.toFixed(1)).join('/')}s apart (want at most 10) ${status}; after the last touch ${goneDetail(sec, TOUCHED_MIN_SEC)}`}`,
+    );
+  } finally {
+    removeContainer(id);
+  }
+}
+
 async function testImage(lang, built) {
   const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container', '8 no build proxy in env', '9 watch removes forwarding paths', '10 watch checks liveness at start', '11 no core dumps'];
   if (lang === FIXED_ENV_LANG) items.push('12 fixed exec environment');
-  items.push(AGENT_HOST_ITEM, CLOCK_ITEM);
+  items.push(AGENT_HOST_ITEM, CLOCK_ITEM, PRIVILEGES_ITEM);
+  if (lang === FIXED_ENV_LANG) items.push(TASK_LIMIT_ITEM);
   if (!built.ok) {
     for (const item of items) record(lang, item, false, `image not built: ${built.detail}`);
     return;
@@ -841,6 +961,8 @@ async function testImage(lang, built) {
   if (lang === FIXED_ENV_LANG) await guard(items[11], () => checkFixedEnvironment(lang))();
   await guard(AGENT_HOST_ITEM, () => checkWatchEndsAgentHost(lang))();
   await guard(CLOCK_ITEM, () => checkWatchClock(lang))();
+  await guard(PRIVILEGES_ITEM, () => checkPrivileges(lang))();
+  if (lang === FIXED_ENV_LANG) await guard(TASK_LIMIT_ITEM, () => checkWatchAtTaskLimit(lang))();
 }
 
 // ---------------------------------------------------------------------------
@@ -902,11 +1024,11 @@ function buildTargetSubject(subject, i) {
   }
 }
 
-/** As probeRunArgs: no mount or network, read-only, seccomp, core 1, the fixed environment, the paths on stdin. */
+/** As probeRunArgs: no mount or network, read-only, the limit on tasks, seccomp, core 1, the fixed environment, the paths on stdin. */
 function runTargetProbe(image, paths) {
   const r = docker(
     [
-      'run', '--rm', '-i', '--network', 'none', '--read-only', '--ulimit', 'core=1',
+      'run', '--rm', '-i', '--network', 'none', '--read-only', '--pids-limit', flagValues('--pids-limit').join(), '--ulimit', 'core=1',
       '--security-opt', `seccomp=${SECCOMP_PROFILE}`, '--user', '0:0', '--entrypoint', '/bin/sh', ...FIXED_EXEC_ENV,
       '--label', TEST_LABEL, image, '-c', PROBE_SCRIPT,
     ],
@@ -918,7 +1040,7 @@ function runTargetProbe(image, paths) {
 
 async function testTargetSubject(subject, i) {
   const items = ['T1 overlay build on the env layers', 'T2 probe'];
-  if (subject.contract) items.push('1 labels', '2 read-only root', '3 tmpfs writable', '5 watch stops without liveness', '6 watch keeps running with liveness', '9 watch removes forwarding paths', '12 fixed exec environment', AGENT_HOST_ITEM, CLOCK_ITEM);
+  if (subject.contract) items.push('1 labels', '2 read-only root', '3 tmpfs writable', '5 watch stops without liveness', '6 watch keeps running with liveness', '9 watch removes forwarding paths', '12 fixed exec environment', AGENT_HOST_ITEM, CLOCK_ITEM, PRIVILEGES_ITEM, TASK_LIMIT_ITEM);
   let built;
   try {
     built = buildTargetSubject(subject, i);
@@ -967,6 +1089,8 @@ async function testTargetSubject(subject, i) {
   await guard('12 fixed exec environment', () => checkFixedEnvironment(scope))();
   await guard(AGENT_HOST_ITEM, () => checkWatchEndsAgentHost(scope))();
   await guard(CLOCK_ITEM, () => checkWatchClock(scope))();
+  await guard(PRIVILEGES_ITEM, () => checkPrivileges(scope))();
+  await guard(TASK_LIMIT_ITEM, () => checkWatchAtTaskLimit(scope))();
 }
 
 async function testTargets() {

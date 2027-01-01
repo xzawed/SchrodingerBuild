@@ -175,7 +175,8 @@ const PROBE_NAME = /^sbuild-probe-[0-9a-f]{8}-[0-9a-f]{6}$/;
 
 /**
  * The only place the probe's arguments are made: no mount (a tmpfs would hide the image's own content below it), no
- * network, a read-only root, the seccomp profile, core size 1, the fixed environment, `/bin/sh` and the fixed script.
+ * network, a read-only root, the editor container's limit on tasks (the image's own `/bin/sh` runs here), the seccomp
+ * profile, core size 1, the fixed environment, `/bin/sh` and the fixed script.
  * The paths go on stdin, never here.
  */
 export function probeRunArgs(p: { name: string; image: string; projectId: string; seccompProfile: string }): string[] {
@@ -188,6 +189,8 @@ export function probeRunArgs(p: { name: string; image: string; projectId: string
     '--network',
     'none',
     '--read-only',
+    '--pids-limit',
+    '16384',
     '--ulimit',
     'core=1',
     '--security-opt',
