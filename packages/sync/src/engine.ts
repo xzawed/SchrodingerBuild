@@ -31,6 +31,7 @@ import { IgnoreRules } from './ignore-rules.js';
 import { type ImportResult, importTree } from './import.js';
 import type { SavedBase } from './drafts.js';
 import { type KeyRing, isZeroKey } from './keyring.js';
+import { PathIndex } from './path-index.js';
 import { type RepoExpect, type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from './repo-writer.js';
 import { type RecordContent, SyncRecord, type SyncedFile } from './sync-record.js';
 import { type Look, type Unwritten, UnwrittenScan, neverSynced, settledLook } from './unwritten.js';
@@ -241,6 +242,13 @@ const HOST_LOOK_MS = 50;
 /** The first write of a run of saves does not wait longer than this for more: thousands of ignored paths may follow it. */
 const BATCH_RUN_WAIT_MS = 100;
 
+/** What `reverseDir` knows of the folder whose entries it goes through. */
+interface WalkedFolder {
+  plainRel: string;
+  /** The workspace deleted it, and the forward direction has not seen that yet. */
+  gone: boolean;
+}
+
 /** A `!flush` or `!last` job in the queue or under way; its callers wait for the same one. */
 interface Flush {
   done: Promise<Unwritten | undefined>;
@@ -253,6 +261,9 @@ interface Flush {
 class TrackedFiles extends Map<string, Entry> {
   /** What a tracked file held when it was last read (`unwritten`). */
   readonly looks = new Map<string, Look>();
+  /** The tracked paths by folder, in the workspace and in the repo. */
+  readonly inWorkspace = new PathIndex();
+  readonly inRepo = new PathIndex();
 
   constructor(
     private readonly onHeld: (plainRel: string, plainHash: string) => void,
@@ -263,6 +274,12 @@ class TrackedFiles extends Map<string, Entry> {
   }
 
   override set(plainRel: string, entry: Entry): this {
+    const old = this.get(plainRel);
+    if (old === undefined) this.inWorkspace.add(plainRel);
+    if (old?.repoRel !== entry.repoRel) {
+      if (old !== undefined) this.inRepo.delete(old.repoRel);
+      this.inRepo.add(entry.repoRel);
+    }
     super.set(plainRel, entry);
     this.record?.set(entry);
     this.onHeld(plainRel, entry.plainHash);
@@ -272,7 +289,11 @@ class TrackedFiles extends Map<string, Entry> {
 
   override delete(plainRel: string): boolean {
     const entry = this.get(plainRel);
-    if (entry !== undefined) this.record?.forget(entry.repoRel);
+    if (entry !== undefined) {
+      this.record?.forget(entry.repoRel);
+      this.inWorkspace.delete(plainRel);
+      this.inRepo.delete(entry.repoRel);
+    }
     this.looks.delete(plainRel);
     const had = super.delete(plainRel);
     if (had) this.onChange(plainRel);
@@ -298,7 +319,6 @@ const stoppedError = () => new Error('the sync engine has stopped');
 const joinRel = (dir: string, name: string) => (dir === '' ? name : `${dir}/${name}`);
 const isUnder = (path: string, dir: string) => dir === '' || path.startsWith(`${dir}/`);
 const isAtOrUnder = (path: string, dir: string) => path === dir || isUnder(path, dir);
-const childOf = (path: string, dir: string) => (dir === '' ? path : path.slice(dir.length + 1)).split('/')[0];
 const lastSegment = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const parentRel = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/'), 0));
 const nonceMark = (nonce: string): RepoMark => `nonce:${nonce}`;
@@ -1502,8 +1522,8 @@ export class SyncEngine {
   }
 
   /** `gone`: reached from reverseDir, below a folder the workspace deleted. */
-  private reverseSafe(repoRel: string, gone = false): Promise<void> {
-    return this.attempt({ code: 'IO_ERROR', repoRel }, () => this.reverse(repoRel, gone));
+  private reverseSafe(repoRel: string, folder?: WalkedFolder): Promise<void> {
+    return this.attempt({ code: 'IO_ERROR', repoRel }, () => this.reverse(repoRel, folder));
   }
 
   private async removeTemps(): Promise<void> {
@@ -1728,14 +1748,9 @@ export class SyncEngine {
     }
   }
 
-  private hasRecordsUnder(plainRel: string): boolean {
-    for (const key of this.state.keys()) if (isUnder(key, plainRel)) return true;
-    return false;
-  }
-
   private async isTracked(plainRel: string, isDir: boolean): Promise<boolean> {
     if (this.state.has(plainRel)) return true;
-    if (isDir && this.hasRecordsUnder(plainRel)) return true;
+    if (isDir && this.state.inWorkspace.hasUnder(plainRel)) return true;
     const repoRel = this.encryptRel(plainRel, false);
     if (repoRel === undefined) return false;
     if ((await this.unconfirmedAt(repoRel)) === 'stale') {
@@ -2520,10 +2535,7 @@ export class SyncEngine {
       await this.forwardSafe(joinRel(plainRel, name), true);
     }
     const present = new Set(names);
-    const vanished = new Set<string>();
-    for (const key of this.state.keys()) {
-      if (isUnder(key, plainRel) && !present.has(childOf(key, plainRel))) vanished.add(childOf(key, plainRel));
-    }
+    const vanished = [...this.state.inWorkspace.childrenOf(plainRel)].filter((name) => !present.has(name));
     for (const name of vanished) {
       this.checkYield();
       await this.forwardSafe(joinRel(plainRel, name), true);
@@ -2642,11 +2654,17 @@ export class SyncEngine {
 
   // ---- repo → workspace --------------------------------------------------------------------
 
-  private async reverse(repoRel: string, gone = false): Promise<void> {
+  /**
+   * `folder`: reached from `reverseDir`, which has come through the folders above and found no link. They are looked at
+   * again only for a folder and for a path that is gone. What is read through a link that took a folder's place since
+   * then is no more than this project's key made for this very path.
+   */
+  private async reverse(repoRel: string, folder?: WalkedFolder): Promise<void> {
     this.check();
     if (repoRel === '') return this.reverseDir('', '');
     if (neverSynced(repoRel)) return;
-    if (!(await this.insideRepo(repoRel))) return;
+    const walked = folder !== undefined && !this.unconfirmed.has(repoRel);
+    if (!walked && !(await this.insideRepo(repoRel))) return;
     const seen = await this.unconfirmedAt(repoRel);
     if (seen === 'stale') {
       // The repo still shows what was there before the engine's own write: not a change to bring over.
@@ -2655,12 +2673,13 @@ export class SyncEngine {
     }
     const st = await this.lstat(this.repoAbs(repoRel));
     this.check();
+    if (walked && !st?.isFile() && !(await this.insideRepo(repoRel))) return;
     if (st === undefined) return this.reverseMissing(repoRel);
     if (!st.isFile() && !st.isDirectory()) {
       this.report({ code: 'UNSUPPORTED_ENTRY', repoRel });
       return;
     }
-    const plainRel = this.decryptRel(repoRel);
+    const plainRel = folder === undefined ? this.decryptRel(repoRel) : this.decryptIn(folder.plainRel, lastSegment(repoRel));
     if (plainRel === undefined) {
       this.report({ code: 'MALFORMED_NAME', repoRel });
       return;
@@ -2675,13 +2694,22 @@ export class SyncEngine {
       this.check();
       if (ws === undefined) return;
     }
-    return st.isDirectory() ? this.reverseDir(repoRel, plainRel, gone) : this.reverseFile(repoRel, plainRel);
+    return st.isDirectory() ? this.reverseDir(repoRel, plainRel, folder?.gone) : this.reverseFile(repoRel, plainRel);
   }
 
   private decryptRel(repoRel: string): string | undefined {
+    return this.decrypted(() => this.keys.names.decryptPath(repoRel));
+  }
+
+  /** `decryptRel` for an entry of a folder whose own path is known. */
+  private decryptIn(dir: string, name: string): string | undefined {
+    return this.decrypted(() => joinRel(dir, this.keys.names.decryptName(dir, name)));
+  }
+
+  private decrypted(decrypt: () => string): string | undefined {
     this.requireKey(this.keys.nameKey);
     try {
-      return this.keys.names.decryptPath(repoRel);
+      return decrypt();
     } catch (err) {
       if (err instanceof DecryptionError) return undefined;
       throw err;
@@ -2827,7 +2855,7 @@ export class SyncEngine {
         this.counters.workspaceDeletes++;
         this.noteChange(plainRel);
       }
-      gone = st === undefined && (parentGone || this.hasRecordsUnder(plainRel));
+      gone = st === undefined && (parentGone || this.state.inWorkspace.hasUnder(plainRel));
       if (!gone) await this.fs.mkdir(wsAbs, { recursive: true });
       this.check();
     }
@@ -2835,18 +2863,13 @@ export class SyncEngine {
     this.check();
     for (const name of names) {
       this.checkYield();
-      await this.reverseSafe(joinRel(repoRel, name), gone);
+      await this.reverseSafe(joinRel(repoRel, name), { plainRel, gone });
     }
     const present = new Set(names);
-    const vanished = new Set<string>();
-    for (const entry of this.state.values()) {
-      if (isUnder(entry.repoRel, repoRel) && !present.has(childOf(entry.repoRel, repoRel))) {
-        vanished.add(childOf(entry.repoRel, repoRel));
-      }
-    }
+    const vanished = [...this.state.inRepo.childrenOf(repoRel)].filter((name) => !present.has(name));
     for (const name of vanished) {
       this.checkYield();
-      await this.reverseSafe(joinRel(repoRel, name));
+      await this.reverseSafe(joinRel(repoRel, name), { plainRel, gone: false });
     }
   }
 

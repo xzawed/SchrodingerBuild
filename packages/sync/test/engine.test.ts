@@ -4,6 +4,7 @@ import * as fsp from 'node:fs/promises';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { DecryptionError, decryptFile, decryptPath, encryptFile, encryptPath } from '@sbuild/crypto';
+import { type SyncFs, nodeFs } from '../src/fs-util.js';
 import { IgnoreRules } from '../src/ignore-rules.js';
 import { KeyRing } from '../src/keyring.js';
 import {
@@ -1152,6 +1153,49 @@ test('repo names that decrypt to .git or .sbtmp- paths never reach the workspace
   expect(await listTree(pair.ws)).toEqual(['sub/ok.txt']);
   expect(engine.stats().workspaceWrites).toBe(1);
   expect(issues).toEqual([]);
+});
+
+test('a walk of the repo looks once at each file and not at the folders above it again', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  for (let i = 0; i < 20; i++) await putCipher(pair.repo, keys, `a/b/c/f${i}.txt`, `${i}\n`);
+  const ffs = faultyFs();
+  const { engine } = startEngine(pair, keys, { fs: ffs.fs });
+  const looks = async (walk: () => Promise<unknown>) => {
+    ffs.calls.length = 0;
+    await walk();
+    return ffs.calls.filter((c) => c.method === 'lstat' && c.paths[0].startsWith(pair.repo)).length;
+  };
+  // Three folders, each with those above it, and the files; the workspace walk looks at the folders too.
+  expect(await looks(() => engine.initialLoad())).toBeLessThan(20 + 15);
+  expect(await looks(() => engine.fullRescan())).toBeLessThan(20 + 30);
+});
+
+test('a repo folder that a link replaces during the walk takes no file from the workspace', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  for (let i = 0; i < 5; i++) await putCipher(pair.repo, keys, `lib/f${i}.txt`, `${i}\n`);
+  const empty = await tmpDir();
+  const folder = join(pair.repo, encryptPath(keys.nameKey, 'lib'));
+  let armed = false;
+  const readdir = (async (path: string, ...rest: []) => {
+    const names = await nodeFs.readdir(path, ...rest);
+    if (armed && path === folder) {
+      armed = false;
+      await fsp.rename(folder, join(empty, 'old'));
+      await fsp.symlink(empty, folder, 'junction');
+    }
+    return names;
+  }) as SyncFs['readdir'];
+  const { engine, issues } = startEngine(pair, keys, { fs: { ...nodeFs, readdir } });
+  await engine.initialLoad();
+  armed = true;
+
+  await engine.fullRescan();
+
+  expect(armed).toBe(false);
+  expect(await listTree(pair.ws)).toEqual(['lib/f0.txt', 'lib/f1.txt', 'lib/f2.txt', 'lib/f3.txt', 'lib/f4.txt']);
+  expect(new Set(issues.map((issue) => issue.code))).toEqual(new Set(['UNSUPPORTED_ENTRY']));
 });
 
 test.skipIf(process.platform === 'win32')('reverse never writes through a symlinked workspace folder', async () => {
