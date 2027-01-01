@@ -806,16 +806,16 @@ node scripts/e2e/m3b.mjs agent-host-watch --clone "$env:TEMP\sbuild-e2e\m3b\clon
 |---|---|---|
 | `queue-se-e1.json` | 파일 3,000개. `writeFile` 직후 끝내고 다시 시작해 그 내용이 있는지 본다. 세 번 | 없음. 옛 판에서도 돈다 |
 | `queue-se-e2.json` | 1,000개를 바꾸고 끝내기: 답 없이, `지금 끝내기`, 4초 뒤 명령을 다시 불러 `지금 끝내기`, `편집 계속` | 없음. 알림이 뜨기 전에 다 쓰면 1,000을 늘린 사본으로 돌린다 |
-| `queue-se-e3.json` | 최소화한 창에서 300개를 바꾸고 폐기. 270개는 한 번, 30개는 10초마다 시각과 함께 다시 쓴다 | `minimize-window --after-mark e3-minimize`, `e3-revoke` 뒤에 `onprem.mjs admin disable dev1`, `e3-restore` 뒤 90초 안에 `restore-window`와 `admin enable dev1`, `e3-read-beats` 뒤 60초 안에 30개의 시각을 `docker exec`로 읽는다 |
+| `queue-se-e3.json` | 최소화한 창에서 300개를 바꾸고 폐기. 270개는 한 번, 30개는 10초마다 시각과 함께 다시 쓴다 | `minimize-window --after-mark e3-minimize`, `e3-revoke` 뒤에 `onprem.mjs admin disable dev1`, `e3-restore` 뒤 90초 안에 `restore-window`와 `admin enable dev1`, `e3-read-beats` 뒤 60초 안에 30개의 시각을 `docker exec`로 읽는다. 큐는 그 시각을 보지 않는다. 시각에 10초를 더한 것이 `ending the editing session` 줄보다 뒤인지 사람이 견준다 |
 | `queue-se-e4.json` | 3,000개 클론에서 바꾼 것 없이 끝내기 열 번 | 없음. 옛 판에서도 돈다 |
 | `queue-se-e4-large.json` | 50,000개 클론에서 세 번. 처음 만드는 데 오래 걸린다 | 없음 |
 
 - E1과 E4의 큐에는 옛 판의 하네스가 모르는 단계를 넣지 않는다(시험이 본다). 옛 판은 Task 2 직전 커밋의 worktree에서 만든 VSIX다.
-- `--keep-behind`로 띄우지 않는다. 창 감시가 최소화한 창을 되돌린다.
+- E3은 `--keep-behind`로 띄우지 않는다. 창 감시가 최소화한 창을 되돌린다.
 
 | 단계나 기록 | 뜻 | 로그에 남는 것 |
 |---|---|---|
-| `stopEditing {expectKept: true}` | `편집 계속`을 고르는 끝내기다. 창이 바뀌지 않고 세션 기록이 남아야 통과다. `switchTimeoutMs`와 함께 쓰지 못한다 | 실패면 `Stopped` |
+| `stopEditing {expectKept: true}` | `편집 계속`을 고르는 끝내기다. 창이 바뀌지 않고 세션 기록이 남아야 통과다. 알림이 뜨기 전에 다 써서 그대로 끝나면 로컬 창이 실패로 적고 큐를 끝낸다. `switchTimeoutMs`, `continueOnFail`과 함께 쓰지 못한다 | 실패면 `Stopped` |
 | `stopEditing {again: {afterMs, choice}}` | `afterMs` 뒤에 끝내기 명령을 다시 불러, 그때 뜨는 고르기에서 `now`나 `keep`을 고른다. 그 전에 다 썼으면 아무 일도 없다 | `prompt` 기록의 `endWritingChoice` |
 | `countText {dir, text, expect?}` | 작업 공간의 그 폴더 아래에서 글이 든 파일을 컨테이너 안의 `grep`으로 센다. `expect`가 있으면 같아야 통과다 | `files` |
 | 기록 `writeOut` | 끝내는 동안 상태 표시줄이 바뀔 때마다 하나. 막혔는지는 여기에 없고 알림 `endWritingStuck`으로 본다 | `kind`(`writing`·`quiet`), `left`(모르면 `null`), `atMs`(명령부터) |

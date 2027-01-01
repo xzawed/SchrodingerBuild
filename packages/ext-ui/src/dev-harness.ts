@@ -31,7 +31,7 @@ import {
 } from './dev-plant.js';
 import { httpGetBody, portCheckOk, waitForBody } from './dev-port.js';
 import { countSearchResults } from './dev-search.js';
-import { STATE_SETTLE, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
+import { STATE_SETTLE, endedInsteadOfKept, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
 import { withExtVolume } from './dev-volume.js';
 import {
   bytesNeedles,
@@ -108,6 +108,7 @@ import {
   lookupAnswer,
   expectedStopOpens,
   startStepResult,
+  keepsWindow,
   switchesWindow,
   parseAccount,
   parseJsonText,
@@ -201,6 +202,8 @@ interface Pending {
   startedAt: number;
   /** The session a stop in a container window ends; the window that resumes the step judges it (stopToJudge). */
   container?: string;
+  /** A stop after which this window should still be there (endedInsteadOfKept). */
+  kept?: true;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -818,19 +821,21 @@ class Harness {
       // A stop is judged again here, from the stored state: the old window's extension host can go away while it waits
       // for the record to stay gone (dev-settle.ts).
       const container = stopToJudge(pending);
+      const ended = endedInsteadOfKept(pending);
       const stopped =
         container === undefined || (await holdsFor(() => parseActiveRecord(this.state.get(activeKey(container))) === undefined, STATE_SETTLE));
+      const ok = stopped && !ended;
       await this.log.write({
         type: 'step',
         index: pending.index,
         step: pending.step,
-        ok: stopped,
-        ...(stopped ? {} : { error: 'NotStopped' }),
+        ok,
+        ...(ok ? {} : { error: ended ? 'Stopped' : 'NotStopped' }),
         phase: 'resumed',
         window: this.window,
         elapsedMs: Date.now() - pending.startedAt,
       });
-      if (!stopped && steps[pending.index]?.continueOnFail !== true) {
+      if (!ok && steps[pending.index]?.continueOnFail !== true) {
         await this.finish(false, pending.index);
         return;
       }
@@ -847,12 +852,16 @@ class Harness {
         return;
       }
       const switching = this.switches(step);
+      const keeping = keepsWindow(step, this.window);
       const startedAt = Date.now();
       if (switching) {
         // Recorded before the window goes away, so the next activation does not run this step again.
         await this.setProgress(i + 1);
         const container = step.step === 'stopEditing' || step.step === 'endNow' ? this.containerName() : undefined;
         const p: Pending = { runId, index: i, step: step.step, startedAt, ...(container !== undefined ? { container } : {}) };
+        await this.state.update(PENDING_KEY, p);
+      } else if (keeping) {
+        const p: Pending = { runId, index: i, step: step.step, startedAt, kept: true };
         await this.state.update(PENDING_KEY, p);
       }
 
@@ -868,6 +877,7 @@ class Harness {
       const durationMs = Math.round(performance.now() - t0);
       const messages = this.messages.map((m) => m.id);
       this.current = undefined;
+      if (keeping) await this.state.update(PENDING_KEY, undefined);
 
       if (switching) {
         if (result.ok) {

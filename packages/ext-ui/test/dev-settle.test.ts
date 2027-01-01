@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { holdsFor, stopToJudge, unchanged } from '../src/dev-settle.js';
+import { endedInsteadOfKept, holdsFor, stopToJudge, unchanged } from '../src/dev-settle.js';
 
 /** A clock that only moves when the poll sleeps. */
 function clock() {
@@ -55,6 +55,13 @@ test('the window that resumes a stop judges the session the stop ended', () => {
   expect(stopToJudge({ step: 'stopEditing' })).toBeUndefined();
   expect(stopToJudge({ step: 'stopEditing', container: '' })).toBeUndefined();
   expect(stopToJudge({ step: 'stopEditing', container: 7 })).toBeUndefined();
+});
+
+test('a stop that should have kept its session and is still pending in the next window ended it', () => {
+  expect(endedInsteadOfKept({ step: 'stopEditing', kept: true })).toBe(true);
+  expect(endedInsteadOfKept({ step: 'stopEditing' })).toBe(false);
+  expect(endedInsteadOfKept({ step: 'startEditing', kept: true })).toBe(false);
+  expect(endedInsteadOfKept({ step: 'stopEditing', kept: 1 })).toBe(false);
 });
 
 test('the default settle time outlasts the echo window measured on the editors', async () => {

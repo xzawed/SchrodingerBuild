@@ -1542,6 +1542,8 @@ function parseStep(v: unknown, at: string): Step {
       const expectKept = optTrue(v, 'expectKept', at);
       // A session that goes on switches no window to wait for.
       keys(...(expectKept ? [] : ['switchTimeoutMs']), 'expectKept', 'again');
+      // A session that ended after all leaves no container window for the steps after it.
+      if (expectKept && common.continueOnFail === true) throw new QueueError(`${at}.continueOnFail`);
       let again: { afterMs: number; choice: WriteOutChoice } | undefined;
       if (v.again !== undefined) {
         const where = `${at}.again`;
@@ -2259,6 +2261,11 @@ export function switchesWindow(step: Step, window: WindowKind | 'other', default
   if (step.step === 'stopEditing' && step.expectKept === true) return false;
   if (step.step === 'stopEditing' || step.step === 'endNow') return window === 'container';
   return false;
+}
+
+/** Whether a stop should leave this window as it is. Recorded as pending too: a window that resumes it tells that it did not. */
+export function keepsWindow(step: Step, window: WindowKind | 'other'): boolean {
+  return step.step === 'stopEditing' && step.expectKept === true && window === 'container';
 }
 
 /**

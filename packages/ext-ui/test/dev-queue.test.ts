@@ -82,6 +82,7 @@ import {
   excludedBy,
   expectedStopOpens,
   startStepResult,
+  keepsWindow,
   switchesWindow,
 } from '../src/dev-queue.js';
 import { BUTTONS, MESSAGE_IDS, PICK_FOLDER_IDS, isButtonPrompt } from '../src/prompt-ids.js';
@@ -3728,6 +3729,17 @@ describe('M13 expected stops', () => {
 
     it('expectKept with switchTimeoutMs is an error', () => {
       expect(bad({ expectKept: true, switchTimeoutMs: 60_000 })).toContain('steps.0.switchTimeoutMs');
+    });
+
+    it('expectKept with continueOnFail is an error: a session that ended leaves no window for the steps after it', () => {
+      expect(bad({ expectKept: true, continueOnFail: true })).toContain('steps.0.continueOnFail');
+      expect(queue({ continueOnFail: true })).toMatchObject({ continueOnFail: true });
+    });
+
+    it('a stop of a container window that should keep it is noted, so that the next window can tell that it did not', () => {
+      expect(keepsWindow(queue({ expectKept: true }), 'container')).toBe(true);
+      expect(keepsWindow(queue({ expectKept: true }), 'local')).toBe(false);
+      expect(keepsWindow(queue({}), 'container')).toBe(false);
     });
 
     it('again: the command once more in the middle of the step, and its choice', () => {
