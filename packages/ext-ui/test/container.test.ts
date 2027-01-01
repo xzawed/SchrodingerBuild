@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { DEFAULT_IGNORED_MAX_BYTES, MAX_IGNORED_MAX_BYTES } from '@sbuild/ext-protocol';
+import { DEFAULT_IGNORED_MAX_BYTES, DEV_CACHE_NAMES, MAX_IGNORED_MAX_BYTES } from '@sbuild/ext-protocol';
 import {
   DataDirOverlapError,
   FIXED_PATH,
@@ -49,7 +49,6 @@ import {
   containerProxySetting,
   devImageBuildArgs,
   proxyEnvArgs,
-  DEFAULT_WORKSPACE_BYTES,
   UnsupportedDotGitError,
   devCacheTarget,
   devCacheVolume,
@@ -58,6 +57,7 @@ import {
   dotGitKind,
   parseImageFacts,
   parseLabels,
+  planTargetTmpfs,
   reloadCanceled,
   dataDirsOverlapById,
   resolveDataDirsApart,
@@ -904,6 +904,7 @@ test('machineSettings has the three autosave values from design 7', () => {
     'go.toolsManagement.autoUpdate': false,
     'basedpyright.importStrategy': 'useBundled',
     'python.languageServer': 'None',
+    'python.useEnvironmentsExtension': false,
     'cursorpyright.disableLanguageServices': true,
     'rust-analyzer.debug.engine': 'llvm-vs-code-extensions.lldb-dap',
     'clangd.path': '/usr/bin/clangd',
@@ -1004,7 +1005,6 @@ test('runArgs sizes /workspace from dev.memory', () => {
   expect(sized).toEqual(['/workspace:exec,size=4294967296']);
   const plain = tmpfs(runArgs(base())).filter((t) => t.startsWith('/workspace:'));
   expect(plain).toEqual(['/workspace:exec,size=2g']);
-  expect(DEFAULT_WORKSPACE_BYTES).toBe(2 * 1024 ** 3);
 });
 
 test('runArgs mounts each dev cache volume at its fixed path', () => {
@@ -1136,6 +1136,14 @@ test('machineSettings turns the pulled-along Python language servers off', () =>
   const s = machineSettings();
   expect(s['python.languageServer']).toBe('None');
   expect(s['cursorpyright.disableLanguageServices']).toBe(true);
+});
+
+// Joined measurement 2026-12-28 (VS Code 1.151.1): ms-python.python's pack brings ms-python.vscode-python-envs, a smaller
+// download that arrives and activates first. It then finds no ms-python.python, gives up for the rest of the window, and
+// the first session has no interpreter: no tests, and a debug start that never answers.
+test('machineSettings keeps ms-python.python finding the interpreter itself', () => {
+  // An explicit false: the editor turns the unset default on for some users (an experiment).
+  expect(machineSettings()['python.useEnvironmentsExtension']).toBe(false);
 });
 
 // M5-B2: the image's clangd and lldb-dap, and ASLR left on for the default seccomp profile (M5 language design 5).
@@ -1374,6 +1382,36 @@ test('editorWritablePaths lists every place the editor container can write', () 
     devCacheTarget('pip'),
     '/cache/deps',
   ]);
+});
+
+// `planTargetTmpfs` and `editorWritablePaths` know the container's mounts from lists of their own. What `runArgs` mounts
+// is read from its arguments, so a mount added there alone fails here.
+test('the lists of the mounts and of the writable places cover everything runArgs mounts', () => {
+  const caches = [...DEV_CACHE_NAMES];
+  const targetTmpfs = ['/cache/deps', '/srv/out'];
+  const atOrUnder = (path: string, base: string) => path === base || path.startsWith(`${base}/`);
+  for (const kind of ['cursor', 'code'] as const) {
+    const args = runArgs({ ...base(), kind, repoPath: HOST_REPO, importPath: HOST_IMPORT, dotGitAliases: ['.GIT', 'GIT~1'], caches, targetTmpfs });
+    const mounted = [
+      ...tmpfs(args).map((t) => ({ path: t.slice(0, t.indexOf(':')), writable: true })),
+      ...mounts(args).map((m) => {
+        const fields = m.split(',');
+        return { path: fields.find((f) => f.startsWith('target='))!.slice('target='.length), writable: !fields.includes('readonly') };
+      }),
+    ];
+    // Nothing mounts in the container by another flag.
+    expect(args.filter((a) => /^(?:-v|--volume|--volumes-from|--device)(?:=|$)/.test(a))).toEqual([]);
+
+    // No target path may be put at one of them (its own tmpfs are the plan itself).
+    for (const { path } of mounted.filter((m) => !targetTmpfs.includes(m.path))) {
+      expect(planTargetTmpfs({ caches: [path], writable: [], devCaches: caches }).kind, path).toBe('clash');
+    }
+
+    const writable = editorWritablePaths({ devCaches: caches, targetTmpfs });
+    for (const { path } of mounted.filter((m) => m.writable)) expect(writable.some((w) => atOrUnder(path, w)), path).toBe(true);
+    // And the list names no place that is not there.
+    for (const path of writable) expect(mounted.map((m) => m.path)).toContain(path);
+  }
 });
 
 test('loader verdict', () => {

@@ -18,7 +18,7 @@ import { GUARD_DEADLINE_S, GUARD_GRACE_S } from '../src/timing.js';
 import { SECCOMP_FILE as GENERATED_FILE } from '../../../scripts/lib/seccomp.mjs';
 
 const ids: JobIds = { job: '0123456789ab', projectId: '0f6a1c2e-1111-4222-8333-444455556666', createdAtSec: 1_795_000_000 };
-const guard: GuardMount = { kind: 'bind', source: 'C:\\Users\\dev\\sbuild\\dist\\guard\\sbuild-guard-linux-amd64' };
+const guard: GuardMount = { source: 'C:\\Users\\dev\\sbuild\\dist\\guard\\sbuild-guard-linux-amd64' };
 const HELPER_IMAGE = 'sbuild-helper:0.1.0-abcdef012345';
 const BUILD_IMAGE = 'sbuild-env-0f6a1c2e:aaaaaaaaaaaa';
 const APP_IMAGE = 'sbuild-env-0f6a1c2e:bbbbbbbbbbbb';
@@ -221,8 +221,6 @@ describe('docker arguments', () => {
     expect(values(a, '--entrypoint')).toEqual(['/.sbuild/sbuild-guard']);
     expect(a.slice(a.indexOf(APP_IMAGE))).toEqual([APP_IMAGE, ...guardArgs, './api', '--', '--flag']);
     expect(values(a, '--workdir')).toEqual(['/app']);
-    const fromVolume = build({ guard: { kind: 'volume', source: 'sbuild-guard-0123456789ab' } });
-    expect(values(fromVolume, '--mount')).toContain('type=volume,source=sbuild-guard-0123456789ab,target=/.sbuild,readonly');
   });
 
   test('the app volume is read-only and ports bind 127.0.0.1 by default', () => {

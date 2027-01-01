@@ -11,6 +11,7 @@ import {
   isWellFormedOp,
   parseRepoApplyArgs,
 } from '@sbuild/ext-protocol';
+import { TEMP_PREFIX } from './clone-check.js';
 
 /*
  * The host side of `sbuild.ui.repo.apply` (M7 design 5.4): the container writes ciphertext to the outbox and the host
@@ -47,7 +48,6 @@ const nodeFs: RepoApplyFs = {
   readdir: fsp.readdir,
 };
 
-const TEMP_PREFIX = '.sbtmp-';
 /** Header and tag: the shortest ciphertext the format allows. */
 const MIN_ENTRY_BYTES = HEADER_LENGTH + TAG_LENGTH;
 const COPY_BUFFER_BYTES = 1024 * 1024;

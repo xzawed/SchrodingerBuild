@@ -14,8 +14,8 @@ unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT GCONV_PATH
 timeout="${SBUILD_ALIVE_TIMEOUT_SEC:-290}"
 alive=/run/sbuild/alive
 start=$(date +%s)
-# 24 so the first round checks liveness, as the 5 s loop did before.
-round=24
+# When liveness was last checked, in whole seconds of the clock below. So low that the first round checks.
+checked=-5
 removed=0
 channel='not seen'
 
@@ -51,10 +51,13 @@ while :; do
   done
   for p in /tmp/vscode-ah-*; do drop -rf "$p"; done
   if [ "$removed" -gt 0 ]; then echo "sbuild-watch: removed $removed forwarding path(s)" >&2; fi
-  # Status line and liveness every 25th round (5 s).
-  round=$((round + 1))
-  if [ "$round" -ge 25 ]; then
-    round=0
+  # Status line and liveness every 5 s. By the clock, not by counting rounds: a round is 0.2 s and its work, which grows
+  # when the PC is busy. The shell reads the seconds since boot itself, so no process is added to a round. If it cannot
+  # read them, the checks come every round rather than late.
+  read -r up idle < /proc/uptime || up=$((checked + 5))
+  up=${up%%.*}
+  if [ $((up - checked)) -ge 5 ]; then
+    checked=$up
     # Fixed texts, read by the editor. Repeated, so a line lost from the log is said again.
     echo "sbuild-watch: agent host channel $channel" >&2
     now=$(date +%s)

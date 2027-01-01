@@ -167,7 +167,7 @@ canary 이름·내용과 그 해시는 JSONL 로그와 출력 채널에 남지 �
   | `sbuild-e2e-ep:1` | `FROM sbuild-dev-go:<ui 버전>` + `ENTRYPOINT ["sleep", "infinity"]` | 시작. 고정 진입점이 덮는다 |
   | `sbuild-e2e-vol:1` | `FROM sbuild-dev-go:<ui 버전>` + `VOLUME /data` | `customImageRejected` |
   | `sbuild-e2e-env:1` | `FROM sbuild-dev-go:<ui 버전>` + `ENV SBUILD_ALIVE_TIMEOUT_SEC=999999` | `customImageRejected` |
-  | 라벨 없는 이미지 | 로컬에 있는 `golang:1.24-bookworm`. 없으면 새로 받지 말고 `FROM scratch`로 만든 `sbuild-e2e-nolabel:1` | `customImageRejected` |
+  | 라벨 없는 이미지 | 로컬에 있는 `golang:1.27-bookworm`. 없으면 새로 받지 말고 `FROM scratch`로 만든 `sbuild-e2e-nolabel:1` | `customImageRejected` |
 
 - `schrodinger.yml`의 `ignoredVault.exclude`와 `devImage`는 편집 시작 때 읽는다. 바꾼 세션에서는 적용되지 않으므로 `stopEditing` 뒤 다음 세션에서 잰다.
 - UI 로그에 측정용 이미지 이름과 yml 내용이 없는지는 출력 채널 로그 파일에서 이미지 이름 문자열로 찾는다. 측정용 이름이라 canary 규칙 대상이 아니다.
@@ -393,7 +393,7 @@ canary 값은 지금처럼 `SecretStorage`에서 읽고 큐 필드로 넘기지 
 | `lensDebug {file, lensLine, pick, line, debugType?, timeoutMs}` | M8 R4. `file:line`에 중단점을 걸고, 커서를 `lensLine`에 둔 뒤 편집기의 렌즈 목록(`codelens.showLensesInCurrentLine`)에서 `pick`(0부터) 자리를 고른다. 목록은 첫 항목이 골라진 채 열리므로 rust-analyzer의 Debug(Run 다음)는 `pick: 1`이다. 렌즈 명령을 직접 부르지 않는 것은 UI 쪽 확장이 받은 rust-analyzer 렌즈에 명령이 없었기 때문이다(M8 스파이크 S3). 45초 안에 디버그 세션이 하나도 시작하지 않으면 목록을 닫고 다시 고른다. 세션이 시작했으면(앞서 고른 것의 빌드가 늦게 끝나 다음 시도 중에 시작할 수도 있다) 고르기를 멈추고 목록을 닫은 뒤 마감까지 기다린다. 마감 뒤에는 고르지 않는다. 렌즈 이름은 읽지도 쓰지도 않는다 | `attempts`, `sessionsStarted`, `atBreakpoint`, `stoppedLine`, `sessionTypeMatches` |
 | `debugInputs {config, file, line, timeoutMs}` | `canaryDebug`를 조건식, 로그포인트, 함수 중단점, 조사식(`debug.addToWatchExpressions`), 디버그 콘솔 평가(DAP `evaluate`, `context: repl`)에 넣는다. 중단점과 조사식은 남긴다 | `watchAdded`, `evaluated` |
 | `containerCheck {label, argv, stdin?, expectExit, timeoutMs?}` | 호스트에서 `docker exec -i <이 창의 컨테이너> …argv`. `stdin`(`canary`, `canaryTerminal`, `canaryTest`, `canaryDebug`, `gitEmail`)은 한 줄에 값 하나로 표준 입력에만 쓴다. `gitEmail`은 호스트의 `git config --global user.email`이다. 출력은 버린다 | `label`, `exitCode` |
-| `hostCheck {label, argv, stdin?, expectExit, timeoutMs?}` | 호스트에서 `argv`를 그대로 돌린다. `argv[0]`은 `docker`여야 한다(M5-B3: 컨테이너 밖에서만 보이는 캐시 볼륨을 일회용 컨테이너로 검색한다). `stdin`은 `canary`와 `canaryTest`뿐이고 표준 입력에만 쓴다. 출력은 버리고, 시간 상한(기본 600초. 일회용 컨테이너가 이미지를 먼저 받을 수 있다)을 넘으면 프로세스를 끝내고 실패다 | `exitCode` |
+| `hostCheck {label, argv, stdin?, expectExit, timeoutMs?}` | 호스트에서 `argv`를 그대로 돌린다. `argv[0]`은 `docker`여야 한다(M5-B3: 컨테이너 밖에서만 보이는 캐시 볼륨을 일회용 컨테이너로 검색한다). `stdin`은 `canary`와 `canaryTest`뿐이고 표준 입력에만 쓴다. 출력은 버리고, 시간 상한(기본 600초. 일회용 컨테이너가 이미지를 먼저 받을 수 있다)을 넘으면 프로세스를 끝내고 실패다 | `label`, `exitCode` |
 | `portCheck {port, timeoutMs, expectBody?}` | 호스트에서 편집기의 포트 전달을 기다리고(30초, 그 뒤 `asExternalUri`), `127.0.0.1`로는 접속되고 이 PC의 루프백이 아닌 IPv4 주소로는 안 되는지, `docker inspect`의 `HostConfig.PortBindings`·`NetworkSettings.Ports`에 바인딩이 없는지 본다. `expectBody`(실측 예제의 표식만: `m3b-` 뒤에 소문자·숫자 1–16자)가 있으면, 접속된 뒤 남은 시간 안에 `GET /`을 보내(요청마다 2초 상한, 응답을 받거나 실패한 뒤 1초 쉬고 다시) 본문(4096바이트까지, 앞뒤 공백 제외)이 그 표식과 같아질 때까지 기다린다. 마지막 요청이 남은 시간 끝에 걸치면 `timeoutMs`를 3초쯤 넘길 수 있다. 그때 `ok`는 표식까지 맞아야 참이다. 본문은 남기지 않는다 | `localhost`, `autoForwarded`, `samePort`, `lanAddresses`, `lanReachable`, `hostBindings`, `publishedPorts`. `expectBody`가 있을 때만 `bodyMatched`, `bodyWaitMs` |
 | `workspaceBytes {expect}` | `docker exec … df -B1 --output=size /workspace`가 `expect`인지 | `bytes` |
 | `command {id, account?}` | `account`는 명령 안의 로그인 입력에 답한다(`sbuild.importCode`는 컨테이너를 띄우기 전에 로그인한다) | `id` |

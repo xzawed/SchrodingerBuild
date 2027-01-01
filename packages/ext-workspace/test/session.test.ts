@@ -46,6 +46,7 @@ import {
   DRAFTS_RESTORE_FAILED_MESSAGE,
   VAULT_RESTORE_FAILED_MESSAGE,
   type EngineLike,
+  ISSUE_QUIET_MS,
   IssueReporter,
   LOCKED_MESSAGE,
   PingDeadline,
@@ -329,8 +330,8 @@ test('issue reporter shows each issue once and counts them; repo issues never in
   const shown: string[] = [];
   const reporter = new IssueReporter((message) => shown.push(message));
 
-  reporter.report({ code: 'CONFLICT', plainRel: 'src/main.go' });
-  reporter.report({ code: 'CONFLICT', plainRel: 'src/main.go' });
+  reporter.report({ code: 'NAME_TOO_LONG', plainRel: 'src/main.go' });
+  reporter.report({ code: 'NAME_TOO_LONG', plainRel: 'src/main.go' });
   reporter.report({ code: 'TAMPERED', repoRel: 'AbCdEf/GhIj' });
   reporter.report({ code: 'TAMPERED', repoRel: 'AbCdEf/GhIj' });
   reporter.report({ code: 'WRONG_PROJECT', repoRel: 'XyZ', plainRel: 'secret/plan.txt' });
@@ -353,6 +354,116 @@ test('issue reporter shows each issue once and counts them; repo issues never in
   sameRepoPathOtherPlain.report({ code: 'NOT_ENCRYPTED', repoRel: 'a', plainRel: 'one' });
   sameRepoPathOtherPlain.report({ code: 'NOT_ENCRYPTED', repoRel: 'a', plainRel: 'two' });
   expect(sameRepoPathOtherPlain.count).toBe(1);
+});
+
+test('every conflict is shown and counted, also one on a path that had a conflict before', () => {
+  const shown: string[] = [];
+  const reporter = new IssueReporter((message) => shown.push(message));
+
+  for (const plainRel of ['a.go', 'a.go', 'b.go', 'a.go', 'a.go']) reporter.report({ code: 'CONFLICT', plainRel });
+
+  expect(reporter.count).toBe(5);
+  expect(shown.map((message) => /\w\.go/.exec(message)?.[0])).toEqual(['a.go', 'a.go', 'b.go', 'a.go', 'a.go']);
+});
+
+test('after three notices of a code the rest come as one line with their number, once it is quiet', () => {
+  vi.useFakeTimers();
+  const shown: string[] = [];
+  const reporter = new IssueReporter((message) => shown.push(message));
+  const files = (from: number, to: number) => {
+    for (let i = from; i < to; i++) reporter.report({ code: 'NOT_ENCRYPTED', repoRel: `enc${i}`, plainRel: `secret${i}.txt` });
+  };
+
+  files(0, 3000);
+  expect(reporter.count).toBe(3000);
+  expect(shown).toHaveLength(3);
+  for (const i of [0, 1, 2]) expect(shown[i]).toContain(`enc${i}:`);
+
+  vi.advanceTimersByTime(ISSUE_QUIET_MS - 1);
+  // Not quiet yet: the wait starts again.
+  files(3000, 3001);
+  vi.advanceTimersByTime(ISSUE_QUIET_MS - 1);
+  expect(shown).toHaveLength(3);
+  vi.advanceTimersByTime(1);
+  expect(shown.slice(3)).toEqual([
+    'SchrodingerBuild: 이 밖에 저장소 쪽 2998개: 암호화되지 않은 파일이라 작업 공간으로 가져오지 않았습니다. ' + shown[0].slice(shown[0].indexOf('저장소 파일은')),
+  ]);
+
+  // Known ones change nothing; new ones update the line.
+  files(0, 3001);
+  expect(vi.getTimerCount()).toBe(0);
+  files(3001, 3003);
+  vi.advanceTimersByTime(ISSUE_QUIET_MS);
+  expect(shown).toHaveLength(5);
+  expect(shown[4]).toContain('이 밖에 저장소 쪽 3000개:');
+  expect(reporter.count).toBe(3003);
+  for (const message of shown) expect(message).not.toContain('secret');
+});
+
+test('each code has its own notices and its own line', () => {
+  vi.useFakeTimers();
+  const shown: string[] = [];
+  const reporter = new IssueReporter((message) => shown.push(message));
+
+  for (let i = 0; i < 5; i++) reporter.report({ code: 'NOT_ENCRYPTED', repoRel: `enc${i}` });
+  for (let i = 0; i < 4; i++) reporter.report({ code: 'UNSUPPORTED_VERSION', repoRel: `enc${i}` });
+  reporter.report({ code: 'WRONG_PROJECT', repoRel: 'enc' });
+  expect(shown).toHaveLength(7);
+
+  vi.advanceTimersByTime(ISSUE_QUIET_MS);
+  expect(shown).toHaveLength(9);
+  expect(shown[7]).toMatch(/이 밖에 저장소 쪽 2개: 암호화되지 않은/);
+  expect(shown[8]).toMatch(/이 밖에 저장소 쪽 1개: 이 확장이 모르는/);
+  for (const message of shown.slice(7)) expect(message).not.toContain('enc');
+});
+
+test('issues of the workspace side are counted apart from the repo side of their code, and ten of them are named', () => {
+  vi.useFakeTimers();
+  for (const code of ['IO_ERROR', 'UNSUPPORTED_ENTRY', 'NAME_TOO_LONG', 'INVALID_NAME'] as const) {
+    const shown: string[] = [];
+    const reporter = new IssueReporter((message) => shown.push(message));
+    for (let i = 0; i < 5; i++) reporter.report({ code, repoRel: `enc${i}` });
+    expect(shown, code).toHaveLength(3);
+    for (let i = 0; i < 12; i++) reporter.report({ code, plainRel: `mine${i}` });
+    expect(shown.slice(3).map((message) => /mine\d+(?=:)/.exec(message)?.[0]), code).toEqual(Array.from({ length: 10 }, (_, i) => `mine${i}`));
+
+    vi.advanceTimersByTime(ISSUE_QUIET_MS);
+    expect(shown, code).toHaveLength(15);
+    expect(shown[13]).toMatch(/^SchrodingerBuild: 이 밖에 저장소 쪽 2개: /);
+    expect(shown[14]).toMatch(/^SchrodingerBuild: 이 밖에 작업 공간 쪽 2개: /);
+    for (const message of shown.slice(13)) expect(message).not.toMatch(/enc|mine/);
+    expect(reporter.count).toBe(17);
+  }
+});
+
+test('conflicts and damaged files are shown one by one up to ten, then as one line too', () => {
+  vi.useFakeTimers();
+  for (const code of ['CONFLICT', 'TAMPERED'] as const) {
+    const shown: string[] = [];
+    const reporter = new IssueReporter((message) => shown.push(message));
+    for (let i = 0; i < 12; i++) reporter.report(code === 'CONFLICT' ? { code, plainRel: 'a.go' } : { code, repoRel: `enc${i}` });
+
+    expect(shown, code).toHaveLength(10);
+    vi.advanceTimersByTime(ISSUE_QUIET_MS);
+    expect(shown, code).toHaveLength(11);
+    expect(shown[10]).toContain(code === 'CONFLICT' ? '이 밖에 작업 공간 쪽 2개:' : '이 밖에 저장소 쪽 2개:');
+    expect(reporter.count).toBe(12);
+  }
+});
+
+test('a disposed issue reporter shows no line any more', () => {
+  vi.useFakeTimers();
+  const shown: string[] = [];
+  const reporter = new IssueReporter((message) => shown.push(message));
+  for (let i = 0; i < 5; i++) reporter.report({ code: 'NOT_ENCRYPTED', repoRel: `enc${i}` });
+
+  reporter.dispose();
+  expect(vi.getTimerCount()).toBe(0);
+  reporter.report({ code: 'NOT_ENCRYPTED', repoRel: 'late' });
+  expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(10 * ISSUE_QUIET_MS);
+  expect(shown).toHaveLength(3);
+  expect(reporter.count).toBe(6);
 });
 
 test('a repo file in a newer format asks for an extension update and never names the plaintext path', () => {
@@ -809,6 +920,20 @@ test('fullRescan runs every 120 s while editing and the timers are cleared at st
   expect(shown).not.toContain(LOCKED_MESSAGE);
 });
 
+test('a waiting issue line ends with the session', async () => {
+  vi.useFakeTimers();
+  const { ctl, createEngine, shown } = await fakeController({ now: () => 0 });
+  await ctl.start(startArgs());
+  const { onIssue } = createEngine.mock.calls[0][0];
+  for (let i = 0; i < 5; i++) onIssue({ code: 'NOT_ENCRYPTED', repoRel: `enc${i}` });
+  const before = shown.length;
+
+  await ctl.stop();
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(10 * ISSUE_QUIET_MS);
+  expect(shown).toHaveLength(before);
+});
+
 test('a second start stops the first session and zeroes its keys before loading the new one', async () => {
   const log: string[] = [];
   const { ctl, rings } = await fakeController({ log });
@@ -978,11 +1103,13 @@ function onlyNumbers(value: unknown): boolean {
   return false;
 }
 
-test('the stop drain fits inside the UI 8 s WS.stop limit', () => {
-  // sbuild-ui's WS_STOP_TIMEOUT_MS (end-rules.ts); the workspace tests do not import the UI extension.
-  const UI_WS_STOP_TIMEOUT_MS = 8_000;
+// That it fits inside sbuild-ui's WS.stop limit is in packages/ext-ui/test/constants-agree.test.ts.
+test('the stop drain takes at most 6 s', () => {
   expect(STOP_DRAIN_TIMEOUT_MS).toBe(6_000);
-  expect(STOP_DRAIN_TIMEOUT_MS).toBeLessThan(UI_WS_STOP_TIMEOUT_MS);
+});
+
+test('the lock message says the seconds of the ping deadline', () => {
+  expect(LOCKED_MESSAGE).toContain(` ${PING_DEADLINE_MS / 1000}초 `);
 });
 
 test('takeStartArgs needs ignoredMaxBytes as an integer from 0 to the maximum, zeroing keys otherwise', () => {
