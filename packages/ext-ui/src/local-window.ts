@@ -118,7 +118,7 @@ import { leftoverVerdict } from './leftover.js';
 import { MIN_VSCODE_VERSION, editorTooOldNotice, editorVerdict } from './editor-support.js';
 import { startStateWrites } from './install-attempts.js';
 import { START_IN_PROGRESS_TEXT, cancelSignal, unlessCanceled } from './start-rules.js';
-import { statusText } from './status.js';
+import { statusCommand, statusText } from './status.js';
 import {
   CLONE_FOLDER_TRUSTED_TEXT,
   NEVER_ASK_TRUST,
@@ -456,9 +456,10 @@ export async function activateLocalWindow(ctx: UiContext): Promise<void> {
   await checkLeftoverContainers(ctx, root);
   const protectedRepo = await showDetectNotice(ctx, root);
   if (protectedRepo) {
-    ctx.status.text = statusText({ kind: 'local' });
+    const state = { kind: 'local' } as const;
+    ctx.status.text = statusText(state);
     ctx.status.tooltip = 'SchrodingerBuild: 편집 시작';
-    ctx.status.command = 'sbuild.startEditing';
+    ctx.status.command = statusCommand(state);
     ctx.status.show();
     void warnEditorConfig(ctx, root).catch((err) => ctx.log(`looking for editor configuration failed: ${safeErrorName(err)}`));
   }

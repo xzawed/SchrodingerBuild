@@ -22,6 +22,7 @@ import {
   type RekeyResult,
   type RepoApplyResult,
   type StartResult,
+  parseFlushResult,
 } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import {
@@ -98,10 +99,11 @@ import {
   unrequestableVersions,
   versionsToFetch,
 } from './keys.js';
-import { forwardingEndReason, leftoverNotice, safeErrorName, type EndSessionReason } from './notices.js';
+import { forwardingEndReason, leftoverNotice, safeErrorName, writeOutNotice, type EndSessionReason } from './notices.js';
 import { PING_FAILURES_BEFORE_LOST, PING_MS, PING_TIMEOUT_MS, PingRun } from './ping.js';
 import { RepoApplier, noSessionResult } from './repo-apply.js';
-import { BUTTONS } from './prompt-ids.js';
+import { BUTTONS, type MessageId } from './prompt-ids.js';
+import type { Severity } from './prompts.js';
 import {
   importDoneText,
   parseImportResult,
@@ -118,7 +120,8 @@ import { SESSION_SCAN_TIMEOUT_MS, SessionScan, sessionScanNotice } from './sessi
 import { watchRepo } from './repo-watcher.js';
 import { clearWrites } from './state-batch.js';
 import { activeKey, installAttemptsKey, noticeShownKey, parseActiveRecord, toolsNoticeKey, type ActiveRecord } from './state-keys.js';
-import { statusText } from './status.js';
+import { statusCommand, statusText, type UiState } from './status.js';
+import { WriteOut, stopAction, type WriteOutChoice, type WriteOutView } from './write-out.js';
 
 /** Version of the bundled sbuild-workspace VSIX, set by esbuild.mjs. */
 declare const __SBUILD_WS_VERSION__: string;
@@ -251,6 +254,13 @@ export class ContainerWindow {
   private readonly untitledClosing = new Set<string>();
   private readonly untitledSeen = new UntitledSeen();
   private ending: Promise<void> | undefined;
+  /** A stop that first writes what is left (session-end design 5.2). The session is open, and `ending` not set yet. */
+  private writeOut: WriteOut | undefined;
+  private writing: { left?: number } | undefined;
+  /** How many such phases began: each cut off a rekey or an import that was running. */
+  private writeOuts = 0;
+  /** Notices of what such a phase cut off; shown only if the editing goes on. */
+  private heldNotices: Array<[MessageId, Severity, string]> = [];
   /** Aborted as the session begins to end: a running download stops at once. */
   private readonly endSignal = new AbortController();
   /** Periodic host forwarding cleanups in a row that could not run (`hostForwardCheck`). */
@@ -315,14 +325,68 @@ export class ContainerWindow {
     }
   }
 
+  /** `sbuild.stopEditing`, and `sbuild.logout` in this window. */
   async requestStop(): Promise<void> {
-    if (this.ending !== undefined) return;
-    await this.end('stopped');
+    switch (stopAction({ ending: this.ending !== undefined, writing: this.writeOut !== undefined, ready: this.workspaceReady })) {
+      case 'none':
+        return;
+      case 'ask':
+        return this.writeOut?.askAgain();
+      case 'end':
+        return this.end('stopped');
+      case 'write-out':
+        return this.writeOutAndEnd();
+    }
+  }
+
+  private async writeOutAndEnd(): Promise<void> {
+    const { ctx } = this;
+    const choices = Object.entries(BUTTONS.endWriting) as Array<[WriteOutChoice, string]>;
+    const chosen = (label: string | undefined) => choices.find(([, text]) => text === label)?.[0];
+    const labels = choices.map(([, text]) => text);
+    this.writeOuts++;
+    const writeOut = new WriteOut({
+      save: async () => void (await vscode.commands.executeCommand('workbench.action.files.saveFiles')),
+      flush: async () => parseFlushResult(await vscode.commands.executeCommand<unknown>(WS.flush)),
+      show: (view) => this.showWriting(view),
+      notice: async (view) => {
+        const [id, level] = view.kind === 'stuck' ? (['endWritingStuck', 'warn'] as const) : (['endWriting', 'info'] as const);
+        return chosen(await ctx.prompts.message(id, level, writeOutNotice(view), undefined, ...labels));
+      },
+      pick: async (view) => chosen((await ctx.prompts.pick('endWritingChoice', labels.map((label) => ({ label })), { placeHolder: writeOutNotice(view) }))?.label),
+      log: (line) => ctx.log(line),
+      stopAgain: () => void this.requestStop(),
+    });
+    this.writeOut = writeOut;
+    const end = await writeOut.run();
+    this.writeOut = undefined;
+    this.writing = undefined;
+    const held = this.heldNotices.splice(0);
+    if (this.ending !== undefined) return this.ending;
+    if (end !== 'keep') return this.end('stopped');
+    this.refreshStatus();
+    for (const notice of held) this.tell(...notice);
+  }
+
+  private showWriting(view: WriteOutView): void {
+    this.writing = view.kind === 'quiet' ? undefined : { left: view.left };
+    this.refreshStatus();
+  }
+
+  /** The session ends, or a stop writes what is left first: no rekey or import begins or goes on. */
+  private leaving(): boolean {
+    return this.ending !== undefined || this.writeOut !== undefined;
+  }
+
+  /** Shows a notice of a rekey or an import; during a stop only if the user goes on editing after all. */
+  private tell(id: MessageId, severity: Severity, text: string): void {
+    if (this.writeOut === undefined) void this.ctx.prompts.message(id, severity, text, undefined);
+    else this.heldNotices.push([id, severity, text]);
   }
 
   /** `sbuild.rekey`: rewrites the repository with the active key under the server's lease, then clears the flag. */
   async rekey(): Promise<void> {
-    if (this.rekeying || this.ending !== undefined) return;
+    if (this.rekeying || this.leaving()) return;
     if (!this.workspaceReady) {
       void this.ctx.prompts.message('rekeyNotReady', 'info', 'SchrodingerBuild: 작업 공간 동기화가 시작된 뒤 다시 실행하세요.', undefined);
       return;
@@ -409,6 +473,7 @@ export class ContainerWindow {
   }
 
   end(reason: EndSessionReason): Promise<void> {
+    this.writeOut?.supersede();
     this.ending ??= endSession(
       this.ctx,
       {
@@ -1163,8 +1228,9 @@ export class ContainerWindow {
     const behind = await commitsBehindUpstream(this.record.clonePath, { cwd: join(ctx.ext.globalStorageUri.fsPath, GIT_EMPTY_HOOKS) });
     const { proceed } = BUTTONS.rekeyConfirm;
     const choice = await ctx.prompts.message('rekeyConfirm', 'warn', rekeyConfirmText(this.rekeyRequired, behind), { modal: true }, proceed);
-    if (choice !== proceed || this.ending !== undefined) return;
+    if (choice !== proceed || this.leaving()) return;
 
+    const { writeOuts } = this;
     let lease: RekeyLease;
     try {
       lease = await this.client.acquireRekeyLease(this.token!);
@@ -1172,7 +1238,7 @@ export class ContainerWindow {
       ctx.log(`rekey lease failed: ${failureText(err)}`);
       if (this.ending !== undefined) return;
       if (isApiError(err, 409, 'REKEY_IN_PROGRESS')) {
-        void ctx.prompts.message('rekeyInProgress', 'warn', 'SchrodingerBuild: 다른 멤버가 재암호화 중입니다. 끝난 뒤 git pull 하세요.', undefined);
+        this.tell('rekeyInProgress', 'warn', 'SchrodingerBuild: 다른 멤버가 재암호화 중입니다. 끝난 뒤 git pull 하세요.');
       } else if (isApiError(err, 401)) {
         await this.end(reasonFor401(err));
       } else {
@@ -1183,15 +1249,18 @@ export class ContainerWindow {
     ctx.log(`rekey lease acquired (version ${lease.activeVersion})`);
     let completed = false;
     try {
-      completed = await this.rekeyUnderLease(lease);
+      completed = await this.rekeyUnderLease(lease, writeOuts);
     } finally {
       // Also while ending: only a stop revokes the server session, and a live lease blocks the others until it expires.
       if (!completed) await this.client.releaseRekeyLease(this.token!).catch(() => {});
     }
   }
 
-  /** True only when the server accepted `rekey-complete`, which also released the lease. */
-  private async rekeyUnderLease(lease: RekeyLease): Promise<boolean> {
+  /**
+   * True only when the server accepted `rekey-complete`, which also released the lease. `writeOuts`: the count as the rekey
+   * began; another one now means that a stop cut it off.
+   */
+  private async rekeyUnderLease(lease: RekeyLease, writeOuts: number): Promise<boolean> {
     const { ctx } = this;
     // From here on, not only during WS.rekey: a rotation takes from the lease's time, too.
     const renewal = keepRenewing(rekeyRenewMs(lease.expiresInSec), async () => {
@@ -1202,9 +1271,9 @@ export class ContainerWindow {
     let result: RekeyResult | undefined;
     try {
       // A rotation already in flight may have read the server's keys before this lease; then once more.
-      for (let i = 0; i < 2 && this.activeVersion < lease.activeVersion && this.ending === undefined; i++) await this.rotate();
+      for (let i = 0; i < 2 && this.activeVersion < lease.activeVersion && !this.leaving(); i++) await this.rotate();
       version = this.activeVersion;
-      if (this.ending === undefined && version === lease.activeVersion) result = await this.runRekey();
+      if (!this.leaving() && version === lease.activeVersion) result = await this.runRekey();
     } finally {
       await renewal.stop();
     }
@@ -1213,12 +1282,14 @@ export class ContainerWindow {
       ctx.log(`rekey: window key version ${version} is not the lease version ${lease.activeVersion}`);
       // Above it: the key changed again after the lease was taken.
       if (version > lease.activeVersion) this.rekeyStale();
+      else if (this.writeOuts !== writeOuts) this.rekeyCut();
       else this.rekeyFailed();
       return false;
     }
 
     if (result === undefined) {
-      this.rekeyFailed();
+      if (this.writeOuts !== writeOuts) this.rekeyCut();
+      else this.rekeyFailed();
       return false;
     }
     ctx.log(
@@ -1226,7 +1297,7 @@ export class ContainerWindow {
         ` changed=${result.changed} failed=${result.failed} skipped=${result.skipped} version=${result.version}`,
     );
     if (rekeyVerdict(result, { leaseVersion: lease.activeVersion, destroyed: this.destroyed }) === 'incomplete') {
-      void ctx.prompts.message('rekeyIncomplete', 'warn', rekeyIncompleteText(result, lease.activeVersion), undefined);
+      this.tell('rekeyIncomplete', 'warn', rekeyIncompleteText(result, lease.activeVersion));
       return false;
     }
 
@@ -1239,18 +1310,16 @@ export class ContainerWindow {
         this.rekeyStale();
       } else if (err instanceof NetworkError) {
         // The server may have completed it; the status bar tells.
-        void ctx.prompts.message(
+        this.tell(
           'rekeyFailed',
           'warn',
           "SchrodingerBuild: 재암호화 완료 응답을 받지 못했습니다. 상태 표시줄이 계속 '재암호화 필요'면 다시 실행하세요.",
-          undefined,
         );
       } else if (isApiError(err, 409, 'REKEY_LEASE_REQUIRED')) {
-        void ctx.prompts.message(
+        this.tell(
           'rekeyLeaseLost',
           'warn',
           'SchrodingerBuild: 재암호화 점유가 만료되어 완료를 알리지 못했습니다. 다시 실행하세요.',
-          undefined,
         );
       } else if (isApiError(err, 401)) {
         await this.end(reasonFor401(err));
@@ -1263,7 +1332,7 @@ export class ContainerWindow {
     if (this.ending !== undefined) return true;
     this.rekeyRequired = false;
     this.refreshStatus();
-    void ctx.prompts.message('rekeyDone', 'info', rekeyDoneText(result), undefined);
+    this.tell('rekeyDone', 'info', rekeyDoneText(result));
     return true;
   }
 
@@ -1284,16 +1353,21 @@ export class ContainerWindow {
   }
 
   private rekeyFailed(): void {
-    void this.ctx.prompts.message('rekeyFailed', 'error', 'SchrodingerBuild: 재암호화하지 못했습니다. 출력 창을 확인하세요.', undefined);
+    this.tell('rekeyFailed', 'error', 'SchrodingerBuild: 재암호화하지 못했습니다. 출력 창을 확인하세요.');
+  }
+
+  /** A stop cut it off, and the user went on editing. */
+  private rekeyCut(): void {
+    this.tell('rekeyCut', 'warn', 'SchrodingerBuild: 재암호화가 편집 종료 때문에 중간에 멈췄습니다. 이미 쓴 파일은 온전합니다. 다시 실행하세요.');
   }
 
   private rekeyStale(): void {
-    void this.ctx.prompts.message('rekeyStale', 'warn', 'SchrodingerBuild: 재암호화 중 키가 다시 바뀌었습니다. 다시 실행하세요.', undefined);
+    this.tell('rekeyStale', 'warn', 'SchrodingerBuild: 재암호화 중 키가 다시 바뀌었습니다. 다시 실행하세요.');
   }
 
   /** `WS.importCode` once: the record loses `importPending` first, so a reload never imports again. */
   private async runImport(): Promise<void> {
-    const { ctx, name } = this;
+    const { ctx, name, writeOuts } = this;
     const record: ActiveRecord = { ...this.record };
     delete record.importPending;
     this.record = record;
@@ -1304,6 +1378,7 @@ export class ContainerWindow {
     this.noticesForImportWrite = [];
     await this.ctx.state.write(entries);
     if (this.ending !== undefined) return;
+    if (this.writeOut !== undefined) return this.importCut();
 
     let answer: unknown;
     try {
@@ -1318,32 +1393,40 @@ export class ContainerWindow {
     const result = parseImportResult(answer) ?? { ok: false, reason: 'failed' };
     if (result.ok) {
       ctx.log(`import files=${result.files} bytes=${result.bytes} ignored=${result.ignored} skipped=${result.skipped} issues=${result.issues}`);
-      void ctx.prompts.message('importDone', 'info', importDoneText(result), undefined);
+      this.tell('importDone', 'info', importDoneText(result));
       return;
     }
     ctx.log(`import failed: ${result.reason}`);
-    if (result.reason === 'not-empty') {
-      void ctx.prompts.message(
+    if (result.reason === 'failed' && this.writeOuts !== writeOuts) {
+      this.importCut();
+    } else if (result.reason === 'not-empty') {
+      this.tell(
         'importNotEmpty',
         'error',
         'SchrodingerBuild: 저장소나 작업 공간이 비어 있지 않아 아무것도 가져오지 않았습니다. 비어 있는 새 저장소에서 다시 하세요.',
-        undefined,
       );
     } else if (result.reason === 'too-large') {
-      void ctx.prompts.message(
+      this.tell(
         'importTooLarge',
         'error',
         'SchrodingerBuild: 가져올 코드가 상한(1 GiB, 파일 10만 개)을 넘어 아무것도 가져오지 않았습니다. .gitignore로 빌드 결과물 등을 빼고 다시 하세요.',
-        undefined,
       );
     } else {
-      void ctx.prompts.message(
+      this.tell(
         'importFailed',
         'error',
         'SchrodingerBuild: 기존 코드를 가져오지 못했습니다. 일부만 들어갔을 수 있으니 클론의 새 파일과 출력 창을 확인하세요.',
-        undefined,
       );
     }
+  }
+
+  /** A stop cut the import off, or came before it. The record asks for it no more, and the repository is not empty any more. */
+  private importCut(): void {
+    this.tell(
+      'importCut',
+      'warn',
+      'SchrodingerBuild: 기존 코드 가져오기가 편집 종료 때문에 중간에 멈췄습니다. 이어서 할 수 없습니다. 비어 있는 새 저장소에서 다시 가져오세요.',
+    );
   }
 
   // ---- loops ---------------------------------------------------------------------------------
@@ -1573,16 +1656,17 @@ export class ContainerWindow {
 
   private showStatus(remainingSec: number): void {
     const { status } = this.ctx;
-    status.text = statusText({
+    const state: UiState = {
       kind: 'editing',
       remainingSec,
       connected: this.connected,
       failingForSec: this.failingForSec,
       rekeyRequired: this.rekeyRequired,
-    });
-    // While a rekey is needed the item starts it; stopping stays in the command palette.
-    status.tooltip = this.rekeyRequired ? 'SchrodingerBuild: 저장소 재암호화' : 'SchrodingerBuild: 편집 종료';
-    status.command = this.rekeyRequired ? 'sbuild.rekey' : 'sbuild.stopEditing';
+      ...(this.writing === undefined ? {} : { writing: this.writing }),
+    };
+    status.text = statusText(state);
+    status.command = statusCommand(state);
+    status.tooltip = status.command === 'sbuild.rekey' ? 'SchrodingerBuild: 저장소 재암호화' : 'SchrodingerBuild: 편집 종료';
     status.show();
   }
 

@@ -11,6 +11,7 @@ export const WS = {
   // ({ repoRels: string[] }) => void: repo-relative paths with `/` separators; '' means the whole repo.
   repoChanged: 'sbuild.ws.repoChanged',
   stop: 'sbuild.ws.stop', // () => StopResult: what the clone did not get is a draft then, and the keys are gone
+  flush: 'sbuild.ws.flush', // () => FlushResult: writes what the clone does not have yet; the session stays open
   rekey: 'sbuild.ws.rekey', // () => RekeyResult
   importCode: 'sbuild.ws.importCode', // () => ImportCodeResult
   gitState: 'sbuild.ws.gitState', // (GitStateArgs) => void
@@ -163,9 +164,12 @@ export {
   END_SIGNAL_CHECK_MS,
   END_SIGNAL_LATE_MAX_MS,
   END_STEP,
+  FLUSH_MS,
+  type FlushResult,
   NO_HOST_STEP,
   type StopResult,
   isEndSignalName,
+  parseFlushResult,
   parseStopResult,
 } from './end.js';
 export { noticeText } from './notice-text.js';

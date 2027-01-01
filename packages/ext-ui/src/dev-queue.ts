@@ -12,10 +12,12 @@ import {
   isEncryptedName,
   parseRepoApplyResult,
 } from '@sbuild/ext-protocol';
+import { isWriteOutChoice } from './dev-end.js';
 import { DEV_TARGET_STOP_IDS, type StopTextId } from './dev-target-notices.js';
 import { withoutGitPointers } from './host-git.js';
 import { BUTTONS, INPUT_IDS, MESSAGE_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId, type MessageId } from './prompt-ids.js';
 import { activeKey, detectNoticeKey, installAttemptsKey, noticeCountsKey, noticeKey } from './state-keys.js';
+import type { WriteOutChoice } from './write-out.js';
 
 // ---- globalState / SecretStorage keys of the harness (never secrets, except the documented canary) ----
 
@@ -750,7 +752,11 @@ export type Step = Common &
         /** M13: the stop this start shows. Its answer (`open` or not) decides whether the window switches. */
         expectStop?: StopTextId;
       }
-    | { step: 'stopEditing'; switchTimeoutMs?: number }
+    /**
+     * `again`: so long after the command, the command once more, and that choice in the pick it opens. `expectKept`: the
+     * user goes on editing (`keep`), so the window stays and the session must still be there.
+     */
+    | { step: 'stopEditing'; switchTimeoutMs?: number; expectKept?: true; again?: { afterMs: number; choice: WriteOutChoice } }
     | { step: 'wait'; ms: number }
     | { step: 'mark'; label: string }
     | { step: 'writeFile'; path: string; content: string }
@@ -875,6 +881,8 @@ export type Step = Common &
     | { step: 'portCheck'; port: number; timeoutMs: number; expectBody?: string }
     /** `df -B1 --output=size /workspace` in this window's container equals `expect`. */
     | { step: 'workspaceBytes'; expect: number }
+    /** How many files below the workspace folder `dir` hold `text` (counted in the container, without the editor). */
+    | { step: 'countText'; dir: string; text: string; expect?: number }
     | { step: 'probe' }
     | { step: 'waitFor'; condition: Condition; timeoutMs: number; pollMs?: number }
     // ---- M4 (design chapter 8) ----
@@ -1177,6 +1185,8 @@ function answers(v: unknown, at: string, onlyButtons: boolean): Record<string, s
       throw new QueueError(where);
     } else if (id === 'devImage') {
       if (!isDevImage(value)) throw new QueueError(where);
+    } else if (id === 'endWritingChoice') {
+      if (!isWriteOutChoice(value)) throw new QueueError(where);
     } else if (id === 'server') {
       if (!isUrlish(value)) throw new QueueError(where);
     } else if (id === 'projectId') {
@@ -1528,9 +1538,23 @@ function parseStep(v: unknown, at: string): Step {
         switchTimeoutMs: switchTimeoutMs(),
         expectStop: optStr(v, 'expectStop', at, (x) => (EXPECTED_STOP_IDS as readonly string[]).includes(x)) as StopTextId | undefined,
       });
-    case 'stopEditing':
-      keys('switchTimeoutMs');
-      return drop({ ...common, step: 'stopEditing', switchTimeoutMs: switchTimeoutMs() });
+    case 'stopEditing': {
+      const expectKept = optTrue(v, 'expectKept', at);
+      // A session that goes on switches no window to wait for.
+      keys(...(expectKept ? [] : ['switchTimeoutMs']), 'expectKept', 'again');
+      // A session that ended after all leaves no container window for the steps after it.
+      if (expectKept && common.continueOnFail === true) throw new QueueError(`${at}.continueOnFail`);
+      let again: { afterMs: number; choice: WriteOutChoice } | undefined;
+      if (v.again !== undefined) {
+        const where = `${at}.again`;
+        if (!isObj(v.again)) throw new QueueError(where);
+        allowKeys(v.again, where, ['afterMs', 'choice']);
+        const { choice } = v.again;
+        if (!isWriteOutChoice(choice) || (choice === 'keep') !== (expectKept === true)) throw new QueueError(`${where}.choice`);
+        again = { afterMs: int(v.again, 'afterMs', where, 0, MAX_MS), choice };
+      }
+      return drop({ ...common, step: 'stopEditing', switchTimeoutMs: switchTimeoutMs(), expectKept, again });
+    }
     case 'wait':
       keys('ms');
       return { ...common, step: 'wait', ms: int(v, 'ms', at, 0, MAX_MS) };
@@ -1725,6 +1749,15 @@ function parseStep(v: unknown, at: string): Step {
     case 'workspaceBytes':
       keys('expect');
       return { ...common, step: 'workspaceBytes', expect: int(v, 'expect', at, 1, Number.MAX_SAFE_INTEGER) };
+    case 'countText':
+      keys('dir', 'text', 'expect');
+      return drop({
+        ...common,
+        step: 'countText',
+        dir: str(v, 'dir', at, isSafeRelPath),
+        text: str(v, 'text', at, (x) => /^[ -~]{1,200}$/.test(x)),
+        expect: optInt(v, 'expect', at, 0, 1_000_000),
+      });
     case 'command':
       keys('id', 'account');
       // `switchesWindow` knows the reload of a container window only.
@@ -2153,6 +2186,9 @@ export const BUILTIN_DEFAULTS: Readonly<Record<ButtonPromptId, string>> = {
   cloneEditorConfig: 'dismiss',
   leftoverContainer: 'dismiss',
   stopLiveConfirm: 'dismiss',
+  // The stop goes on writing and ends by itself, or once it is stuck: nobody is there to fix a file.
+  endWriting: 'dismiss',
+  endWritingStuck: 'now',
   connected: 'dismiss',
   // The driver made the clone and named its server; without this every first login of a profile would wait for a person.
   serverConfirm: 'proceed',
@@ -2185,6 +2221,8 @@ export function stepAnswers(step: Step): Record<string, string> {
   } else if (step.step === 'startEditing') {
     if (step.server !== undefined) out.server = step.server;
     if (step.devImage !== undefined) out.devImage = step.devImage;
+  } else if (step.step === 'stopEditing' && step.again !== undefined) {
+    out.endWritingChoice = step.again.choice;
   }
   return { ...out, ...step.answers };
 }
@@ -2213,15 +2251,21 @@ export function expectedStopOpens(step: Step, defaults: Readonly<Record<string, 
 /**
  * Whether a step replaces this window, so the harness records it as pending before running it and the next window
  * resumes after it. A start opens the container window, unless its expected stop is dismissed (M13); so does the start
- * without the target (M13 design 5.10). A stop opens the local window.
+ * without the target (M13 design 5.10). A stop opens the local window, unless the user goes on editing (`expectKept`).
  */
 export function switchesWindow(step: Step, window: WindowKind | 'other', defaults: Readonly<Record<string, string>>): boolean {
   if (step.step === 'startEditing') return window === 'local' && expectedStopOpens(step, defaults) !== false;
   if (step.step === 'command' && step.id === 'sbuild.startEditingWithoutTarget') return window === 'local';
   // The same session goes on in the window that comes back: a new engine in the same container.
   if (step.step === 'command' && step.id === 'workbench.action.reloadWindow') return window === 'container';
+  if (step.step === 'stopEditing' && step.expectKept === true) return false;
   if (step.step === 'stopEditing' || step.step === 'endNow') return window === 'container';
   return false;
+}
+
+/** Whether a stop should leave this window as it is. Recorded as pending too: a window that resumes it tells that it did not. */
+export function keepsWindow(step: Step, window: WindowKind | 'other'): boolean {
+  return step.step === 'stopEditing' && step.expectKept === true && window === 'container';
 }
 
 /**

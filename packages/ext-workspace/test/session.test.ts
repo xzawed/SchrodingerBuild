@@ -11,6 +11,7 @@ import {
   END_SIGNAL_CHECK_MS,
   END_SIGNAL_LATE_MAX_MS,
   END_STEP,
+  FLUSH_MS,
   MAX_DESTROYED_VERSIONS,
   MAX_IGNORED_MAX_BYTES,
   MAX_PROJECT_CONFIG_BYTES,
@@ -2443,6 +2444,180 @@ test('rekey runs outside the serial chain: stop does not wait for it, but interr
   expect(engines[0].interruptLong).toHaveBeenCalledTimes(1);
   expect(engines[0].dispose).toHaveBeenCalledTimes(1);
   expect(isZero(rings[0].get(1)!)).toBe(true);
+});
+
+// Session-end design 5.2: a stop the user asked for first writes what is left, with the session open.
+describe('WS.flush', () => {
+  const found = (files: string[], deleted: string[] = [], complete = true): Unwritten => ({
+    files: files.map((plainRel) => ({ plainRel, mtimeMs: 1 })),
+    deleted,
+    complete,
+  });
+  const answers = (...all: Unwritten[]) => (engine: ReturnType<typeof fakeEngine>) =>
+    void engine.flushWorkspace.mockImplementation(async () => ({ ...(all.length > 1 ? all.shift()! : all[0]) }));
+
+  test('keeps the session open and answers a count only', async () => {
+    const { ctl, engines, rings } = await fakeController({ setup: answers(found(['src/secret.ts', 'b.txt'], ['gone.txt'])) });
+    await ctl.start(startArgs());
+    expect(await ctl.flush()).toEqual({ left: 3 });
+    // No `last`: the engine goes on, and what it cut off may run again.
+    expect(engines[0].flushWorkspace.mock.calls).toEqual([[{ timeoutMs: FLUSH_MS }]]);
+    expect(engines[0].interruptLong).not.toHaveBeenCalled();
+    expect(engines[0].dispose).not.toHaveBeenCalled();
+    expect((await ctl.ping()).engineStopped).toBe(false);
+    expect(isZero(rings[0].get(1)!)).toBe(false);
+  });
+
+  test('a count that is not complete is not known', async () => {
+    const { ctl } = await fakeController({ setup: answers(found(['a.txt'], [], false)) });
+    await ctl.start(startArgs());
+    expect(await ctl.flush()).toEqual({});
+  });
+
+  test('needs a session that has started, and touches no key without one', async () => {
+    let loaded!: (value: { files: number }) => void;
+    const load = new Promise<{ files: number }>((resolve) => (loaded = resolve));
+    const { ctl, engines, rings } = await fakeController({ setup: (engine) => void engine.initialLoad.mockImplementation(() => load) });
+    await expect(ctl.flush()).rejects.toThrow('no editing session');
+    // Also while it starts: what is not loaded yet would count as written.
+    const starting = ctl.start(startArgs());
+    await vi.waitFor(() => expect(engines[0]?.initialLoad).toHaveBeenCalled());
+    await expect(ctl.flush()).rejects.toThrow('no editing session');
+    expect(engines[0].flushWorkspace).not.toHaveBeenCalled();
+    loaded({ files: 0 });
+    await starting;
+    await ctl.stop();
+    engines[0].flushWorkspace.mockClear();
+    await expect(ctl.flush()).rejects.toThrow('no editing session');
+    expect(engines[0].flushWorkspace).not.toHaveBeenCalled();
+    expect(isZero(rings[0].nameKey)).toBe(true);
+  });
+
+  test('WS.stop during one does not wait for it, and its late answer names nothing', async () => {
+    let answer!: (found: Unwritten) => void;
+    const { ctl, engines, shown } = await fakeController({
+      setup: (engine) => void engine.flushWorkspace.mockImplementationOnce(async () => found(['a.txt'])).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve))),
+    });
+    await ctl.start(startArgs());
+    await ctl.flush();
+    const flushing = ctl.flush();
+    flushing.catch(() => {});
+    await ctl.stop();
+    expect(engines[0].dispose).toHaveBeenCalledTimes(1);
+    answer(found(['a.txt']));
+    await expect(flushing).rejects.toThrow('no editing session');
+    expect(shown).toEqual([]);
+  });
+
+  test('what was left twice with nothing written in between is named in this window, and once', async () => {
+    const names = Array.from({ length: 12 }, (_, i) => `f${i}.txt`);
+    const { ctl, shown } = await fakeController({
+      setup: answers(
+        found(['a.txt', 'b.txt']),
+        found(['b.txt']), // a.txt was written: the other one only waits
+        found(['b.txt'], [], false),
+        found(['b.txt', 'new.txt'], ['gone.txt']),
+        found(['b.txt', 'new.txt'], ['gone.txt']),
+        found(['b.txt'], ['gone.txt']),
+        found(['b.txt'], ['gone.txt']),
+        found(names),
+        found(names),
+      ),
+    });
+    await ctl.start(startArgs());
+    const flushes = async (n: number) => {
+      const before = shown.length;
+      for (let i = 0; i < n; i++) expect(onlyNumbers(await ctl.flush())).toBe(true);
+      return shown.slice(before);
+    };
+    expect(await flushes(3)).toEqual([]);
+    const [first, ...more] = await flushes(1);
+    expect(more).toEqual([]);
+    expect(first).toContain('b.txt');
+    expect(first).not.toContain('new.txt');
+    const [second] = await flushes(1);
+    for (const name of ['b.txt', 'new.txt', 'gone.txt']) expect(second).toContain(name);
+    // Fewer, and none of them new: said already.
+    expect(await flushes(2)).toEqual([]);
+    const [listed] = await flushes(2);
+    expect(listed).toContain('f9.txt');
+    expect(listed).not.toContain('f10.txt');
+    expect(listed).toContain('외 2개');
+  });
+
+  test('a name is said again once its file was written and then got stuck again, and in the next session', async () => {
+    const { ctl, shown } = await fakeController({ setup: answers(found(['a.txt']), found(['a.txt']), found([]), found(['a.txt'])) });
+    await ctl.start(startArgs());
+    const said = [];
+    for (let i = 0; i < 6; i++) {
+      await ctl.flush();
+      said.push(shown.length);
+    }
+    expect(said).toEqual([0, 1, 1, 1, 2, 2]);
+
+    await ctl.stop();
+    await ctl.start(startArgs());
+    for (let i = 0; i < 2; i++) await ctl.flush();
+    expect(shown).toHaveLength(3);
+  });
+
+  test('two calls that share one answer of the engine are one answer: nothing is named yet', async () => {
+    const { ctl, engines, shown } = await fakeController();
+    await ctl.start(startArgs());
+    const shared = Promise.resolve(found(['a.txt']));
+    engines[0].flushWorkspace.mockImplementation(() => shared);
+    expect(await Promise.all([ctl.flush(), ctl.flush()])).toEqual([{ left: 1 }, { left: 1 }]);
+    expect(shown).toEqual([]);
+    engines[0].flushWorkspace.mockImplementation(async () => found(['a.txt']));
+    await ctl.flush();
+    expect(shown).toHaveLength(1);
+  });
+
+  test('the first answer of a session names nothing: what the last one left was another\'s', async () => {
+    const { ctl, shown } = await fakeController({ setup: answers(found(['a.txt'])) });
+    await ctl.start(startArgs());
+    await ctl.flush();
+    await ctl.stop();
+    await ctl.start(startArgs());
+    await ctl.flush();
+    expect(shown).toEqual([]);
+  });
+
+  test('a real engine: two at once give one answer, a rekey is cut off, and the next one runs to its end', async () => {
+    const { session, putClone, writer } = await realClone();
+    // More than one batch: the cut is between two files.
+    for (let i = 0; i < REPO_BATCH_OPS + 6; i++) await putClone(`f${i}.txt`, 'old');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let asked = 0;
+    const { ctl, ws } = await session({ writer: writer(async () => (asked++ === 0 ? gate.then(() => undefined) : undefined)) });
+    await ctl.start(
+      encodeStartArgs({
+        projectId: PROJECT,
+        nameKey: new Uint8Array(32).fill(1),
+        activeVersion: 2,
+        keys: [1, 2].map((version) => ({ version, key: new Uint8Array(32).fill(version + 1) })),
+        ignoredMaxBytes: 0,
+        destroyedVersions: [],
+        endSignal: SIGNAL,
+      }),
+    );
+    const rekeying = ctl.rekey();
+    rekeying.catch(() => {});
+    await vi.waitFor(() => expect(asked).toBe(1));
+    await writeFile(join(ws, 'typed.txt'), 'typed');
+    const flushing = Promise.all([ctl.flush(), ctl.flush()]);
+    release();
+    await expect(rekeying).rejects.toThrow(LongJobInterruptedError);
+    expect(await flushing).toEqual([{ left: 0 }, { left: 0 }]);
+    expect(existsSync(ws)).toBe(true);
+    const again = await ctl.rekey();
+    expect(again).toMatchObject({ version: 2, failed: 0, skipped: 0 });
+    expect(again.rewritten).toBeGreaterThan(0);
+    // With a.txt and typed.txt.
+    expect(again.current + again.rewritten).toBe(REPO_BATCH_OPS + 8);
+    await ctl.stop();
+  });
 });
 
 test('the lock interrupts a running rekey and zeroes the keys', async () => {

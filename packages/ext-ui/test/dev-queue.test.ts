@@ -82,6 +82,7 @@ import {
   excludedBy,
   expectedStopOpens,
   startStepResult,
+  keepsWindow,
   switchesWindow,
 } from '../src/dev-queue.js';
 import { BUTTONS, MESSAGE_IDS, PICK_FOLDER_IDS, isButtonPrompt } from '../src/prompt-ids.js';
@@ -512,6 +513,9 @@ describe('prompt answers', () => {
       if (isButtonPrompt(id)) expect(isChoice(id, choice)).toBe(true);
     }
     for (const id of Object.keys(BUTTONS)) expect((MESSAGE_IDS as readonly string[]).includes(id)).toBe(true);
+    // A run without a person goes on writing, but does not stand still until the session expires.
+    expect(BUILTIN_DEFAULTS).toMatchObject({ endWriting: 'dismiss', endWritingStuck: 'now' });
+    for (const id of ['endWriting', 'endWritingStuck'] as const) expect(Object.keys(BUTTONS[id]).sort()).toEqual(['keep', 'now']);
     // A measurement logs in to the server its queue names, without a person at the first login of a profile.
     expect(BUILTIN_DEFAULTS.serverConfirm).toBe('proceed');
     // A measurement never turns workspace trust on or confirms a plaintext file without being told to.
@@ -1032,6 +1036,7 @@ describe('M3-B queue templates', () => {
 
   it('there are templates', () => {
     expect(files.length).toBeGreaterThanOrEqual(6);
+    for (const name of ['e1', 'e2', 'e3', 'e4', 'e4-large']) expect(files).toContain(`queue-se-${name}.json`);
   });
   for (const f of files) {
     it(`${f} parses`, () => {
@@ -1039,6 +1044,26 @@ describe('M3-B queue templates', () => {
       expect(q.steps.length).toBeGreaterThan(0);
     });
   }
+});
+
+// Session end Task 12 runs E1 and E4 with the build before Task 2 as well, whose harness knows none of Task 11's steps.
+describe('session end queues', () => {
+  const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b');
+  const steps = (name: string) => (JSON.parse(readFileSync(join(dir, `queue-se-${name}.json`), 'utf8')) as { steps: Record<string, unknown>[] }).steps;
+  for (const name of ['e1', 'e4', 'e4-large']) {
+    it(`${name} uses only what an older build's harness reads`, () => {
+      for (const s of steps(name)) {
+        expect(s.step).not.toBe('countText');
+        expect(Object.keys(s)).not.toContain('again');
+        expect(Object.keys(s)).not.toContain('expectKept');
+      }
+    });
+  }
+  it('e3 waits for its end in whichever window is there', () => {
+    const wait = steps('e3').find((s) => (s.condition as { kind?: string } | undefined)?.kind === 'messageShown');
+    expect(wait).toMatchObject({ condition: { id: 'endNotice.revoked' } });
+    expect(wait).not.toHaveProperty('window');
+  });
 });
 
 // Phase-1 verdict (W9.2): condition 4 (a) is go-to-definition and error display in both editors for every language.
@@ -3681,6 +3706,72 @@ describe('M13 expected stops', () => {
     expect(switchesWindow(one({ step: 'stopEditing' }), 'local', {})).toBe(false);
     expect(switchesWindow(one({ step: 'endNow', reason: 'revoked' }), 'container', {})).toBe(true);
     expect(switchesWindow(one({ step: 'mark', label: 'x' }), 'local', {})).toBe(false);
+  });
+
+  describe('stopEditing that is answered, asked again or given up (session end Task 11)', () => {
+    const queue = (step: Record<string, unknown>) => parseQueue({ runId: 'se-x', steps: [{ step: 'stopEditing', ...step }] }).steps[0]!;
+    const bad = (step: Record<string, unknown>) => {
+      try {
+        queue(step);
+      } catch (err) {
+        return (err as QueueError).message;
+      }
+      return undefined;
+    };
+
+    it('expectKept: the session goes on in this window, so nothing switches', () => {
+      const kept = queue({ expectKept: true, answers: { endWriting: 'keep' } });
+      expect(kept).toEqual({ step: 'stopEditing', expectKept: true, answers: { endWriting: 'keep' } });
+      expect(switchesWindow(kept, 'container', {})).toBe(false);
+      expect(switchesWindow(queue({}), 'container', {})).toBe(true);
+      expect(bad({ expectKept: false })).toContain('steps.0.expectKept');
+    });
+
+    it('expectKept with switchTimeoutMs is an error', () => {
+      expect(bad({ expectKept: true, switchTimeoutMs: 60_000 })).toContain('steps.0.switchTimeoutMs');
+    });
+
+    it('expectKept with continueOnFail is an error: a session that ended leaves no window for the steps after it', () => {
+      expect(bad({ expectKept: true, continueOnFail: true })).toContain('steps.0.continueOnFail');
+      expect(queue({ continueOnFail: true })).toMatchObject({ continueOnFail: true });
+    });
+
+    it('a stop of a container window that should keep it is noted, so that the next window can tell that it did not', () => {
+      expect(keepsWindow(queue({ expectKept: true }), 'container')).toBe(true);
+      expect(keepsWindow(queue({ expectKept: true }), 'local')).toBe(false);
+      expect(keepsWindow(queue({}), 'container')).toBe(false);
+    });
+
+    it('again: the command once more in the middle of the step, and its choice', () => {
+      const now = queue({ again: { afterMs: 5_000, choice: 'now' }, switchTimeoutMs: 60_000 });
+      expect(now).toEqual({ step: 'stopEditing', again: { afterMs: 5_000, choice: 'now' }, switchTimeoutMs: 60_000 });
+      expect(stepAnswers(now)).toEqual({ endWritingChoice: 'now' });
+      expect(stepAnswers(queue({}))).toEqual({});
+      expect(bad({ again: { afterMs: 5_000 } })).toContain('steps.0.again.choice');
+      expect(bad({ again: { afterMs: 5_000, choice: 'dismiss' } })).toContain('steps.0.again.choice');
+      expect(bad({ again: { choice: 'now' } })).toContain('steps.0.again.afterMs');
+      expect(bad({ again: { afterMs: 5_000, choice: 'now', more: 1 } })).toContain('steps.0.again');
+    });
+
+    it('a choice that does not fit what the step expects is an error: it would only fail at the timeout', () => {
+      expect(queue({ expectKept: true, again: { afterMs: 0, choice: 'keep' } })).toMatchObject({ expectKept: true });
+      expect(bad({ again: { afterMs: 0, choice: 'keep' } })).toContain('steps.0.again.choice');
+      expect(bad({ expectKept: true, again: { afterMs: 0, choice: 'now' } })).toContain('steps.0.again.choice');
+    });
+
+    it('an answer to the pick is one of the two button ids', () => {
+      expect(queue({ answers: { endWritingChoice: 'now' } })).toMatchObject({ answers: { endWritingChoice: 'now' } });
+      expect(bad({ answers: { endWritingChoice: '지금 끝내기' } })).toContain('steps.0.answers.endWritingChoice');
+    });
+  });
+
+  it('countText: how many files below a folder hold a text', () => {
+    const one = (step: Record<string, unknown>) => parseQueue({ runId: 'se-x', steps: [{ step: 'countText', ...step }] }).steps[0];
+    expect(one({ dir: 'se', text: 'e2 round 1' })).toEqual({ step: 'countText', dir: 'se', text: 'e2 round 1' });
+    expect(one({ dir: 'se', text: 'x', expect: 1000 })).toEqual({ step: 'countText', dir: 'se', text: 'x', expect: 1000 });
+    for (const wrong of [{ dir: '../se', text: 'x' }, { dir: 'se', text: '' }, { dir: 'se', text: 'a\nb' }, { dir: 'se', text: 'x', expect: -1 }, { dir: 'se' }]) {
+      expect(() => one(wrong), JSON.stringify(wrong)).toThrow(QueueError);
+    }
   });
 
   it('a queue can reload the container window and goes on in the new one', () => {

@@ -175,7 +175,7 @@ canary 이름·내용과 그 해시는 JSONL 로그와 출력 채널에 남지 �
 
 ## 알려진 제약
 
-- 측정하는 편집기 창을 최소화하지 않는다. 최소화하면 1–2분 뒤부터 명령이 30–60초에 한 번씩만 지나가, 핑이 실패하고 단계가 몇 분씩 늦어진다. 다른 창에 가려지는 것은 괜찮다. 응답 없음이나 핑 실패가 나온 회차에서는 창이 최소화됐었는지 함께 적는다.
+- 측정하는 편집기 창을 최소화하지 않는다(세션 끝 실측 E3만 일부러 한다. 아래 "세션 끝 실측"). 최소화하면 1–2분 뒤부터 명령이 30–60초에 한 번씩만 지나가, 핑이 실패하고 단계가 몇 분씩 늦어진다. 다른 창에 가려지는 것은 괜찮다. 응답 없음이나 핑 실패가 나온 회차에서는 창이 최소화됐었는지 함께 적는다.
 - Cursor는 확장이 실행한 `workbench.action.closeWindow`로 창을 닫지 않는다(Task 5 Step 6 실측). 창 닫기가 필요한 측정은 격리 인스턴스의 창에만 `WM_CLOSE`(제목 표시줄 X와 같다)를 보낸다. 대상은 명령줄에 격리 `--user-data-dir`가 든 `Cursor.exe` 프로세스로 고른다.
 - 강제 종료(M6)도 같은 방법으로 고른 격리 인스턴스의 프로세스 트리만 대상으로 한다.
 - 격리 프로필도 사용자 홈의 `~\.cursor` MCP 설정은 함께 읽는다.
@@ -797,6 +797,30 @@ node scripts/e2e/m3b.mjs agent-host-watch --clone "$env:TEMP\sbuild-e2e\m3b\clon
 - 사본의 수와 `treeDigest`는 큐가 판정하지 않는다. `conflictCopies`는 수와 해시를, `treeDigest`는 값을 로그에 적기만 하고 늘 통과한다. 드라이버가 통과로 끝나도 표의 사본 수와 두 `treeDigest`가 같은지는 로그에서 본다. `queue-reattach.json`은 앞 큐가 남긴 `r/a`, `r/d.txt`의 해시도 본다.
 - 밖에서 고친 때가 새 엔진이 뜨기 전인지는 로그의 `workspaceStarted` 시각과 견준다. 뒤였으면 그 회차는 버린다.
 - `editUnsaved`의 내용은 1초 뒤 자동 저장으로 클론에 들어간다. 한도까지 채우는 회차에서 임시본 수가 0이면 정상이다.
+
+## 세션 끝 실측
+
+세션 끝 설계(`docs/superpowers/specs/2026-12-27-session-end-sync-design.md`) 8장의 E1–E4다. 로컬 서버(`onprem.mjs up`), 빈 클론 하나, 격리 프로필이 있으면 된다. 큐는 모자란 파일을 스스로 만들므로 같은 클론에서 이어 돌려도 된다. 통과 기준은 계획의 Task 12에 있다.
+
+| 큐 | 하는 일 | 사람이나 드라이버가 할 일 |
+|---|---|---|
+| `queue-se-e1.json` | 파일 3,000개. `writeFile` 직후 끝내고 다시 시작해 그 내용이 있는지 본다. 세 번 | 없음. 옛 판에서도 돈다 |
+| `queue-se-e2.json` | 1,000개를 바꾸고 끝내기: 답 없이, `지금 끝내기`, 4초 뒤 명령을 다시 불러 `지금 끝내기`, `편집 계속` | 없음. 알림이 뜨기 전에 다 쓰면 1,000을 늘린 사본으로 돌린다 |
+| `queue-se-e3.json` | 최소화한 창에서 300개를 바꾸고 폐기. 270개는 한 번, 30개는 10초마다 시각과 함께 다시 쓴다 | `minimize-window --after-mark e3-minimize`, `e3-revoke` 뒤에 `onprem.mjs admin disable dev1`, `e3-restore` 뒤 90초 안에 `restore-window`와 `admin enable dev1`, `e3-read-beats` 뒤 60초 안에 30개의 시각을 `docker exec`로 읽는다. 큐는 그 시각을 보지 않는다. 시각에 10초를 더한 것이 `ending the editing session` 줄보다 뒤인지 사람이 견준다 |
+| `queue-se-e4.json` | 3,000개 클론에서 바꾼 것 없이 끝내기 열 번 | 없음. 옛 판에서도 돈다 |
+| `queue-se-e4-large.json` | 50,000개 클론에서 세 번. 처음 만드는 데 오래 걸린다 | 없음 |
+
+- E1과 E4의 큐에는 옛 판의 하네스가 모르는 단계를 넣지 않는다(시험이 본다). 옛 판은 Task 2 직전 커밋의 worktree에서 만든 VSIX다.
+- E3은 `--keep-behind`로 띄우지 않는다. 창 감시가 최소화한 창을 되돌린다.
+
+| 단계나 기록 | 뜻 | 로그에 남는 것 |
+|---|---|---|
+| `stopEditing {expectKept: true}` | `편집 계속`을 고르는 끝내기다. 창이 바뀌지 않고 세션 기록이 남아야 통과다. 알림이 뜨기 전에 다 써서 그대로 끝나면 로컬 창이 실패로 적고 큐를 끝낸다. `switchTimeoutMs`, `continueOnFail`과 함께 쓰지 못한다 | 실패면 `Stopped` |
+| `stopEditing {again: {afterMs, choice}}` | `afterMs` 뒤에 끝내기 명령을 다시 불러, 그때 뜨는 고르기에서 `now`나 `keep`을 고른다. 그 전에 다 썼으면 아무 일도 없다 | `prompt` 기록의 `endWritingChoice` |
+| `countText {dir, text, expect?}` | 작업 공간의 그 폴더 아래에서 글이 든 파일을 컨테이너 안의 `grep`으로 센다. `expect`가 있으면 같아야 통과다 | `files` |
+| 기록 `writeOut` | 끝내는 동안 상태 표시줄이 바뀔 때마다 하나. 막혔는지는 여기에 없고 알림 `endWritingStuck`으로 본다 | `kind`(`writing`·`quiet`), `left`(모르면 `null`), `atMs`(명령부터) |
+| 끝 안내의 `prompt` 기록 | `endNotice.*`와 `sessionEndedAlone`이 마지막 변경을 어떻게 말하는지 | `kept`, `lost`, `unconfirmed` |
+| `hostFiles {dir: "outbox"}` | 끝내기 신호 폴더의 수를 더한다(`nonFiles`에도 든다) | `signal` |
 
 ## 정리
 

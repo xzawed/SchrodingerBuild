@@ -1,4 +1,5 @@
 import { createCipheriv, createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
+import { zeroize } from './aead.js';
 import { DecryptionError } from './errors.js';
 import { normalizeRelPath } from './paths.js';
 
@@ -160,43 +161,95 @@ function checkDecryptedName(nameBytes: Buffer, parentPath: string): string {
   return name;
 }
 
+/**
+ * The name rules above with one name key. It holds the two keys derived from it, so a path or a whole repository derives
+ * them once. They outlive the name key: whoever makes a cipher must `dispose` it with that key.
+ */
+export class NameCipher {
+  readonly #macKey: Buffer;
+  readonly #encKey: Buffer;
+  #disposed = false;
+
+  constructor(nameKey: Buffer) {
+    const { macKey, encKey } = deriveKeys(nameKey);
+    this.#macKey = macKey;
+    this.#encKey = encKey;
+  }
+
+  encryptName(parentPath: string, name: string): string {
+    this.#assertLive();
+    const nameBytes = validateName(name, parentPath);
+    const iv = syntheticIv(this.#macKey, canonicalParent(parentPath), nameBytes);
+    return base32Encode(Buffer.concat([iv, ctr(this.#encKey, iv, nameBytes)]));
+  }
+
+  decryptName(parentPath: string, encoded: string): string {
+    this.#assertLive();
+    const parent = canonicalParent(parentPath);
+    const raw = base32Decode(encoded);
+    if (raw.length < IV_LENGTH + 1) {
+      throw new DecryptionError('MALFORMED', 'encrypted name too short');
+    }
+    const iv = raw.subarray(0, IV_LENGTH);
+    const nameBytes = ctr(this.#encKey, iv, raw.subarray(IV_LENGTH));
+    if (!timingSafeEqual(iv, syntheticIv(this.#macKey, parent, nameBytes))) {
+      throw new DecryptionError('TAMPERED');
+    }
+    return checkDecryptedName(nameBytes, parentPath);
+  }
+
+  encryptPath(relPath: string): string {
+    this.#assertLive();
+    const segments = normalizeRelPath(relPath).split('/');
+    return segments.map((segment, i) => this.encryptName(segments.slice(0, i).join('/'), segment)).join('/');
+  }
+
+  decryptPath(encryptedPath: string): string {
+    this.#assertLive();
+    const parts = encryptedPath.split('/');
+    if (parts.includes('')) {
+      throw new DecryptionError('MALFORMED', 'empty path segment');
+    }
+    const plain: string[] = [];
+    for (const part of parts) {
+      plain.push(this.decryptName(plain.join('/'), part));
+    }
+    return plain.join('/');
+  }
+
+  /** Wipes the derived keys. The name key stays the caller's. */
+  dispose(): void {
+    this.#disposed = true;
+    zeroize(this.#macKey);
+    zeroize(this.#encKey);
+  }
+
+  #assertLive(): void {
+    if (this.#disposed) throw new Error('the keys of this name cipher were wiped');
+  }
+}
+
+function once<T>(nameKey: Buffer, use: (names: NameCipher) => T): T {
+  const names = new NameCipher(nameKey);
+  try {
+    return use(names);
+  } finally {
+    names.dispose();
+  }
+}
+
 export function encryptName(nameKey: Buffer, parentPath: string, name: string): string {
-  const { macKey, encKey } = deriveKeys(nameKey);
-  const nameBytes = validateName(name, parentPath);
-  const iv = syntheticIv(macKey, canonicalParent(parentPath), nameBytes);
-  return base32Encode(Buffer.concat([iv, ctr(encKey, iv, nameBytes)]));
+  return once(nameKey, (names) => names.encryptName(parentPath, name));
 }
 
 export function decryptName(nameKey: Buffer, parentPath: string, encoded: string): string {
-  const { macKey, encKey } = deriveKeys(nameKey);
-  const parent = canonicalParent(parentPath);
-  const raw = base32Decode(encoded);
-  if (raw.length < IV_LENGTH + 1) {
-    throw new DecryptionError('MALFORMED', 'encrypted name too short');
-  }
-  const iv = raw.subarray(0, IV_LENGTH);
-  const nameBytes = ctr(encKey, iv, raw.subarray(IV_LENGTH));
-  if (!timingSafeEqual(iv, syntheticIv(macKey, parent, nameBytes))) {
-    throw new DecryptionError('TAMPERED');
-  }
-  return checkDecryptedName(nameBytes, parentPath);
+  return once(nameKey, (names) => names.decryptName(parentPath, encoded));
 }
 
 export function encryptPath(nameKey: Buffer, relPath: string): string {
-  const segments = normalizeRelPath(relPath).split('/');
-  return segments
-    .map((segment, i) => encryptName(nameKey, segments.slice(0, i).join('/'), segment))
-    .join('/');
+  return once(nameKey, (names) => names.encryptPath(relPath));
 }
 
 export function decryptPath(nameKey: Buffer, encryptedPath: string): string {
-  const parts = encryptedPath.split('/');
-  if (parts.includes('')) {
-    throw new DecryptionError('MALFORMED', 'empty path segment');
-  }
-  const plain: string[] = [];
-  for (const part of parts) {
-    plain.push(decryptName(nameKey, plain.join('/'), part));
-  }
-  return plain.join('/');
+  return once(nameKey, (names) => names.decryptPath(encryptedPath));
 }

@@ -365,6 +365,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }),
     ),
     vscode.commands.registerCommand(WS.stop, guarded(() => ctl.stop())),
+    vscode.commands.registerCommand(WS.flush, guarded(() => ctl.flush())),
     vscode.commands.registerCommand(WS.rekey, guarded(() => ctl.rekey())),
     vscode.commands.registerCommand(
       WS.importCode,

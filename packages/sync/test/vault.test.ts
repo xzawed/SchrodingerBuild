@@ -4,7 +4,7 @@ import * as fsp from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import { decryptPath, encryptFile, encryptPath, parseHeader } from '@sbuild/crypto';
-import { type SyncFs, sha256hex } from '../src/fs-util.js';
+import { type SyncFs, nodeFs, sha256hex } from '../src/fs-util.js';
 import { KeyRing } from '../src/keyring.js';
 import { openRecord, sealRecord } from '../src/sealed.js';
 import {
@@ -1608,6 +1608,53 @@ test('contentRecord: recorded while the repo or the vault holds that content of 
   }
 });
 
+test('a text of the same size is vaulted although a tool gave the file its old time back', async () => {
+  const { t, engine } = await vaulted({ gitignore: '.env\n' });
+  const back = new Date('2027-01-01T00:00:00Z');
+  const put = async (text: string) => {
+    await putPlain(t.ws, '.env', text);
+    await fsp.utimes(join(t.ws, '.env'), back, back);
+  };
+  await put('one');
+  // Older than the settling time when the vault looks: these times would be trusted.
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  await engine.fullRescan();
+  await put('two');
+  await engine.fullRescan();
+  expect(await engine.contentRecord('.env', hashOf('two'))).toBe('recorded');
+});
+
+test('a vaulted file is not read again once its times can be trusted and stay', async () => {
+  const { fs, calls } = faultyFs();
+  const { t, engine } = await vaulted({ gitignore: '.env\n', fs });
+  await touch(engine, t, '.env', 'one');
+  const reads = async () => {
+    calls.length = 0;
+    await engine.fullRescan();
+    return calls.filter((call) => call.method === 'readFile' && call.paths[0] === join(t.ws, '.env')).length;
+  };
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  expect(await reads()).toBe(1);
+  expect(await reads()).toBe(0);
+});
+
+test('a text of the same size is vaulted although it was saved within one step of the clock for file times', async () => {
+  // Both saves get the same times. In the future, so that no slow run makes them old enough to trust.
+  const step = Date.now() + 3_600_000;
+  const fs: SyncFs = {
+    ...nodeFs,
+    lstat: (async (path: string) => {
+      const st = await nodeFs.lstat(path);
+      if (path.endsWith('.env')) Object.assign(st, { mtimeMs: step, ctimeMs: step });
+      return st;
+    }) as SyncFs['lstat'],
+  };
+  const { t, engine } = await vaulted({ gitignore: '.env\n', fs });
+  await touch(engine, t, '.env', 'one');
+  await touch(engine, t, '.env', 'two');
+  expect(await engine.contentRecord('.env', hashOf('two'))).toBe('recorded');
+});
+
 test('contentRecord: a content that was asked about stays recorded once it was held, whatever the file has by then', async () => {
   const { t, engine } = await vaulted({ gitignore: '.env\n' });
   for (const rel of ['a.txt', '.env']) {
@@ -1944,9 +1991,13 @@ test('sealIgnored cut by its limit is not complete and goes on', async () => {
 
   const first = await engine.sealIgnored({ timeoutMs: 60 });
   expect(first).toEqual({ missed: 0, complete: false });
+  const answered = (await records(t)).length;
+  expect(answered).toBeLessThan(30);
+  // Nor does it go on by itself. Node's timers fire up to a millisecond early, so the answer can come before the limit:
+  // then the file under way ends in time and one more begins.
+  await new Promise((resolve) => setTimeout(resolve, 100));
   const some = (await records(t)).length;
-  expect(some).toBeLessThan(30);
-  // Nor does it go on by itself: one file may have been under way.
+  expect(some).toBeLessThanOrEqual(answered + 2);
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect((await records(t)).length).toBeLessThanOrEqual(some + 1);
   let calls = 1;
