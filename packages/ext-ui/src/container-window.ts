@@ -40,7 +40,7 @@ import {
   type DevImage,
   type WatchState,
 } from './container.js';
-import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps } from './bundle-cli.js';
+import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, WORKSPACE_CLI_TIMEOUT_MS, WORKSPACE_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps, workspaceCliArgs, workspaceCopyScript } from './bundle-cli.js';
 import { containerLang, containerLogs, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
 import { foreignAtStartText, scanClone } from './clone-check.js';
 import {
@@ -107,6 +107,8 @@ import {
   rekeyConfirmText,
   rekeyDoneText,
   rekeyIncompleteText,
+  keepRenewing,
+  rekeyRenewMs,
   rekeyVerdict,
 } from './rekey-rules.js';
 import { commitsBehindUpstream } from './repo.js';
@@ -127,7 +129,7 @@ const CONTAINER_CHECK_MS = 10_000;
 /**
  * Cursor asks "Do you trust the publisher?" before installing from a publisher not yet trusted, and the install
  * waits for the answer (M3-B spike S1, S6). The workspace extension is installed before pings start, so the
- * setup refreshes the alive file itself while it waits (SETUP_ALIVE_SCRIPT, M3-B design 5.5).
+ * setup refreshes the alive file itself while it installs, in VS Code as well (SETUP_ALIVE_SCRIPT, M3-B design 5.5).
  */
 const VSIX_INSTALL_TIMEOUT_MS = 300_000;
 /** Per bundle item. installExtension by ID never settles when the editor server cannot reach the gallery; it also waits on the trust dialog. */
@@ -135,8 +137,6 @@ const LANGUAGE_INSTALL_TIMEOUT_MS = 600_000;
 const LIST_TIMEOUT_MS = 15_000;
 const HEARTBEAT_TRIES = 3;
 const HEARTBEAT_RETRY_MS = 5_000;
-/** The server's rekey lease lasts 30 minutes; renewed well before that while WS.rekey runs. */
-const REKEY_LEASE_RENEW_MS = 10 * 60_000;
 /**
  * Empty folder for `core.hooksPath` in host git calls, under the extension's global storage (M4 design 6.2). Also
  * the working directory of git calls that must not run in the clone: the rekey confirmation's (`commitsBehindUpstream`)
@@ -695,7 +695,7 @@ export class ContainerWindow {
           return true;
         }
       } else {
-        await this.installWithServerCli(vsix);
+        await this.withSetupAlive(() => this.installWithServerCli(vsix));
       }
     } catch (err) {
       // The reload below counts as the attempt; after the last one the window goes back.
@@ -867,11 +867,11 @@ export class ContainerWindow {
 
   private async installWithServerCli(vsix: string): Promise<void> {
     const { name } = this;
-    const put = await execScript(name, `cat > ${VSIX_IN_CONTAINER}`, await readFile(vsix));
+    const put = await execScript(name, workspaceCopyScript(VSIX_IN_CONTAINER), await readFile(vsix), WORKSPACE_COPY_TIMEOUT_MS);
     if (put.code !== 0) throw new InstallError('copying the workspace extension into the container failed');
     const found = (await execScript(name, FIND_VSCODE_SERVER)).stdout.trim();
     if (!VSCODE_CLI_DIR.test(found)) throw new InstallError('VS Code server not found in the container');
-    const installed = await execArgs(name, [`${found}/bin/code-server`, '--install-extension', VSIX_IN_CONTAINER, '--force']);
+    const installed = await execArgs(name, workspaceCliArgs(found, VSIX_IN_CONTAINER), WORKSPACE_CLI_TIMEOUT_MS);
     if (installed.code !== 0) throw new InstallError('installing the workspace extension failed');
   }
 
@@ -1148,7 +1148,7 @@ export class ContainerWindow {
     try {
       completed = await this.rekeyUnderLease(lease);
     } finally {
-      // Also while ending: only a stop revokes the server session, and a live lease blocks the others for 30 minutes.
+      // Also while ending: only a stop revokes the server session, and a live lease blocks the others until it expires.
       if (!completed) await this.client.releaseRekeyLease(this.token!).catch(() => {});
     }
   }
@@ -1156,19 +1156,30 @@ export class ContainerWindow {
   /** True only when the server accepted `rekey-complete`, which also released the lease. */
   private async rekeyUnderLease(lease: RekeyLease): Promise<boolean> {
     const { ctx } = this;
-    // A rotation already in flight may have read the server's keys before this lease; then once more.
-    for (let i = 0; i < 2 && this.activeVersion < lease.activeVersion && this.ending === undefined; i++) await this.rotate();
+    // From here on, not only during WS.rekey: a rotation takes from the lease's time, too.
+    const renewal = keepRenewing(rekeyRenewMs(lease.expiresInSec), async () => {
+      if (this.ending !== undefined) return;
+      await this.client.acquireRekeyLease(this.token!).catch((err: unknown) => ctx.log(`rekey lease renewal failed: ${failureText(err)}`));
+    });
+    let version: number;
+    let result: RekeyResult | undefined;
+    try {
+      // A rotation already in flight may have read the server's keys before this lease; then once more.
+      for (let i = 0; i < 2 && this.activeVersion < lease.activeVersion && this.ending === undefined; i++) await this.rotate();
+      version = this.activeVersion;
+      if (this.ending === undefined && version === lease.activeVersion) result = await this.runRekey();
+    } finally {
+      await renewal.stop();
+    }
     if (this.ending !== undefined) return false;
-    if (this.activeVersion !== lease.activeVersion) {
-      ctx.log(`rekey: window key version ${this.activeVersion} is not the lease version ${lease.activeVersion}`);
+    if (version !== lease.activeVersion) {
+      ctx.log(`rekey: window key version ${version} is not the lease version ${lease.activeVersion}`);
       // Above it: the key changed again after the lease was taken.
-      if (this.activeVersion > lease.activeVersion) this.rekeyStale();
+      if (version > lease.activeVersion) this.rekeyStale();
       else this.rekeyFailed();
       return false;
     }
 
-    const result = await this.runRekey();
-    if (this.ending !== undefined) return false;
     if (result === undefined) {
       this.rekeyFailed();
       return false;
@@ -1219,25 +1230,8 @@ export class ContainerWindow {
     return true;
   }
 
-  /**
-   * `WS.rekey` under a progress notification, renewing the lease meanwhile. Undefined on failure. Returns
-   * only after a renewal in flight has settled, so it cannot reach the server after the completion or
-   * release and take the lease again.
-   */
+  /** `WS.rekey` under a progress notification. Undefined on failure. */
   private async runRekey(): Promise<RekeyResult | undefined> {
-    let renewing: Promise<void> | undefined;
-    const renew = setInterval(() => {
-      if (this.ending !== undefined || renewing !== undefined) return;
-      renewing = this.client
-        .acquireRekeyLease(this.token!)
-        .then(
-          () => {},
-          (err: unknown) => this.ctx.log(`rekey lease renewal failed: ${failureText(err)}`),
-        )
-        .finally(() => {
-          renewing = undefined;
-        });
-    }, REKEY_LEASE_RENEW_MS);
     try {
       const answer = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'SchrodingerBuild: 재암호화 중' },
@@ -1249,9 +1243,6 @@ export class ContainerWindow {
     } catch (err) {
       if (this.ending === undefined) this.ctx.log(`WS.rekey failed: ${errorName(err)}`);
       return undefined;
-    } finally {
-      clearInterval(renew);
-      await renewing;
     }
   }
 

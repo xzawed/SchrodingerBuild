@@ -14,6 +14,7 @@ import {
   END_TOKEN_DELETE_TIMEOUT_MS,
   END_TOKEN_TIMEOUT_MS,
   WS_STOP_TIMEOUT_MS,
+  confirmedGone,
   dropsSessionRecord,
   endStateWrites,
   reopenDecision,
@@ -224,22 +225,17 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   closing.aborted = true;
 
   // 6. Container and token side by side
-  let removed = false;
-  await Promise.all([
-    withTimeout(
+  const remove = async (): Promise<boolean> => {
+    const from = performance.now();
+    const ok = await withTimeout(
       removeContainer(name, END_REMOVE_TIMEOUT_MS).catch(() => false),
       END_REMOVE_TIMEOUT_MS,
-    ).then(
-      (ok) => {
-        removed = ok === true;
-        if (!removed) ctx.log(`docker rm -f ${name} failed`);
-      },
-      () => ctx.log(`docker rm -f ${name} timed out`),
-    ),
-    endToken(ctx, target, reason),
-  ]);
-  // M3-B design 5.12: only a container confirmed gone can no longer write into the clone.
-  if (removed) removed = (await containerGone(name).catch(() => undefined)) === true;
+    );
+    if (ok !== true) ctx.log(`docker rm -f ${name} ${ok === undefined ? 'timed out' : 'failed'}`);
+    // M3-B design 5.12: only a container confirmed gone can no longer write into the clone.
+    return confirmedGone(from, (limitMs) => withTimeout(containerGone(name, limitMs), limitMs));
+  };
+  const [removed] = await Promise.all([remove(), endToken(ctx, target, reason)]);
   ctx.log(`end: container removed=${removed}`);
 
   // 7-8. Back to the ciphertext view; the local window shows the notice (9). M3-B design 5.12: only a clone with

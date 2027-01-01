@@ -469,6 +469,8 @@ test('the box is emptied only after a commit of the very text it still holds', (
   // Typed meanwhile, a failed commit, or a message from the harness: the box stays.
   expect(clearsCommitBox(committed, { fromHarness: false, sent: 'msg', boxNow: 'msg and more' })).toBe(false);
   expect(clearsCommitBox({ result: 'changed' }, { fromHarness: false, sent: 'msg', boxNow: 'msg' })).toBe(false);
+  // Not known yet whether it was committed: the message is kept.
+  expect(clearsCommitBox({ result: 'still-running' }, { fromHarness: false, sent: 'msg', boxNow: 'msg' })).toBe(false);
   expect(clearsCommitBox(committed, { fromHarness: true, sent: 'msg', boxNow: 'msg' })).toBe(false);
 });
 
@@ -569,6 +571,8 @@ test('resolveNotices reports unsettled and refused counts, and one line for an e
   for (const error of ['no-session', 'busy', 'failed'] as const) {
     expect(resolveNotices({ error })).toEqual(['SchrodingerBuild: 해결됨으로 표시하지 못했습니다. 잠시 뒤 다시 하세요.']);
   }
+  // Not a failure, and the host has said it.
+  expect(resolveNotices({ error: 'still-running' })).toEqual([]);
 });
 
 // ---- resolve flow ----------------------------------------------------------------------------

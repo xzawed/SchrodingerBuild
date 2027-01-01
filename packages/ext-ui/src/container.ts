@@ -431,9 +431,9 @@ export const WATCH_COMMAND = ['--', '/usr/local/bin/sbuild-watch'] as const;
 export const ALIVE_TIMEOUT_SEC = 290;
 
 /**
- * Fixed `sh -c` script: refreshes the watch's alive file while the workspace extension install waits on the
- * editor's publisher-trust dialog. Pings need that extension, and the watch counts from container start
- * (M3-B design 5.5). Runs only while that install waits, so it stops when the editor dies.
+ * Fixed `sh -c` script: refreshes the watch's alive file while the workspace extension is installed, which in Cursor
+ * waits on the editor's publisher-trust dialog. Pings need that extension, and the watch counts from container start
+ * (M3-B design 5.5). Runs only during that install, so it stops when the editor dies.
  */
 export const SETUP_ALIVE_SCRIPT = `touch ${ALIVE_FILE}`;
 
@@ -753,6 +753,8 @@ export function runArgs(p: {
   image: string;
   projectId: string;
   cloneId: string;
+  /** New for every start: names its container among all of the clone (`removeFailedStart`). */
+  startId: string;
   repoPath: string;
   draftsPath: string;
   ignoredPath: string;
@@ -815,6 +817,8 @@ export function runArgs(p: {
     `io.sbuild.project=${p.projectId}`,
     '--label',
     `io.sbuild.clone=${p.cloneId}`,
+    '--label',
+    `io.sbuild.start=${p.startId}`,
     // M7: the container never writes the clone; the engine hands its writes to the host through /outbox.
     '--mount',
     `type=bind,source=${p.repoPath},target=${REPO_ROOT},readonly`,

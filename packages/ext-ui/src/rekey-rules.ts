@@ -14,6 +14,36 @@ export function rekeyVerdict(r: RekeyResult, p: { leaseVersion: number; destroye
   return r.unavailableVersions.every((v) => p.destroyed.has(v)) ? 'complete' : 'incomplete';
 }
 
+/** Renewals of the server's rekey lease are at least this far apart, however short the lease is (1 s at the least). */
+export const REKEY_RENEW_MIN_MS = 300;
+/** And at most this far, however long it is. */
+export const REKEY_RENEW_MAX_MS = 10 * 60_000;
+
+/**
+ * How often the lease is renewed while `WS.rekey` runs: at a third of the length the server gave (`expiresInSec`), so
+ * one renewal can fail and the next still finds the lease alive.
+ */
+export function rekeyRenewMs(expiresInSec: number): number {
+  return Math.max(REKEY_RENEW_MIN_MS, Math.min(REKEY_RENEW_MAX_MS, Math.floor((expiresInSec * 1000) / 3)));
+}
+
+/**
+ * Calls `renew` every `everyMs`, one at a time, until `stop`. `stop` resolves once a call in flight has settled, so
+ * none reaches the server after the completion or the release and takes the lease again. `renew` must not reject.
+ */
+export function keepRenewing(everyMs: number, renew: () => Promise<void>): { stop(): Promise<void> } {
+  let running: Promise<void> | undefined;
+  const timer = setInterval(() => {
+    running ??= renew().finally(() => (running = undefined));
+  }, everyMs);
+  return {
+    async stop() {
+      clearInterval(timer);
+      await running;
+    },
+  };
+}
+
 type Obj = Record<string, unknown>;
 
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);

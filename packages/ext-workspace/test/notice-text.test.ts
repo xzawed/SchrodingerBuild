@@ -32,7 +32,7 @@ const MERGE_ACTIONS: MergeAction[] = ['stale', 'edited', 'unsaved', 'binary', 't
 /** Every text of this extension that carries a repo or workspace path, with `name` in each of its places. */
 function messagesWith(name: string): string[] {
   const restored = restoreNotices(
-    { inPlace: [name, name], copies: [{ from: name, to: name }, { from: name, to: name, untitled: true }], kept: 1, missingVersions: [], discarded: 1 },
+    { inPlace: [name, name], copies: [{ from: name, to: name }, { from: name, to: name, untitled: true }], consumed: [], kept: 1, missingVersions: [], discarded: 1 },
     { kept: 1, discarded: 1 },
   );
   return [

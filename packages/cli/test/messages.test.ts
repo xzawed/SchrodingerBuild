@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'vitest';
+import { MAX_FILES, MAX_MANIFEST_BYTES } from '../src/helper/payload.js';
 import { ImageError } from '../src/images.js';
 import { describeError, filesAndBytes, helperFailed } from '../src/messages.js';
+import { MAX_CLONE_FILE_BYTES, RepoError } from '../src/repo.js';
+import { InputEnded } from '../src/session.js';
 import { UnnamedFileError } from '../src/unnamed-file.js';
 
 describe('describeError', () => {
@@ -12,6 +15,23 @@ describe('describeError', () => {
 
   test('no place for the env file says where to look', () => {
     expect(describeError(new UnnamedFileError())).toMatch(/^앱의 환경 변수를 docker에 넘길 파일을 만들지 못했습니다.*\/dev\/shm/);
+  });
+});
+
+describe('git and the login questions', () => {
+  test('no git, no clone and a git that fails read differently', () => {
+    const texts = (['GIT_MISSING', 'NOT_A_CLONE', 'GIT_FAILED'] as const).map((code) => describeError(new RepoError(code)));
+    expect(new Set(texts).size).toBe(3);
+    expect(texts[0]).toMatch(/git 명령을 찾지 못했습니다.*PATH/);
+    expect(texts[2]).toMatch(/^git이 클론을 읽지 못했습니다/);
+  });
+
+  test('a file of the clone that is not read names the size limit', () => {
+    expect(describeError(new RepoError('FILE_UNREADABLE'))).toContain(`${MAX_CLONE_FILE_BYTES / 1024 / 1024} MiB`);
+  });
+
+  test('an input that ends says which answers were expected', () => {
+    expect(describeError(new InputEnded())).toMatch(/입력이 끝나.*이메일, 비밀번호, OTP/);
   });
 });
 
@@ -54,10 +74,20 @@ describe('helperFailed', () => {
 
   test('build keeps its wording, and artifacts[N] only on NO_MATCH as before', () => {
     expect(helperFailed('NO_MATCH', { pattern: 2 })).toBe('artifacts 패턴에 맞는 파일이 없습니다: artifacts[2]');
-    expect(helperFailed('NOT_REGULAR', {})).toBe('결과물에 심볼릭 링크나 특수 파일이 있습니다');
+    expect(helperFailed('NOT_REGULAR', {})).toBe('결과물이 심볼릭 링크나 특수 파일이거나 빌드 폴더가 링크입니다');
     expect(helperFailed('BAD_NAME', {})).toBe('결과물 경로가 NFC가 아닙니다');
     expect(helperFailed('WRITE_FAILED', {})).toBe('출력 폴더에 봉인 파일을 쓰지 못했습니다');
     expect(helperFailed('DECRYPT_FAILED', { failed: 3 })).toBe('클론의 파일을 복호화하지 못했습니다: 3개');
+  });
+
+  test('each limit of the artifact list is named by itself', () => {
+    const files = helperFailed('TOO_MANY_FILES', {});
+    const list = helperFailed('LIST_TOO_BIG', {});
+    expect(files).toContain(`${MAX_FILES}개`);
+    expect(files).not.toContain('MiB');
+    expect(list).toContain(`${MAX_MANIFEST_BYTES / 1024 / 1024} MiB`);
+    expect(list).not.toContain(String(MAX_FILES));
+    expect(helperFailed('MANIFEST_INVALID', {})).not.toMatch(/[0-9]|상한/);
   });
 
   test('a volume that is not on tmpfs reads the same for a build and a test', () => {
