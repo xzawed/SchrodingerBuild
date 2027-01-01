@@ -2220,9 +2220,16 @@ export class SyncEngine {
     const copy = await this.conflictName(plainRel);
     const written = await this.writeWorkspace(plainRel, repoRel, repo, async () => {
       await this.keepAsCopy(plainRel, copy, workspaceData);
-      return true;
+      // keepAsCopy leaves the judged bytes, or moves a newer save onto the copy. A save after that is judged again.
+      const abs = this.wsAbs(plainRel);
+      const st = await this.lstat(abs);
+      this.check();
+      if (st === undefined) return this.stillHolds(abs, undefined);
+      return st.isFile() && (await this.stillHolds(abs, sha256hex(workspaceData)));
     });
-    if (written === 'ok') this.finishConflict(plainRel, copy);
+    // The copy is already on disk. A save that landed after it is judged again as it is now.
+    if (written === 'changed' || written === 'ok') this.finishConflict(plainRel, copy);
+    if (written === 'changed') return this.reverseFile(repoRel, plainRel);
   }
 
   /** `seen` is what the workspace file held when the conflict was found. */

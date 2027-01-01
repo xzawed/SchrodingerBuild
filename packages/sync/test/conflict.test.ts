@@ -20,7 +20,7 @@ import {
   tmpPair,
 } from './helpers.js';
 import type { SyncEngineOptions } from '../src/engine.js';
-import { TEMP_PREFIX, nodeFs, readCipherNonce, sha256hex } from '../src/fs-util.js';
+import { TEMP_PREFIX, nodeFs, readCipherNonce, sha256hex, type SyncFs } from '../src/fs-util.js';
 import type { KeyRing } from '../src/keyring.js';
 
 afterEach(cleanupAll);
@@ -240,6 +240,107 @@ test('the conflict copy holds the last save, also one that lands after the copy 
     expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x.txt' }]);
     await expectNoTemps(pair);
   }
+});
+
+test('a save that lands after the conflict copy is kept is not overwritten by the pulled content', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const repoRel = await putCipher(pair.repo, keys, 'x.txt', 'base\n');
+  const target = join(pair.ws, 'x.txt');
+  const copyPath = join(pair.ws, copyOf('x.txt'));
+  let copyReady = false;
+  let sawTargetRead = false;
+  let afterLastLook = false;
+  let saved = false;
+  const saveAfterCopy = async () => {
+    if (!afterLastLook || saved) return;
+    saved = true;
+    await fsp.writeFile(target, 'mine, last\n');
+  };
+  const fs: SyncFs = {
+    ...nodeFs,
+    rename: (async (from, to) => {
+      // Unfixed ready() returns right after keepAsCopy, so the next op is this rename.
+      if (to === target) await saveAfterCopy();
+      await nodeFs.rename(from, to);
+      if (to === copyPath) copyReady = true;
+    }) as SyncFs['rename'],
+    readFile: (async (path, opts) => {
+      const data = await nodeFs.readFile(path, opts);
+      if (copyReady && path === target) sawTargetRead = true;
+      return data;
+    }) as SyncFs['readFile'],
+    lstat: (async (path, opts) => {
+      // Fixed ready() looks again after keepAsCopy, so the next op is this lstat.
+      if (path === target) await saveAfterCopy();
+      const st = await nodeFs.lstat(path, opts);
+      // stillHolds ends with one lstat after it has read the file.
+      if (copyReady && sawTargetRead && path === target) afterLastLook = true;
+      return st;
+    }) as SyncFs['lstat'],
+  };
+  const { engine, issues } = startEngine(pair, keys, { now, fs });
+  await engine.initialLoad();
+  await fsp.writeFile(target, 'mine, first\n');
+  await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
+
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+
+  expect(saved).toBe(true);
+  expect(await readText(copyPath)).toBe('mine, first\n');
+  const lastCopy = (await listTree(pair.ws)).find((name) => name.startsWith(`${copyOf('x.txt')}-`));
+  expect(await readText(target)).toBe('theirs\n');
+  expect(lastCopy).toBeDefined();
+  expect(await readText(join(pair.ws, lastCopy!))).toBe('mine, last\n');
+  expect((await decryptAt(pair.repo, keys, 'x.txt')).text).toBe('theirs\n');
+  expect((await decryptAt(pair.repo, keys, copyOf('x.txt'))).text).toBe('mine, first\n');
+  expect((await decryptAt(pair.repo, keys, lastCopy!)).text).toBe('mine, last\n');
+  expect(issues.filter((issue) => issue.code === 'CONFLICT').length).toBeGreaterThanOrEqual(2);
+  await expectNoTemps(pair);
+});
+
+test('a save that lands after the conflicted file was moved to the copy is kept too', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const repoRel = await putCipher(pair.repo, keys, 'x.txt', 'base\n');
+  const target = join(pair.ws, 'x.txt');
+  const copyPath = join(pair.ws, copyOf('x.txt'));
+  let phase: 'idle' | 'copied' | 'moved' = 'idle';
+  const fs: SyncFs = {
+    ...nodeFs,
+    rename: async (from, to) => {
+      await nodeFs.rename(from, to);
+      if (phase === 'idle' && to === copyPath) {
+        phase = 'copied';
+        // Lands before keepAsCopy looks again, so the engine moves this save to the copy.
+        await fsp.writeFile(target, 'mine, second\n');
+      } else if (phase === 'copied' && from === target && to === copyPath) {
+        phase = 'moved';
+        // Lands after the move and before the pulled content takes the path.
+        await fsp.writeFile(target, 'mine, last\n');
+      }
+    },
+  };
+  const { engine, issues } = startEngine(pair, keys, { now, fs });
+  await engine.initialLoad();
+  await fsp.writeFile(target, 'mine, first\n');
+  await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
+
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+
+  expect(phase).toBe('moved');
+  expect(await readText(target)).toBe('theirs\n');
+  expect(await readText(copyPath)).toBe('mine, second\n');
+  const lastCopy = (await listTree(pair.ws)).find((name) => name.startsWith(`${copyOf('x.txt')}-`));
+  expect(lastCopy).toBeDefined();
+  expect(await readText(join(pair.ws, lastCopy!))).toBe('mine, last\n');
+  expect((await decryptAt(pair.repo, keys, 'x.txt')).text).toBe('theirs\n');
+  expect((await decryptAt(pair.repo, keys, copyOf('x.txt'))).text).toBe('mine, second\n');
+  expect((await decryptAt(pair.repo, keys, lastCopy!)).text).toBe('mine, last\n');
+  expect(issues.filter((issue) => issue.code === 'CONFLICT')).toHaveLength(2);
+  await expectNoTemps(pair);
 });
 
 test('a file made where a folder was just moved away as a conflict copy is kept too', async () => {
