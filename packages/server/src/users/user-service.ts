@@ -8,7 +8,7 @@ import { generateTotpSecret, totpUri } from '../auth/totp.js';
 import { withTx } from '../db/pool.js';
 // Type only: that module imports UserDisabledError from this one.
 import type { DeployCredentialService } from '../deploy-credentials/deploy-credential-service.js';
-import type { KeyService } from '../keys/key-service.js';
+import type { KeyService, SealedSecret } from '../keys/key-service.js';
 import type { LinkService } from '../links/link-service.js';
 import type { AuditActor, ProjectService } from '../projects/project-service.js';
 
@@ -118,15 +118,7 @@ export class UserService {
   }): Promise<{ id: string; totpUri: string }> {
     const id = randomUUID();
     const email = normalizeEmail(input.email);
-    const secret = generateTotpSecret();
-    const passwordHash = await hashPassword(input.password);
-    const plaintext = Buffer.from(secret, 'utf8');
-    let sealed: Buffer;
-    try {
-      sealed = this.#keys.sealSecret(totpSecretContext(id), plaintext);
-    } finally {
-      zeroize(plaintext);
-    }
+    const { passwordHash, secret, sealed } = await this.#newCredentials(id, input.password);
     await this.#pool
       .query('INSERT INTO users (id, email, password_hash, totp_secret_enc, role) VALUES ($1, $2, $3, $4, $5)', [
         id,
@@ -137,6 +129,17 @@ export class UserService {
       ])
       .catch(rethrowEmailTaken);
     return { id, totpUri: totpUri(email, secret) };
+  }
+
+  async #newCredentials(userId: string, password: string): Promise<{ passwordHash: string; secret: string; sealed: Buffer }> {
+    const secret = generateTotpSecret();
+    const passwordHash = await hashPassword(password);
+    const plaintext = Buffer.from(secret, 'utf8');
+    try {
+      return { passwordHash, secret, sealed: this.#keys.sealSecret(totpSecretContext(userId), plaintext) };
+    } finally {
+      zeroize(plaintext);
+    }
   }
 
   // A pending user (no password, no OTP) and its invite link, in one transaction.
@@ -247,6 +250,52 @@ export class UserService {
     });
   }
 
+  // For the shell command, when no administrator can sign in: unlike reinvite it needs no mail and takes a
+  // disabled account. In one transaction, so a failure leaves the account as it was. Same lock order as reinvite.
+  // The row is locked before the statement that changes it, for the reason given at LockoutService.
+  async resetAdmin(
+    userId: string,
+    password: string,
+    deps: { links: LinkService; auth: AuthService },
+  ): Promise<{ totpUri: string }> {
+    const { passwordHash, secret, sealed } = await this.#newCredentials(userId, password);
+    const via = 'bootstrap';
+    return withTx(this.#pool, async (c) => {
+      const { rows } = await c.query<{ email: string; was_disabled: boolean }>(
+        `SELECT email, disabled_at IS NOT NULL AS was_disabled FROM users
+          WHERE id = $1 AND role = 'admin' FOR NO KEY UPDATE`,
+        [userId],
+      );
+      const row = rows[0];
+      if (!row) throw new UserNotFoundError(`no admin ${userId}`);
+      await c.query(
+        `UPDATE users
+            SET password_hash = $2, totp_secret_enc = $3, totp_last_step = 0, disabled_at = NULL,
+                failed_password_count = 0, failed_totp_count = 0, locked_at = NULL, unlock_until = NULL
+          WHERE id = $1`,
+        [userId, passwordHash, sealed],
+      );
+      if (row.was_disabled) {
+        await this.#audit.record({ action: 'user.enable', result: 'ok', detail: { targetUserId: userId, via } }, c);
+      }
+      const counts = await deps.auth.revokeAllSessions(userId, c);
+      await this.#audit.record(
+        {
+          action: 'session.revoke',
+          result: 'ok',
+          detail: { targetUserId: userId, ...counts, reason: 'credential_reset', via },
+        },
+        c,
+      );
+      await deps.links.invalidateForUser(c, userId, 'superseded');
+      await this.#audit.record(
+        { action: 'credential.reset', result: 'ok', detail: { kind: 'all', targetUserId: userId, via } },
+        c,
+      );
+      return { totpUri: totpUri(row.email, secret) };
+    });
+  }
+
   // Credentials stay as they were (spec §7); an already active user is a silent no-op.
   async enable(userId: string, actor: AuditActor & { userId: string }): Promise<void> {
     await withTx(this.#pool, async (c) => {
@@ -277,6 +326,13 @@ export class UserService {
     );
     if (rows.length === 0) throw new UserNotFoundError(`no user ${id}`);
     return toSummary(rows[0]!);
+  }
+
+  async findByEmail(email: string): Promise<UserSummary | undefined> {
+    const { rows } = await this.#pool.query<UserRow>(`SELECT ${SUMMARY_COLUMNS} FROM users WHERE email = $1`, [
+      normalizeEmail(email),
+    ]);
+    return rows[0] && toSummary(rows[0]);
   }
 
   async hasAdmin(): Promise<boolean> {
@@ -339,12 +395,12 @@ export class UserService {
     });
   }
 
-  // Run at startup: otherwise a dropped ROOT_KEY_PREVIOUS only surfaces as failed logins.
-  async verifySealedSecrets(): Promise<void> {
-    const { rows } = await this.#pool.query<{ totp_secret_enc: Buffer }>(
-      'SELECT totp_secret_enc FROM users WHERE totp_secret_enc IS NOT NULL',
+  /** For the check of the root keys at start. */
+  async sealedSecrets(): Promise<SealedSecret[]> {
+    const { rows } = await this.#pool.query<{ id: string; totp_secret_enc: Buffer }>(
+      'SELECT id, totp_secret_enc FROM users WHERE totp_secret_enc IS NOT NULL',
     );
-    this.#keys.assertSealedRootKeysKnown(rows.map((r) => r.totp_secret_enc));
+    return rows.map((r) => ({ context: totpSecretContext(r.id), sealed: r.totp_secret_enc }));
   }
 
   async resealSecrets(actor: AuditActor = {}): Promise<number> {

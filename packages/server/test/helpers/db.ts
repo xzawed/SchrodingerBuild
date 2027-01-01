@@ -31,6 +31,9 @@ export async function createTestDb(
 ): Promise<{ pool: pg.Pool; url: string; drop: () => Promise<void> }> {
   const name = `sbuild_test_${randomBytes(8).toString('hex')}`;
   await adminQuery(`CREATE DATABASE ${name}`);
+  // A commit need not reach the disk: the database is dropped after the test. What other connections see, and when,
+  // stays the same.
+  await adminQuery(`ALTER DATABASE ${name} SET synchronous_commit = off`);
 
   const url = new URL(adminUrl);
   url.pathname = `/${name}`;

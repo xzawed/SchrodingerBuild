@@ -30,6 +30,59 @@
 - 비활성화하면 그 계정의 미사용 링크가 모두 무효가 되며, 다시 활성화해도 되살아나지 않는다.
 - 상태 확인: `GET /admin/users`(`state`: active·pending·locked·disabled), `GET /admin/projects`, `GET /admin/projects/:id/members`.
 - 세션만 끊을 때: `POST /admin/users/:id/sessions/revoke`. 비밀번호·OTP·링크는 그대로이고 편집 세션은 함께 폐기된다. 응답 `revoked`는 그때 아직 쓸 수 있던 리프레시 토큰 수다. 이미 발급된 액세스 토큰도 즉시 `401 INVALID_TOKEN`이 된다.
+- 세션 폐기, 초기화, 초대 재발급은 이미 내준 키를 거두지 못하고 배포 자격 증명도 그대로 둔다. 남이 로그인했거나 세션을 가져갔으면 아래 "로그인을 도둑맞았을 때"대로 한다.
+
+## 로그인을 도둑맞았을 때
+
+남이 그 사람의 비밀번호와 OTP로 로그인했거나, 로그인된 PC나 세션을 가져간 때다. 본인이 시도하지 않은 잠금 해제 메일만으로는 여기에 들지 않는다. 그 메일은 로그인이 거듭 실패해서 온 것이다(아래 "알고 감수한 위험"). 들어온 사람이 있었는지는 감사에서 `result`가 `ok`인 `login`의 시각과 `ip`로 본다.
+
+로그인한 사람은 그 계정이 멤버인 프로젝트의 데이터 키와 이름 키를 받아 갈 수 있다. 세션을 끊어도 받아 간 키는 그대로라서, 키를 바꾸지 않으면 그 뒤에 저장한 파일도 그 키로 열린다. 계정을 비활성화하면 그 계정의 프로젝트마다 데이터 키가 바뀌고, 그 계정이 만든 배포 자격 증명도 폐기된다.
+
+그 사람이 계속 일하는 경우의 순서다. 다른 관리자가 한다. 자기 자신은 비활성화할 수도 다시 초대할 수도 없다.
+
+1. `POST /admin/users/:id/invite`: 비밀번호와 OTP를 비우고 세션을 끊는다. 응답의 링크는 쓰지 않는다. 비활성화한 뒤에는 이것이 `409 USER_DISABLED`로 거부되므로 먼저 한다.
+2. 바로 `POST /admin/users/:id/disable`: 키가 바뀌고 배포 자격 증명이 폐기된다. 그 사람이 만든 자격 증명으로 도는 앱은 멈추므로 새 자격 증명으로 살린다([`offboarding.md`](offboarding.md) "배포 자격 증명을 만든 관리자").
+3. Git 호스팅의 비밀번호, 접근 토큰, SSH 키를 바꾼다. 가져간 키는 암호문이 있어야 쓸모가 있다. 메일함도 함께 넘어갔으면 메일함부터 되찾는다. 초대 확인 코드가 그리로 간다.
+4. `POST /admin/users/:id/enable` 다음에 `POST /admin/users/:id/invite`를 다시 부르고, 이번 응답의 링크를 본인에게 준다. 등록을 마칠 때까지 상태는 `pending`이고 옛 비밀번호와 OTP로는 로그인하지 못한다. 멤버십은 남아 있다.
+5. 바뀐 프로젝트를 재암호화한다([`offboarding.md`](offboarding.md) "남은 개발자의 재암호화").
+6. 관리자 계정이었으면 그동안 그 계정이 한 일을 감사에서 본다. `GET /admin/audit`의 `userId`가 그 계정인 행 가운데 `user.create`, `user.enable`, `user.disable`, `member.add`, `member.remove`, `deploy_credential.create`, `deploy_credential.revoke`, `credential.reset`, `link.issue`, `dek.destroy`다. 사용자로 거르는 쿼리는 없으므로 `action=user.create&limit=1000`처럼 이름마다 받아서 고르고, 1000행을 채우면 `before`로 더 앞을 본다. 모르는 계정은 비활성화하고, 모르는 멤버는 빼고, 모르는 자격 증명은 폐기한다. 그 계정이 끄거나 뺀 사람은 되돌린다.
+
+**다른 관리자가 없으면** 셸에서 `reset-admin`을 먼저 돌린다(아래 "들어갈 수 있는 관리자가 없을 때"). 옛 비밀번호와 OTP, 모든 세션, 쓰지 않은 링크가 끝난다. 이 명령은 키를 바꾸지 않고 배포 자격 증명도 폐기하지 않으므로 여기서 끝내지 않는다. 새로 로그인해서 다음을 손으로 한다.
+
+1. 위의 6을 먼저 한다. 모르는 계정, 멤버, 자격 증명이 남아 있으면 새 키도 그리로 나간다.
+2. 프로젝트마다 `GET /admin/projects/:id/deploy-credentials`에서 `createdBy`가 그 계정인 것을 폐기한다(`POST /admin/projects/:id/deploy-credentials/:credentialId/revoke`). 그 자격 증명으로 도는 앱은 멈추므로 새 자격 증명으로 살린다.
+3. 그 계정이 멤버이거나 배포 자격 증명을 만든 적이 있는 프로젝트마다 키를 교체한다(`POST /admin/projects/:id/keys/rotate`). 이미 폐기됐거나 만료된 것도 만든 것으로 본다.
+4. 위의 3과 5를 하고, 관리자를 한 명 더 초대한다.
+
+이미 비활성화했으면 옛 비밀번호와 OTP가 남아 있어서 다시 켜는 순간 맞는다.
+
+- **개발자 계정:** 먼저 모든 프로젝트에서 멤버를 빼고, 켜고, 바로 다시 초대한 다음 멤버로 다시 넣는다.
+- **관리자 계정:** `enable`로 켜지 않는다. 관리자의 권한은 멤버십과 상관없어서, 멤버를 빼도 켠 순간부터 초대할 때까지 옛 로그인으로 관리자 API를 쓸 수 있다. 서버 셸의 `reset-admin`으로 켠다(아래 "들어갈 수 있는 관리자가 없을 때"). 비밀번호와 OTP를 바꾸는 것과 켜는 것이 한 번에 된다. 그다음 다른 관리자가 다시 초대해 링크를 본인에게 준다.
+
+어느 쪽이든 이어서 위의 3, 5, 6을 한다. 키는 비활성화할 때 이미 바뀌었고 그때 자격 증명도 폐기됐지만, 재암호화하기 전의 파일은 가져간 키로 열린다.
+
+막지 못하는 것: 키가 바뀌기 전에 저장된 파일과 이력은 가져간 키로 계속 열린다. 이름 키는 바뀌지 않으므로, 저장소를 계속 받을 수 있으면 새 파일의 이름도 읽는다.
+
+## 계정이 거듭 잠길 때
+
+잠금은 IP와 무관하게 계정 기준으로 센다. 그래서 이메일을 아는 사람이 틀린 로그인을 계속 보내면, 풀어도 다시 잠긴다. 감사에 `account.lock`과, 해제 창 안에서 다시 잠긴 `account.relock`(`reason: failures`)이 이어지는 것이 그 표시다. 새 로그인만 막히고, 이미 열린 세션과 편집은 끊기지 않는다.
+
+1. **보낸 주소를 찾는다.** 관리자가 로그인할 수 있으면 `GET /admin/audit?action=login&limit=1000`에서 `result`가 `denied`인 행의 `ip`를 본다. 관리자도 잠겼으면 서버 셸에서 본다.
+
+   ```sh
+   docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+   SELECT a.ip, a.detail->>'reason' AS reason, u.email, count(*), max(a.at) AS last
+     FROM audit_log a LEFT JOIN users u ON u.id = a.user_id
+    WHERE a.action = 'login' AND a.result = 'denied' AND a.at > now() - interval '1 day'
+    GROUP BY 1, 2, 3 ORDER BY count(*) DESC LIMIT 20;
+   SQL
+   ```
+
+   모든 행의 주소가 같으면 보낸 쪽이 아니라 프록시의 주소일 수 있다. `TRUST_PROXY`를 먼저 본다([`deploy-server.md`](deploy-server.md) "리버스 프록시").
+2. **그 주소를 프록시에서 막는다.** nginx면 `server` 안에 `deny <주소>;`를 넣고 `nginx -s reload`를 한다. IPv6는 한 곳에서 주소를 계속 바꿀 수 있으므로 `/64`째로 막는다. 주소가 계속 바뀌면 `/auth/login`을 사내망이나 VPN의 주소에만 연다.
+3. **막은 다음에 푼다.** `POST /admin/users/:id/unlock`이거나, 들어갈 수 있는 관리자가 없으면 셸의 `unlock`이다(아래 "들어갈 수 있는 관리자가 없을 때"). 막기 전에 풀면 횟수가 0이 될 뿐이라 다시 잠긴다.
+
+본인이 메일의 링크로 풀어도 되지만, 해제 메일은 계정마다 15분에 한 번만 나간다. 관리자 두 명의 이메일이 모두 널리 알려진 주소면 둘 다 함께 잠길 수 있다. 한 명은 알려지지 않은 주소로 만든다.
 
 ## 링크가 남의 손에 들어갔을 때 할 수 있는 일
 
@@ -44,9 +97,11 @@
 
 ## 알고 감수한 위험: 잠금으로 비밀번호가 맞았는지 드러남
 
-OTP 실패는 비밀번호를 맞힌 뒤에만 세고 5번에 잠기며(`LOCK_TOTP_THRESHOLD`), 비밀번호 실패는 20번에 잠긴다(`LOCK_PASSWORD_THRESHOLD`). 그래서 이메일만 아는 사람이 같은 비밀번호 후보를 아무 OTP와 함께 5번 보내 보고, 계정이 잠기는지로 그 후보가 맞았는지 알 수 있다.
+로그인이 비밀번호에서 틀리면 비밀번호 실패를, 비밀번호는 맞고 OTP에서 틀리면 비밀번호 실패와 OTP 실패를 함께 올린다. 비밀번호 실패는 20번(`LOCK_PASSWORD_THRESHOLD`), OTP 실패는 5번(`LOCK_TOTP_THRESHOLD`)에 잠긴다. 그래서 서로 다른 비밀번호를 여러 개 보내면 그중에 맞는 것이 있든 없든 20번째에 똑같이 잠긴다.
 
-- 잠금 한 번에 확인할 수 있는 후보는 많아야 4개다. 잠긴 뒤에는 비밀번호를 검사하지 않는다.
+한 가지는 남는다. 이메일만 아는 사람이 같은 비밀번호 후보를 아무 OTP와 함께 5번 보내 보고, 계정이 잠기는지로 그 후보가 맞았는지 알 수 있다.
+
+- 잠금 한 번에 이렇게 확인할 수 있는 후보는 기본값에서 많아야 3개다(5번씩 세 후보면 15번이고, 네 번째 후보의 5번째는 맞든 틀리든 잠기는 20번째다). 잠긴 뒤에는 비밀번호를 검사하지 않는다. 횟수는 본인이 로그인에 성공하거나 잠금을 풀면 0부터 다시 센다.
 - 비밀번호를 알아내도 OTP 없이는 로그인할 수 없다.
 - 잠기는 순간 본인에게 해제 메일이 간다. 본인이 시도하지 않았는데 이 메일을 받았다면 관리자에게 알리고, 관리자는 비밀번호를 초기화한다(`POST /admin/users/:id/password/reset`).
 
@@ -57,7 +112,42 @@ OTP 실패는 비밀번호를 맞힌 뒤에만 세고 5번에 잠기며(`LOCK_TO
 첫 관리자는 링크를 줄 관리자가 없으므로 셸에서 만든다. 출력되는 `otpauth://` 주소는 그 자리에서 OTP 앱에 등록하고 저장하지 않는다.
 
 ```sh
-docker compose exec server node packages/server/dist/bootstrap.js create-admin --email=admin@example.com --password="<12자 이상>"
+docker compose exec server node packages/server/dist/bootstrap.js create-admin --email=admin@example.com
 ```
 
-값은 옵션 뒤에 `=`로 붙여 쓴다. `-`로 시작하는 비밀번호는 이 형태로만 받는다. 그런 값을 따로 쓰거나 값을 빠뜨리면 `an option value is missing or starts with "-"`로 거부한다.
+비밀번호(12자 이상)를 두 번 묻는다. 입력하는 글자는 보이지 않는다. 방향키나 Tab처럼 글자가 아닌 키를 누르면 Enter를 누를 때 거부하므로 처음부터 다시 한다. 터미널이 없는 곳(`exec -T`, 스크립트)에서는 표준 입력으로 넘긴다. bash에서 비밀번호를 붙여 넣을 때는 이 한 줄만 먼저 실행하고, 커서가 멈추면 붙여 넣고 Enter를 누른다.
+
+```sh
+(read -rs SECRET && printf '%s\n' "$SECRET" | docker compose exec -T server node packages/server/dist/bootstrap.js create-admin --email=admin@example.com --password-stdin)
+```
+
+- 바깥의 괄호를 빼지 않는다. 도중에 Ctrl+C로 멈춰도 비밀번호가 그 셸의 변수에 남지 않게 한다.
+- 비밀번호를 명령 인자로는 받지 않는다. 셸 기록과 프로세스 목록에 남기 때문이다.
+- Windows PowerShell 5.1은 파이프로 넘기는 글자 가운데 ASCII가 아닌 것(한글 등)을 `?`로 바꾼다. 거기서는 파이프를 쓰지 말고 묻는 자리에 입력한다.
+
+## 관리자는 두 명을 둔다
+
+첫 관리자로 로그인했으면 바로 `POST /admin/users` `{email, role: "admin"}`으로 한 명을 더 초대한다. 관리자가 비밀번호나 OTP 기기를 잃거나 잠겼을 때 위 "상황별 조치"를 해 줄 다른 관리자가 있어야 한다. 자기 자신에게는 초대를 재발급할 수 없고, 로그인하지 못하면 자기 자신을 초기화할 수도 없다. 두 사람이 계정이나 OTP 기기 하나를 함께 쓰지 않는다.
+
+## 들어갈 수 있는 관리자가 없을 때
+
+다른 관리자가 한 명이라도 로그인할 수 있으면 "상황별 조치"대로 한다. 아무도 없으면 서버 셸에서 한다. 서버를 거치지 않고 DB를 바로 고치는 명령이라 로그인도 메일도 필요 없다.
+
+| 상황 | 명령 |
+|---|---|
+| 잠겼고, 비밀번호와 OTP는 알고 있다 | `unlock` |
+| 비밀번호나 OTP를 잃었거나, 계정이 비활성이다 | `reset-admin` |
+
+둘 가운데 맞는 줄 하나만 실행한다.
+
+```sh
+docker compose exec server node packages/server/dist/bootstrap.js unlock --email=admin@example.com
+docker compose exec server node packages/server/dist/bootstrap.js reset-admin --email=admin@example.com
+```
+
+- 두 명령은 v0.2.11 다음 릴리스부터 있다. 그 전의 서버는 `expected the create-admin command`로 답한다. 먼저 올린다([`deploy-server.md`](deploy-server.md) "올리기와 되돌리기").
+- `reset-admin`은 로그인만 새로 정한다. 데이터 키와 그 계정이 만든 배포 자격 증명은 그대로다. 로그인을 도둑맞아서 쓰는 것이면 위 "로그인을 도둑맞았을 때"의 "다른 관리자가 없으면"을 이어서 한다.
+- `reset-admin`은 이미 관리자인 계정만 받는다. 비밀번호를 위와 같이 묻고(`--password-stdin`도 같다) 새 `otpauth://` 주소를 한 번 보여 준다. 옛 비밀번호와 OTP, 모든 세션, 쓰지 않은 링크는 그 순간 끝난다. 실패하면 아무것도 바뀌지 않으므로 다시 실행하면 된다.
+- 비활성이던 계정은 다시 켜지고, 남아 있던 멤버십도 함께 돌아온다. 퇴사한 관리자의 계정만 남아 있어서 이렇게 들어갔다면, 새 관리자를 초대하고 그 관리자가 옛 계정을 다시 비활성화한다.
+- `unlock`은 지금의 잠금만 푼다. 누가 틀린 로그인을 계속 보내고 있으면 다시 잠긴다. 감사의 거부된 `login`에 보낸 쪽의 `ip`가 있다.
+- 두 명령은 감사에 `via: bootstrap`으로 남고 사용자 id가 비어 있다. 셸에 들어갈 수 있는 사람이 여럿이면 누가 했는지는 서버의 접속 기록으로 본다. 이 명령을 쓴 뒤에는 다른 관리자에게 알린다.

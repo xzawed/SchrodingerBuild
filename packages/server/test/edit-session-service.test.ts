@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { EditSessionError } from '../src/edit-sessions/edit-session-service.js';
 import { ProjectAccessDeniedError } from '../src/projects/project-service.js';
-import { createTestApp, waitForLockWait, type TestApp, type TestUser } from './helpers/app.js';
+import { createTestApp, passwordHashOf, waitForLockWait, type TestApp, type TestUser } from './helpers/app.js';
 
 describe('EditSessionService', () => {
   let t: TestApp;
@@ -59,14 +59,15 @@ describe('EditSessionService', () => {
     const cloneId = randomUUID();
     const { token, session } = await sessions().issue(user.id, projectId, cloneId, 0);
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(session).toEqual({ id: expect.any(String), userId: user.id, projectId, cloneId, expiresAt: expect.any(Date) });
+    expect(session).toEqual({ id: expect.any(String), userId: user.id, projectId, expiresAt: expect.any(Date) });
 
-    const { rows } = await t.deps.pool.query<{ token_hash: Buffer; ttl: number; expires_at: Date }>(
-      `SELECT token_hash, extract(epoch from expires_at - created_at)::int AS ttl, expires_at
+    const { rows } = await t.deps.pool.query<{ clone_id: string; token_hash: Buffer; ttl: number; expires_at: Date }>(
+      `SELECT clone_id, token_hash, extract(epoch from expires_at - created_at)::int AS ttl, expires_at
          FROM edit_sessions WHERE id = $1`,
       [session.id],
     );
     expect(rows).toHaveLength(1);
+    expect(rows[0]!.clone_id).toBe(cloneId);
     expect(rows[0]!.token_hash.equals(createHash('sha256').update(token).digest())).toBe(true);
     expect(rows[0]!.ttl).toBe(86400);
     expect(rows[0]!.expires_at).toEqual(session.expiresAt);
@@ -168,9 +169,8 @@ describe('EditSessionService', () => {
   test('two clones can hold live sessions at once; end() ends only one', async () => {
     const a = await issue();
     const b = await issue();
-    expect(a.session.cloneId).not.toBe(b.session.cloneId);
-    await expect(sessions().validate(a.token)).resolves.toMatchObject({ cloneId: a.session.cloneId });
-    await expect(sessions().validate(b.token)).resolves.toMatchObject({ cloneId: b.session.cloneId });
+    await expect(sessions().validate(a.token)).resolves.toMatchObject({ id: a.session.id });
+    await expect(sessions().validate(b.token)).resolves.toMatchObject({ id: b.session.id });
 
     await sessions().end(a.session.id);
     expect(await sessionRow(a.session.id)).toEqual({ revoked_at: expect.any(Date), revoke_reason: 'ended' });
@@ -232,8 +232,9 @@ describe('EditSessionService', () => {
 
   test('account lockout leaves edit sessions active', async () => {
     const { token } = await issue();
+    const hash = await passwordHashOf(t, user.id);
     for (let i = 0; i < t.deps.config.lockTotpThreshold; i++) {
-      await t.deps.lockout.recordFailure(user.id, 'totp', {});
+      await t.deps.lockout.recordFailure(user.id, hash, 'totp', {});
     }
     const { rows } = await t.deps.pool.query('SELECT locked_at FROM users WHERE id = $1', [user.id]);
     expect(rows[0].locked_at).toBeInstanceOf(Date);

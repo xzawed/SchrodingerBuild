@@ -3,6 +3,7 @@ import type pg from 'pg';
 import type { AuditService } from '../audit/audit-service.js';
 import type { RequestMeta } from '../auth/auth-service.js';
 import { lockUserSessions } from '../auth/session-locks.js';
+import type { Config } from '../config.js';
 import { withTx } from '../db/pool.js';
 import { EditSessionError, revokeEditSessions } from '../edit-sessions/edit-session-service.js';
 import { ProjectAccessDeniedError } from './access-error.js';
@@ -88,8 +89,6 @@ export interface RekeyLease {
   activeVersion: number;
 }
 
-const DEFAULT_REKEY_LEASE_SEC = 1800;
-
 const LIVE_MEMBER_SQL = `EXISTS (SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id
                   WHERE m.project_id = $1 AND m.user_id = $2 AND u.disabled_at IS NULL)`;
 
@@ -112,11 +111,11 @@ export class ProjectService {
   readonly #audit: AuditService;
   readonly #rekeyLeaseSec: number;
 
-  constructor(pool: pg.Pool, keys: KeyService, audit: AuditService, opts: { rekeyLeaseSec?: number } = {}) {
+  constructor(pool: pg.Pool, keys: KeyService, audit: AuditService, cfg: Pick<Config, 'rekeyLeaseSec'>) {
     this.#pool = pool;
     this.#keys = keys;
     this.#audit = audit;
-    this.#rekeyLeaseSec = opts.rekeyLeaseSec ?? DEFAULT_REKEY_LEASE_SEC;
+    this.#rekeyLeaseSec = cfg.rekeyLeaseSec;
   }
 
   async create(name: string, actor: AuditActor = {}): Promise<string> {
@@ -211,14 +210,6 @@ export class ProjectService {
       await this.#rotate(c, projectId, actor, { reason: 'user_disabled', memberId: userId });
     }
     return projectIds;
-  }
-
-  async isMember(projectId: string, userId: string): Promise<boolean> {
-    const { rows } = await this.#pool.query<{ exists: boolean }>(
-      'SELECT EXISTS (SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2) AS exists',
-      [projectId, userId],
-    );
-    return rows[0]!.exists;
   }
 
   // Key handlers re-check this after reading keys: a removal or disable commits its DEK rotation
