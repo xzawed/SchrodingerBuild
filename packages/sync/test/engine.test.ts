@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { DecryptionError, decryptFile, encryptFile, encryptPath } from '@sbuild/crypto';
+import { DecryptionError, decryptFile, decryptPath, encryptFile, encryptPath } from '@sbuild/crypto';
 import { IgnoreRules } from '../src/ignore-rules.js';
 import { KeyRing } from '../src/keyring.js';
 import {
@@ -83,6 +83,27 @@ test('initialLoad skips .git and reports foreign files without plaintext', async
   expect(byCode.NOT_ENCRYPTED.repoRel).toBe(plainContent);
   expect(byCode.WRONG_PROJECT.repoRel).toBe(otherProject);
   for (const issue of issues) expect(issue.plainRel).toBeUndefined();
+});
+
+test('a file named like another name of .git syncs like any file, and an unencrypted one in the clone is reported', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  // On Windows `git~1` may be this clone's `.git` itself.
+  const names = process.platform === 'win32' ? ['git~2', 'GIT~9'] : ['git~1', 'git~2', 'GIT~9'];
+  await putCipher(pair.repo, keys, 'a/git~2', 'cipher\n');
+  for (const name of names) await fsp.writeFile(join(pair.repo, name), 'plain\n');
+  const { engine, issues } = startEngine(pair, keys);
+
+  expect(await engine.initialLoad()).toEqual({ files: 1 });
+
+  expect(await listTree(pair.ws)).toEqual(['a/git~2']);
+  expect(issues.map((i) => [i.code, i.repoRel]).sort()).toEqual(names.map((name) => ['MALFORMED_NAME', name]).sort());
+  for (const name of names) expect(await readText(join(pair.repo, name))).toBe('plain\n');
+  // The other way: a workspace file of such a name goes to the clone under its encrypted name.
+  await putPlain(pair.ws, 'git~3', 'mine\n');
+  await engine.fullRescan();
+  expect(await readText(join(pair.ws, 'git~3'))).toBe('mine\n');
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'git~3')))).toBe(true);
 });
 
 test('saving over a repo file that is not ciphertext keeps the repo bytes and reports NOT_ENCRYPTED', async () => {
@@ -318,6 +339,169 @@ test('a workspace delete removes the repo file and empty encrypted folders but n
   expect(existsSync(join(pair.repo, '.git', 'HEAD'))).toBe(true);
   expect(existsSync(pair.repo)).toBe(true);
   expect(engine.stats().repoDeletes).toBe(1);
+  expect(issues).toEqual([]);
+});
+
+/** Every folder under `dir`, relative, without `.git`. */
+async function folders(dir: string): Promise<string[]> {
+  const entries = await fsp.readdir(dir, { recursive: true, withFileTypes: true });
+  return entries
+    .filter((e) => e.isDirectory())
+    .map((e) => relative(dir, join(e.parentPath, e.name)).split(sep).join('/'))
+    .filter((rel) => !rel.startsWith('.git'))
+    .sort();
+}
+
+test('a folder deleted in the workspace does not come back empty when a full rescan sees it before its event', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putCipher(pair.repo, keys, 'foo/sub/a.txt', 'a\n');
+  await putCipher(pair.repo, keys, 'foo/b.txt', 'b\n');
+  await putCipher(pair.repo, keys, 'keep/c.txt', 'c\n');
+  await fsp.mkdir(join(pair.repo, encryptPath(keys.nameKey, 'foo/empty/deep')), { recursive: true });
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  expect(await folders(pair.ws)).toEqual(['foo', 'foo/empty', 'foo/empty/deep', 'foo/sub', 'keep']);
+
+  await fsp.rm(join(pair.ws, 'foo'), { recursive: true });
+  await engine.fullRescan();
+
+  expect(await folders(pair.ws)).toEqual(['keep']);
+  expect(await folders(pair.repo)).toEqual([encryptPath(keys.nameKey, 'keep')]);
+
+  // The late event and the next rescan change nothing.
+  engine.enqueueWorkspace('foo');
+  await engine.idle();
+  await engine.fullRescan();
+  expect(await folders(pair.ws)).toEqual(['keep']);
+  expect(await folders(pair.repo)).toEqual([encryptPath(keys.nameKey, 'keep')]);
+  expect(await readText(join(pair.ws, 'keep/c.txt'))).toBe('c\n');
+  expect(issues).toEqual([]);
+});
+
+test('a folder with empty subfolders deleted in the workspace goes from the repo with its event', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'foo/b.txt', 'b\n');
+  await fsp.mkdir(join(pair.ws, 'foo/empty/deep'), { recursive: true });
+  await fsp.mkdir(join(pair.ws, 'bare/empty'), { recursive: true });
+  await fsp.mkdir(join(pair.ws, 'mixed/empty'), { recursive: true });
+  await engine.fullRescan();
+  expect(await folders(pair.repo)).toHaveLength(7);
+  // Not the engine's: such a name stays, and so does the folder it is in.
+  const foreign = `${encryptPath(keys.nameKey, 'mixed')}/by hand`;
+  await fsp.mkdir(join(pair.repo, foreign));
+
+  await fsp.rm(join(pair.ws, 'foo'), { recursive: true });
+  await fsp.rm(join(pair.ws, 'bare'), { recursive: true });
+  await fsp.rm(join(pair.ws, 'mixed'), { recursive: true });
+  // The watcher names the folder only.
+  for (const name of ['foo', 'bare', 'mixed']) engine.enqueueWorkspace(name);
+  await engine.idle();
+  expect(await folders(pair.repo)).toEqual([encryptPath(keys.nameKey, 'mixed'), foreign]);
+  await fsp.rm(join(pair.repo, encryptPath(keys.nameKey, 'mixed')), { recursive: true });
+  await engine.fullRescan();
+  expect(await folders(pair.ws)).toEqual([]);
+});
+
+/** A synced file `app` that both sides replaced with a folder: `app/a.js` in the repo, `app/empty` in the workspace. */
+async function folderOnBothSides() {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const repoRel = await putCipher(pair.repo, keys, 'app', 'old file\n');
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await fsp.rm(join(pair.repo, repoRel));
+  await putCipher(pair.repo, keys, 'app/a.js', 'theirs\n');
+  await fsp.rm(join(pair.ws, 'app'));
+  await fsp.mkdir(join(pair.ws, 'app/empty'), { recursive: true });
+  await engine.fullRescan();
+  expect(await folders(pair.ws)).toEqual(['app', 'app/empty']);
+  expect(await folders(pair.repo)).toHaveLength(2);
+  return { pair, keys, engine, issues };
+}
+
+test('a folder that was a synced file before does not come back empty when it is deleted in the workspace', async () => {
+  const { pair, engine, issues } = await folderOnBothSides();
+  await fsp.rm(join(pair.ws, 'app'), { recursive: true });
+  engine.enqueueWorkspace('app');
+  await engine.idle();
+  expect(await folders(pair.repo)).toEqual([]);
+  await engine.fullRescan();
+  expect(await folders(pair.ws)).toEqual([]);
+  expect(issues).toEqual([]);
+});
+
+test('a file with the content it had before it became a folder on both sides is synced again', async () => {
+  const { pair, keys, engine, issues } = await folderOnBothSides();
+  await fsp.rm(join(pair.ws, 'app'), { recursive: true });
+  await fsp.writeFile(join(pair.ws, 'app'), 'old file\n');
+  engine.enqueueWorkspace('app');
+  await engine.idle();
+  await engine.fullRescan();
+  // Not taken for the file synced before the folders: it replaces the repo folder, which is as synced.
+  expect(issues).toEqual([]);
+  expect((await decryptAt(pair.repo, keys, 'app')).text).toBe('old file\n');
+  expect(await listTree(pair.ws)).toEqual(['app']);
+});
+
+test('a folder made where the repo deleted the synced file does not keep the record of the file', async () => {
+  // The workspace's event comes first: the engine makes the folder in the repo, where nothing is left at the path.
+  const folderOverDeleted = async () => {
+    const pair = await tmpPair();
+    const keys = makeKeys();
+    const repoRel = await putCipher(pair.repo, keys, 'app', 'old file\n');
+    const { engine, issues } = startEngine(pair, keys);
+    await engine.initialLoad();
+    await fsp.rm(join(pair.repo, repoRel));
+    await fsp.rm(join(pair.ws, 'app'));
+    await fsp.mkdir(join(pair.ws, 'app/empty'), { recursive: true });
+    engine.enqueueWorkspace('app');
+    await engine.idle();
+    expect(await folders(pair.repo)).toHaveLength(2);
+    await fsp.rm(join(pair.ws, 'app'), { recursive: true });
+    return { pair, keys, engine, issues };
+  };
+
+  const deleted = await folderOverDeleted();
+  deleted.engine.enqueueWorkspace('app');
+  await deleted.engine.idle();
+  await deleted.engine.fullRescan();
+  expect(await folders(deleted.pair.repo)).toEqual([]);
+  expect(await folders(deleted.pair.ws)).toEqual([]);
+  expect(deleted.issues).toEqual([]);
+
+  // The old content again: a new file, not the one that was synced before.
+  const again = await folderOverDeleted();
+  await fsp.writeFile(join(again.pair.ws, 'app'), 'old file\n');
+  again.engine.enqueueWorkspace('app');
+  await again.engine.idle();
+  await again.engine.fullRescan();
+  expect(again.issues).toEqual([]);
+  expect((await decryptAt(again.pair.repo, again.keys, 'app')).text).toBe('old file\n');
+  expect(await listTree(again.pair.ws)).toEqual(['app']);
+});
+
+test('a new repo file below a folder deleted in the workspace still arrives', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putCipher(pair.repo, keys, 'foo/sub/a.txt', 'a\n');
+  await putCipher(pair.repo, keys, 'foo/b.txt', 'b\n');
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+
+  await fsp.rm(join(pair.ws, 'foo'), { recursive: true });
+  await putCipher(pair.repo, keys, 'foo/new.txt', 'new\n');
+  await putCipher(pair.repo, keys, 'foo/more/deep/new.txt', 'deep\n');
+  await engine.fullRescan();
+  await engine.fullRescan();
+
+  expect(await listTree(pair.ws)).toEqual(['foo/more/deep/new.txt', 'foo/new.txt']);
+  expect(await folders(pair.ws)).toEqual(['foo', 'foo/more', 'foo/more/deep']);
+  expect((await listTree(pair.repo)).map((rel) => decryptPath(keys.nameKey, rel)).sort()).toEqual(['foo/more/deep/new.txt', 'foo/new.txt']);
+  expect(await folders(pair.repo)).toHaveLength(3);
   expect(issues).toEqual([]);
 });
 

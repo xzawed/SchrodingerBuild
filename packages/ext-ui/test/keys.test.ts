@@ -6,6 +6,7 @@ import {
   addKeysDestroyed,
   MAX_REQUEST_VERSION,
   isDestroyedAnswer,
+  isRefusedVersion,
   isUnavailableAnswer,
   retryDelayMs,
   startDestroyedVersions,
@@ -21,10 +22,33 @@ test('versions the server can never answer are not fetched but reported unavaila
   expect(unrequestableVersions([1, 2])).toEqual([]);
 });
 
-test('400, 404 and 410 mean the version will never come', () => {
-  for (const status of [400, 404, 410]) expect(isUnavailableAnswer(new ApiError('keyVersion', status, 'X'))).toBe(true);
-  for (const status of [401, 403, 429, 500]) expect(isUnavailableAnswer(new ApiError('keyVersion', status, 'X'))).toBe(false);
+const SERVER_ANSWERS: Array<[number, string]> = [
+  [400, 'BAD_REQUEST'],
+  [404, 'NOT_FOUND'],
+  [410, 'KEY_DESTROYED'],
+];
+
+test("only the server's own 400, 404 and 410 mean the version will never come", () => {
+  for (const [status, code] of SERVER_ANSWERS) {
+    expect(isUnavailableAnswer(new ApiError('keyVersion', status, code))).toBe(true);
+    // A body that is not the server's gets HTTP_<status>; another code or the code of another status is not its answer.
+    for (const foreign of [`HTTP_${status}`, 'X', 'BAD_RESPONSE']) {
+      expect(isUnavailableAnswer(new ApiError('keyVersion', status, foreign))).toBe(false);
+    }
+    for (const [other, otherCode] of SERVER_ANSWERS) {
+      if (other !== status) expect(isUnavailableAnswer(new ApiError('keyVersion', status, otherCode))).toBe(false);
+    }
+  }
+  for (const status of [401, 403, 429, 500]) expect(isUnavailableAnswer(new ApiError('keyVersion', status, 'NOT_FOUND'))).toBe(false);
   expect(isUnavailableAnswer(new NetworkError('keyVersion'))).toBe(false);
+});
+
+test('reading schrodinger.yml goes on without the key after any 400, 404 or 410, and stops for the rest', () => {
+  for (const [status, code] of SERVER_ANSWERS) {
+    for (const each of [code, `HTTP_${status}`]) expect(isRefusedVersion(new ApiError('keyVersion', status, each))).toBe(true);
+  }
+  for (const status of [401, 403, 429, 500]) expect(isRefusedVersion(new ApiError('keyVersion', status, 'X'))).toBe(false);
+  expect(isRefusedVersion(new NetworkError('keyVersion'))).toBe(false);
 });
 
 test('only 410 with KEY_DESTROYED counts as destroyed; a proxy 410 or a 404 does not', () => {

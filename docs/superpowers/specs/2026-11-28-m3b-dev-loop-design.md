@@ -104,6 +104,7 @@ A에서 디버거는 컨테이너 안에서 실행 모드(launch)로 프로그�
   - 설치 전 안내(5.5)에 이 둘을 이름으로 적는다.
   - 언어 서버는 basedpyright 하나만 돌게 편집기 설정으로 나머지를 끈다. 실측에서 컨테이너에 다른 Python 언어 서버 프로세스가 없는지 본다(B1). 설정 키는 구현에서 확인한다(10장).
   - **[M3-B 실측]** Cursor 3.29.9에서는 `anysphere.cursorpyright` 1.0.13의 서버가 `cursorpyright.disableLanguageServices`를 켜도 돈다. 서버를 멈추는 설정은 없고, 그 키는 자동 완성·정의·참조만 끈다. 10장의 대안대로 사실과 영향을 적었다(메모리 약 163 MiB, 로컬 소켓만, 이 PC와 볼륨에 남은 것 없음. M3-B 보고서 B1). VS Code에서는 `ms-python.python`이 확장 묶음(`ms-python.vscode-pylance`, `ms-python.vscode-python-envs`)을 함께 설치한다. Pylance의 서버는 `python.languageServer: "None"`으로 돌지 않았다(B10). 설치 전 안내의 목록(`pulledAlong`)을 그에 맞췄다.
+  - **[2026-12-28 덧붙임]** VS Code 1.151.1에서 확장을 처음 까는 세션은 `ms-python.vscode-python-envs`가 `ms-python.python`보다 먼저 켜져 인터프리터를 찾지 못했다. 시험 화면이 비고 디버그 시작이 답하지 않았다. Machine 설정 `python.useEnvironmentsExtension: false`로 그 확장을 쓰지 않게 한다(`docs/extension.md` "컨테이너 안 편집기 설정").
 
 ### 5.3 Rust 개발 이미지
 
@@ -120,6 +121,7 @@ A에서 디버거는 컨테이너 안에서 실행 모드(launch)로 프로그�
 - 디버거는 컨테이너 안에서 프로그램을 실행 모드로 띄운다. Go는 `golang.go`가 이미지의 `dlv`를 쓰고, Python은 `ms-python.debugpy`, Rust는 CodeLLDB가 `cargo build` 뒤 lldb로 띄운다.
   - **[M8 구현]** Rust는 `lldb-dap` 확장이 이미지의 `/usr/local/bin/lldb-dap`으로 띄운다. 빌드는 실행 설정의 `preLaunchTask`(셸 작업 `cargo build`)나 rust-analyzer 코드 렌즈가 한다(`docs/extension.md` "Rust 디버그").
 - 컨테이너 인자는 디버그 때문에 바뀌지 않는다. 디버거가 자식 프로세스를 추적하는 데 권한을 더하지 않아도 됐다(S1).
+- **[2026-12-27 구현]** Go 1.27, `gopls` 0.25.0, `dlv` 1.28.0으로 옮겼다. Go 1.24는 더는 보안 수정을 받지 않는다. 아래는 그 전의 근거다.
 - `dlv`는 Go 1.24와 맞는 판으로 고정한다. 스파이크 당시 최신 1.27.x는 Go 1.25 이상을 요구해, 1.25.2를 썼다.
 - 디버그 구성은 사용자가 저장소의 `.vscode/launch.json`(암호문)에 둔다. 언어 확장의 기본 구성도 쓸 수 있다. `sbuild`는 디버그 구성을 제공하지 않는다.
 - **이 PC에 남는 것(D3, D5):** 작업 공간 `state.vscdb`의 다음 키에서 나왔다(S3). D5에 따라 이 목록은 예일 뿐이다. 같은 종류의 다른 키(조사식, 예외 중단점 조건, 최근 작업 등)도 받아들이고, 실측(B3)에서 찾은 것을 문서에 적는다.
@@ -199,6 +201,7 @@ dev:
 - 의존성 캐시 볼륨: `dev.caches`마다 `--mount type=volume,…`.
 - 프록시 환경 변수: 5.8.
 - 호스트 포트는 여전히 열지 않는다. 권한(capability)도 더하지 않는다.
+- **[2026-12-28 구현]** 고정 인자에 `--cap-drop ALL`과 `--cap-add` 11개(`AUDIT_WRITE`, `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_CHROOT`), `--security-opt no-new-privileges`, `--pids-limit 16384`를 더한다. Docker의 기본 권한 14개에서 `MKNOD`, `NET_RAW`, `SETFCAP`이 빠진다. 봉인 빌드(M3-A 5.8)처럼 모두 빼지 않은 것은, 개발에서는 root를 내려놓는 서버, 다른 소유자의 파일, 로컬 데이터베이스를 그대로 쓰기 때문이다. 언어마다 잰 것, 남긴 까닭, 안 되는 일은 `docs/extension.md` "컨테이너의 권한과 작업 수"에 있다. 감시(`sbuild-watch`)는 작업 수 한도에서도 생존을 판정하고, 호스트 통로 정리는 한도에서 프로세스를 볼 수 없으면 깨끗하다고 답하지 않는다. 편집기로 연결한 세션은 아직 재지 않았다.
 
 ### 5.8 프록시 **[설계자 판단]**
 
