@@ -37,7 +37,7 @@ export type TargetImage =
   | { kind: 'ok'; image: string; tmpfs: string[]; envBuilt: boolean; overlayBuilt: boolean }
   /**
    * `reason` is a fixed word for the log. `unverified`: docker could not confirm an image (no facts, another ID or
-   * language), which is neither a failed build nor the image's declarations.
+   * language, a probe that did not run to its end), which is neither a failed build nor something the image has or lacks.
    */
   | { kind: 'stop'; id: DevTargetStop; at?: string; codes?: ProbeCode[]; unverified?: true; reason: string };
 
@@ -120,7 +120,7 @@ export async function prepareTargetImage(
   });
   const afterProbe = canceled();
   if (afterProbe !== undefined) return afterProbe;
-  if (probe.kind === 'failed') return stop('devTargetUnsupported', 'probe failed', { codes: [] });
+  if (probe.kind === 'failed') return stop('devTargetUnsupported', 'probe failed', { unverified: true });
   if (probe.kind === 'stop') {
     const s = probeStop(probe.codes, { caches: caches.length, writable: writable.length });
     return s.id === 'devTargetUnsupported'
