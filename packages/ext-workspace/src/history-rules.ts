@@ -337,7 +337,8 @@ export function changesNote(c: Pick<HistoryChanges, 'shallow' | 'unreadable' | '
   const parts: string[] = [];
   if (c.shallow) parts.push('이전 기록 없음(얕은 클론)');
   if (c.unreadable > 0) parts.push(`이름을 풀 수 없는 항목 ${c.unreadable}개 뺌`);
-  if (c.skipped > 0) parts.push(`링크·하위 모듈 ${c.skipped}개 뺌`);
+  // Also a file the product never shows: an engine temp file, another name of `.git`.
+  if (c.skipped > 0) parts.push(`링크·하위 모듈 등 ${c.skipped}개 뺌`);
   if (c.truncated) parts.push('항목이 많아 잘렸습니다');
   return parts.length === 0 ? undefined : parts.join(', ');
 }

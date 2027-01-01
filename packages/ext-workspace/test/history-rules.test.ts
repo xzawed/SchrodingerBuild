@@ -160,7 +160,7 @@ test('a commit view says what it leaves out, and nothing for a complete one', ()
   const complete = { shallow: false, unreadable: 0, skipped: 0, truncated: false };
   expect(commitViewNote(complete)).toBeUndefined();
   const text = commitViewNote({ ...complete, unreadable: 2, skipped: 1 });
-  expect(text).toBe('SchrodingerBuild: 이 커밋의 변경 — 이름을 풀 수 없는 항목 2개 뺌, 링크·하위 모듈 1개 뺌');
+  expect(text).toBe('SchrodingerBuild: 이 커밋의 변경 — 이름을 풀 수 없는 항목 2개 뺌, 링크·하위 모듈 등 1개 뺌');
   expect(commitViewNote({ ...complete, shallow: true })).toContain(changesNote({ ...complete, shallow: true }));
 });
 
