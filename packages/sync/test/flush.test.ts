@@ -164,6 +164,21 @@ test('a path waiting for a retry gives way at once', async () => {
   expect(issues).toEqual([]);
 });
 
+test('a flush asked for while a write fails does not wait for its retry', async () => {
+  const { pair, keys, writer, engine, issues } = await synced({ 'a.txt': 'a1\n' }, { retryDelaysMs: [600_000] });
+  await putPlain(pair.ws, 'a.txt', 'a2\n');
+  writer.next({ kind: 'failed' });
+  writer.hold();
+  engine.enqueueWorkspace('a.txt');
+  await writer.held;
+  const flush = engine.flushWorkspace(LONG);
+  writer.release();
+
+  expect(await flush).toEqual(DONE);
+  expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('a2\n');
+  expect(issues).toEqual([]);
+});
+
 test('a path that fails again after the wait was cut short gives way all the same', async () => {
   const { pair, keys, writer, engine } = await synced({ 'a.txt': 'a1\n' }, { retryDelaysMs: [600_000, 600_000] });
   await putPlain(pair.ws, 'a.txt', 'a2\n');

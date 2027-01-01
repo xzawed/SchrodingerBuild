@@ -1187,6 +1187,8 @@ export class SyncEngine {
         if (err instanceof Yielded) throw err;
         if (!isRetryable(err) || attempt >= this.retryDelaysMs.length) return { ok: false };
       }
+      // Asked for while `fn` ran: there was no sleep to cut short.
+      this.checkYield();
       await this.sleep(this.retryDelaysMs[attempt]);
       check();
       this.checkYield();
