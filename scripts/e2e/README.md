@@ -864,6 +864,37 @@ docker image ls --filter reference='sbuild-e2e-m15-*'   # 이미지는 down이 �
 - `m15.mjs`는 arm64 Linux에서만 돈다. 아니면 종료 코드 2다. 모두 통과하면 0, 실패가 있으면 1, 실패는 없지만 이미지가 없어 재지 못한 항목(`SKIP`)이 있으면 3이다. 첫 줄에 커널, Docker, CPU와 에뮬레이션인지를 적는다.
 - `--built`가 없으면 `m15.mjs`가 이미지를 먼저 만든다(러너). 가상 머신에는 만든 이미지를 넣는다.
 
+### 편집기로 재기 (`m15-editor.mjs`, E2–E4)
+
+계획의 Task 5다. 진짜 편집기를 arm64 컨테이너에 붙인다. 컨테이너는 `--platform linux/arm64`와 같은 에뮬레이션으로 돈다. 편집기는 `m3b.mjs`가 띄운다. 디버그와 시험 실행은 재지 않는다(에뮬레이션이 ptrace를 지원하지 않는다).
+
+```powershell
+node scripts/e2e/onprem.mjs up
+pnpm build; pnpm --filter sbuild-ui package:dev
+node scripts/e2e/arm64vm.mjs images rust csharp
+node scripts/e2e/m15-editor.mjs setup E2 --proxy http://http.docker.internal:3128   # 이름 풀이가 막히는 PC만 --proxy
+node scripts/e2e/m15-editor.mjs run E2       # Cursor와 Rust. 끝나면 E2와 E4-cursor의 결과 줄
+node scripts/e2e/m15-editor.mjs clean E2
+node scripts/e2e/m15-editor.mjs setup E3 --proxy http://http.docker.internal:3128
+node scripts/e2e/m15-editor.mjs run E3       # VS Code와 C#. 끝나면 E3과 E4-code의 결과 줄
+node scripts/e2e/m15-editor.mjs clean E3
+node scripts/e2e/onprem.mjs down
+```
+
+- 클론은 하네스가 직접 암호화해 커밋한다. 가져오기를 쓰면 첫 세션이 제품의 이미지 태그(`sbuild-dev-<언어>:<판>`)로 뜨고, 없으면 만든다. 클론의 `schrodinger.yml`이 `devImage: sbuild-e2e-m15-<언어>:arm64`를 가리키고, 큐는 언어를 고르지 않는다.
+- `setup`은 `sbuild-<편집기>-(bin|ext)-arm64` 볼륨이 이미 있으면 멈춘다. 없으면 이번 실행 ID의 라벨을 붙여 만든다. `clean`은 그 라벨이 있는 것만 지운다. 프로필이나 클론을 다 지우지 못하면 볼륨과 기록을 남기고 실패하므로, 잡고 있는 것을 끄고 다시 부른다. M4 측정이 남긴 것(클론, `bare`, 표식, 씨앗)이 있으면 `m3b.mjs cleanup`이 그것까지 지우므로 시작하지 않는다.
+- `clean`이 프로필을 지우다 멈추면 편집기가 띄운 GnuPG가 로그를 잡고 있는 것이다. 측정 전에 없던 것이면 `gpgconf --kill all`로 끈다(AGENTS.md "환경").
+- `run`은 컨테이너가 뜨면 이미지 ID와 볼륨을 본다. 시험용 이미지가 아니거나 `-arm64` 볼륨 둘 말고 다른 볼륨이 있으면 편집기를 바로 끝내고 실패한다. 세션이 큐보다 먼저 끝나고 11분이 지나도 큐가 끝나지 않으면 편집기를 끝내고, 결과 줄에 그때까지 뜬 알림의 ID를 적는다.
+- 접미사 없는 편집기 볼륨 넷(평소에 쓰는 것)은 읽기 전용으로만 붙인다. 파일 경로와 크기의 해시를 `setup` 앞과 `run` 뒤에 견준다. 그 사이에 평소의 편집기로 편집을 시작하면 달라질 수 있으니 하지 않는다.
+- Cursor는 새 볼륨에 마켓 확장을 넣기 전에 게시자를 신뢰할지 묻는다. `run E2`가 `uia-trust.ps1`로 답한다.
+- E2는 Cursor의 내장 에이전트 확장 둘(`anysphere.cursor-agent-exec`, `anysphere.cursor-agent-host`)을 끄고 잰다(`m3b.mjs launch --without <ID>`). 이 둘은 컨테이너의 확장 호스트가 뜨자마자 읽힌다. 에뮬레이션에서는 그동안 확장 호스트가 16초쯤 막혀, `sbuild-ui`가 작업 공간 확장을 기다리는 시간(10초 두 번)을 넘기고 세션이 `workspace_lost`로 끝난다. 제품의 시간은 늘리지 않는다(설계 A4). 그래서 평소대로 켠 Cursor는 에뮬레이션으로 재지 못한다. 결과 줄에 끈 확장이 적힌다.
+
+| 항목 | 통과하는 조건 |
+|---|---|
+| E2 | 큐의 모든 단계(컨테이너가 `aarch64`, rust-analyzer가 고정한 판의 arm64 바이너리, 정의로 이동, 저장)와, 세션이 끝난 뒤 클론의 그 파일이 고친 글의 암호문임. **에이전트 확장 둘을 끈 Cursor의 결과이고 에뮬레이션이다.** 옮겨 적을 때 이 조건을 함께 적는다 |
+| E3 | 큐의 모든 단계(컨테이너가 `aarch64`, 알림 `csharpUnsupportedArch`, C# 포크가 없음, 저장)와, 클론의 그 파일이 고친 글의 암호문임 |
+| E4-`<편집기>` | 컨테이너가 시험용 이미지와 `-arm64` 볼륨 둘만 쓰고, 평소의 볼륨 넷이 앞뒤로 같음 |
+
 ## 정리
 
 ```powershell
