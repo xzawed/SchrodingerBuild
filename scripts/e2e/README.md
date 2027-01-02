@@ -864,6 +864,35 @@ docker image ls --filter reference='sbuild-e2e-m15-*'   # 이미지는 down이 �
 - `m15.mjs`는 arm64 Linux에서만 돈다. 아니면 종료 코드 2다. 첫 줄에 커널, Docker, CPU와 에뮬레이션인지를 적는다.
 - `--built`가 없으면 `m15.mjs`가 이미지를 먼저 만든다(러너). 가상 머신에는 만든 이미지를 넣는다.
 
+### 편집기로 재기 (`m15-editor.mjs`, E2–E4)
+
+계획의 Task 5다. 진짜 편집기를 arm64 컨테이너에 붙인다. 컨테이너는 `--platform linux/arm64`와 같은 에뮬레이션으로 돈다. 편집기는 `m3b.mjs`가 띄운다. 디버그와 시험 실행은 재지 않는다(에뮬레이션이 ptrace를 지원하지 않는다).
+
+```powershell
+node scripts/e2e/onprem.mjs up
+pnpm build; pnpm --filter sbuild-ui package:dev
+node scripts/e2e/arm64vm.mjs images rust csharp
+node scripts/e2e/m15-editor.mjs setup E2 --proxy http://http.docker.internal:3128   # 이름 풀이가 막히는 PC만 --proxy
+node scripts/e2e/m15-editor.mjs run E2       # Cursor와 Rust. 끝나면 E2와 E4-cursor의 결과 줄
+node scripts/e2e/m15-editor.mjs clean E2
+node scripts/e2e/m15-editor.mjs setup E3 --proxy http://http.docker.internal:3128
+node scripts/e2e/m15-editor.mjs run E3       # VS Code와 C#. 끝나면 E3과 E4-code의 결과 줄
+node scripts/e2e/m15-editor.mjs clean E3
+node scripts/e2e/onprem.mjs down
+```
+
+- 클론은 하네스가 직접 암호화해 커밋한다. 가져오기를 쓰면 첫 세션이 제품의 이미지 태그(`sbuild-dev-<언어>:<판>`)로 뜨고, 없으면 만든다. 클론의 `schrodinger.yml`이 `devImage: sbuild-e2e-m15-<언어>:arm64`를 가리키고, 큐는 언어를 고르지 않는다.
+- `setup`은 `sbuild-<편집기>-(bin|ext)-arm64` 볼륨이 이미 있으면 멈춘다. 없으면 이번 실행 ID의 라벨을 붙여 만든다. `clean`은 그 라벨이 있는 것만 지운다.
+- `run`은 컨테이너가 뜨면 이미지 ID와 볼륨을 본다. 시험용 이미지가 아니거나 `-arm64` 볼륨 둘 말고 다른 볼륨이 있으면 편집기를 바로 끝내고 실패한다.
+- 접미사 없는 편집기 볼륨 넷(평소에 쓰는 것)은 읽기 전용으로만 붙인다. 파일 경로와 크기의 해시를 `setup` 앞과 `run` 뒤에 견준다. 그 사이에 평소의 편집기로 편집을 시작하면 달라질 수 있으니 하지 않는다.
+- Cursor는 새 볼륨에 마켓 확장을 넣기 전에 게시자를 신뢰할지 묻는다. `run E2`가 `uia-trust.ps1`로 답한다.
+
+| 항목 | 통과하는 조건 |
+|---|---|
+| E2 | 큐의 모든 단계(컨테이너가 `aarch64`, rust-analyzer가 고정한 판의 arm64 바이너리, 정의로 이동, 저장)와, 세션이 끝난 뒤 클론의 그 파일이 고친 글의 암호문임 |
+| E3 | 큐의 모든 단계(컨테이너가 `aarch64`, 알림 `csharpUnsupportedArch`, C# 포크가 없음, 저장)와, 클론의 그 파일이 고친 글의 암호문임 |
+| E4-`<편집기>` | 컨테이너가 시험용 이미지와 `-arm64` 볼륨 둘만 쓰고, 평소의 볼륨 넷이 앞뒤로 같음 |
+
 ## 정리
 
 ```powershell

@@ -1,0 +1,117 @@
+{
+  "runId": "m15-rust-{{startMs}}",
+  "steps": [
+    {
+      "step": "connect",
+      "window": "local",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}"
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "container-is-arm64",
+      "argv": [
+        "sh",
+        "-c",
+        "test \"$(uname -m)\" = aarch64"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "rust-extensions",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:wait-extensions.sh}}",
+        "sh",
+        "rust-lang.rust-analyzer",
+        "llvm-vs-code-extensions.lldb-dap"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1000000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "rust-analyzer-is-the-pin",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:rust-analyzer-source.sh}}",
+        "sh",
+        "{{rustAnalyzerPin}}"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "rust-analyzer-is-arm64",
+      "argv": [
+        "sh",
+        "-c",
+        "for f in /root/.cursor-server/extensions/rust-lang.rust-analyzer-*/server/rust-analyzer; do [ \"$(od -An -tx1 -j18 -N2 \"$f\" | tr -d \" \")\" = b700 ] || exit 1; done"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "languageCheck",
+      "window": "container",
+      "path": "src/main.rs",
+      "definition": {
+        "line": 5,
+        "character": 18
+      },
+      "tries": 60,
+      "intervalMs": 10000
+    },
+    {
+      "step": "openFile",
+      "window": "container",
+      "path": "src/main.rs"
+    },
+    {
+      "step": "editUnsaved",
+      "window": "container",
+      "path": "src/main.rs",
+      "content": "fn helper() -> i32 {\n    43\n}\n\nfn main() {\n    let answer = helper();\n    println!(\"saved {answer}\");\n}\n"
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "src/main.rs",
+        "sha256": "e2e275ce73d25a17ee7580e8c4403d1e0d58eac0bd58845f9fb2d96b23e8eae2"
+      },
+      "timeoutMs": 120000
+    },
+    {
+      "step": "repoVersion",
+      "window": "container",
+      "path": "src/main.rs"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 600000
+    }
+  ]
+}

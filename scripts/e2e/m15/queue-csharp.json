@@ -1,0 +1,101 @@
+{
+  "runId": "m15-csharp-{{startMs}}",
+  "steps": [
+    {
+      "step": "connect",
+      "window": "local",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}"
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "container-is-arm64",
+      "argv": [
+        "sh",
+        "-c",
+        "test \"$(uname -m)\" = aarch64"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "messageShown",
+        "id": "csharpUnsupportedArch"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "csharp-extensions",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:wait-extensions.sh}}",
+        "sh",
+        "nifty.nifty-dotnet"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1000000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "no-csharp-fork",
+      "argv": [
+        "sh",
+        "-c",
+        "for d in /root/.vscode-server/extensions/muhammad-sammy.csharp-* /root/.vscode-server/extensions/ms-dotnettools.*; do [ -e \"$d\" ] && exit 1; done; exit 0"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "openFile",
+      "window": "container",
+      "path": "Program.cs"
+    },
+    {
+      "step": "editUnsaved",
+      "window": "container",
+      "path": "Program.cs",
+      "content": "int answer = 43;\nSystem.Console.WriteLine($\"saved {answer}\");\n"
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "Program.cs",
+        "sha256": "a6e6134097620f726ea0bff4daad89eabff2067dcc30c6aa76cfd11964f6ccc3"
+      },
+      "timeoutMs": 120000
+    },
+    {
+      "step": "repoVersion",
+      "window": "container",
+      "path": "Program.cs"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 600000
+    }
+  ]
+}
