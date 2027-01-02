@@ -13,20 +13,22 @@
 // arm64 volumes itself, so they cannot have a measuring name: setup stops when one exists, and makes them with this
 // run's label, by which clean finds them. The clone is encrypted here instead of imported: an import's first session
 // starts the product's own image tag, and would build it.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { commitRepo, docker, lines, projectKeys, readAccounts } from './m3a.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..', '..');
 const OUT_DIR = join(tmpdir(), 'sbuild-e2e');
 const RECORDS = join(OUT_DIR, 'm15');
+/** m3b's list of the M4 clones; it is there while an M4 measurement is. */
+const M4_CLONES = join(OUT_DIR, 'm3b', 'm4-clones.json');
 const PROJECT = 'SchrodingerBuild';
 const RUN_LABEL = 'sbuild.e2e.run';
 /** m3b.mjs reads the volumes with the same image. */
@@ -86,11 +88,18 @@ export function noticesOf(log) {
   return [...new Set(ids)];
 }
 
-/** Tells, from looks at whether the session's container is there, when it has been gone for longer than `graceMs`. */
+/** The longest a queue waits for the editor to come back after its session ended, and a minute. */
+export const SESSION_GONE_MS = 11 * 60_000;
+
+/**
+ * Tells, from looks at whether the session's container is there, when it has been gone for longer than `graceMs`.
+ * `undefined`: docker did not answer, which says nothing.
+ */
 export function sessionWatch(graceMs) {
   let seen = false;
   let goneSince;
   return (there, now) => {
+    if (there === undefined) return false;
     if (there) {
       seen = true;
       goneSince = undefined;
@@ -98,6 +107,9 @@ export function sessionWatch(graceMs) {
     return goneSince !== undefined && now - goneSince > graceMs;
   };
 }
+
+/** One bad container is enough: the verdicts are of every container of the clone, also one an earlier run left. */
+export const sessionVerdict = (verdicts) => verdicts.find((v) => !v.ok) ?? verdicts.at(-1);
 
 /** The one edit a queue makes and lets the editor save. */
 export function savedEdit(queue) {
@@ -126,8 +138,9 @@ export const unseal = (c, keys, relPath, data) => c.decryptFile({ data, relPath,
 
 const nameOf = (id) => `m15${id.toLowerCase()}`;
 const cloneDir = (id) => join(OUT_DIR, 'm3b', 'clones', nameOf(id));
+const profileDir = (id, part) => join(OUT_DIR, 'profiles', `${nameOf(id)}-${part}`);
 const recordFile = (id) => join(RECORDS, `${id}.json`);
-const volumeInspect = async (name) => JSON.parse(await docker('volume', 'inspect', name).catch(() => '[]'))[0];
+const volumeInspect = async (name) => JSON.parse(await docker('volume', 'inspect', name))[0];
 const volumeNames = async () => lines(await docker('volume', 'ls', '-q'));
 
 /** `<files> <hash of their paths and sizes>`, or `absent`: a mount would make a volume that is not there. */
@@ -216,13 +229,23 @@ async function setup(id, { proxy }) {
 
 /** Cursor asks whether to trust each publisher whose extension goes into the new, empty volume: at most two here. */
 function answerTrust(id) {
-  const profile = join(OUT_DIR, 'profiles', `${nameOf(id)}-ud`);
-  const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(HERE, 'm3b', 'uia-trust.ps1'), '-UserDataDir', profile, '-Actions', 'trust,trust', '-TimeoutSec', '3600'];
+  const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(HERE, 'm3b', 'uia-trust.ps1'), '-UserDataDir', profileDir(id, 'ud'), '-Actions', 'trust,trust', '-TimeoutSec', '3600'];
   return spawn('powershell', args, { stdio: 'inherit', windowsHide: true });
 }
 
-/** A queue ends the session itself, and is then done within seconds. */
-const SESSION_GONE_MS = 3 * 60_000;
+/** The running containers of the clone, by ID; undefined when docker does not answer in time. */
+async function cloneContainers(id) {
+  const ask = async (...args) => (await promisify(execFile)('docker', args, { encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 })).stdout;
+  try {
+    const ids = lines(await ask('ps', '-q', '--no-trunc', '--filter', 'label=io.sbuild.clone'));
+    if (ids.length === 0) return [];
+    return JSON.parse(await ask('container', 'inspect', ...ids)).filter((c) =>
+      c.Mounts?.find((m) => m.Destination === '/repo')?.Source.replaceAll('\\', '/').toLowerCase().endsWith(`/m3b/clones/${nameOf(id)}`),
+    );
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Judges the session's container once it runs, and watches it to the end. Another image or volume, or a session that
@@ -230,17 +253,13 @@ const SESSION_GONE_MS = 3 * 60_000;
  */
 async function watchContainer(id, expected, over) {
   const gone = sessionWatch(SESSION_GONE_MS);
+  const verdicts = new Map();
   let verdict;
   while (!over()) {
-    let there = false;
-    for (const container of lines(await docker('ps', '-q', '--filter', 'label=io.sbuild.clone').catch(() => ''))) {
-      const [inspect] = JSON.parse(await docker('container', 'inspect', container).catch(() => '[]'));
-      const repo = inspect?.Mounts?.find((m) => m.Destination === '/repo');
-      if (!repo?.Source.replaceAll('\\', '/').toLowerCase().endsWith(`/m3b/clones/${nameOf(id)}`)) continue;
-      there = true;
-      verdict ??= containerVerdict(inspect, expected);
-    }
-    const ended = gone(there, Date.now());
+    const containers = await cloneContainers(id);
+    for (const c of containers ?? []) verdicts.set(c.Id, containerVerdict(c, expected));
+    verdict = sessionVerdict([...verdicts.values()]);
+    const ended = gone(containers && containers.length > 0, Date.now());
     if (ended || verdict?.ok === false) {
       await m3b(['kill-editor', '--profile', nameOf(id)]);
       return { ...verdict, ended };
@@ -280,7 +299,7 @@ async function run(id) {
   const seconds = Math.round((Date.now() - t0) / 1000);
   const saved = await cloneEdit(id, edit);
   const changed = changedVolumes(record.before, await requesterVolumes());
-  const passed = code === 0 && container.ok && saved.ok;
+  const passed = code === 0 && !stopped && container.ok && saved.ok;
   const alone = container.ok && changed.length === 0;
   const notices = noticesOf(await readFile(join(OUT_DIR, 'm3b', `${nameOf(id)}.jsonl`), 'utf8').catch(() => ''));
   say(`${id}: ${passed ? 'PASS' : 'FAIL'} emulated, ${container.ended ? 'the session ended before the queue' : stopped ? 'the editor was stopped' : `queue exit ${code}`}, ${container.note}; ${saved.note}; notices: ${notices.join(' ') || 'none'} (${seconds}s)`);
@@ -290,13 +309,16 @@ async function run(id) {
 
 async function clean(id) {
   const { runId } = await readRecord(id);
+  if (existsSync(M4_CLONES)) throw new Error('an M4 measurement has clones here, and m3b cleanup would remove them too: nothing removed');
   // The profile, the clone, and the clone's container first: it uses the volumes.
   const code = await m3b(['cleanup', '--profile', nameOf(id), '--clone-name', nameOf(id)]);
   if (code !== 0) throw new Error(`m3b cleanup exited ${code}; the volumes stay`);
-  for (const name of Object.values(ARM64_VOLUMES[CASES[id].editor])) {
-    const inspect = await volumeInspect(name);
-    if (inspect === undefined) continue;
-    if (!ownVolume(inspect, runId)) {
+  // m3b only says so. The record stays with what is left, or neither setup nor clean would take the case again.
+  const left = [cloneDir(id), profileDir(id, 'ud'), profileDir(id, 'ext')].filter((dir) => existsSync(dir));
+  if (left.length > 0) throw new Error(`still there, something uses it: ${left.join(' ')}; the volumes stay, run clean ${id} again`);
+  const names = await volumeNames();
+  for (const name of Object.values(ARM64_VOLUMES[CASES[id].editor]).filter((n) => names.includes(n))) {
+    if (!ownVolume(await volumeInspect(name), runId)) {
       say(`${name} is not of this run: not removed`);
       continue;
     }

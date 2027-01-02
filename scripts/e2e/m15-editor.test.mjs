@@ -8,6 +8,7 @@ import {
   ARM64_VOLUMES,
   CASES,
   REQUESTER_VOLUMES,
+  SESSION_GONE_MS,
   containerVerdict,
   editVerdict,
   changedVolumes,
@@ -15,6 +16,7 @@ import {
   noticesOf,
   ownVolume,
   savedEdit,
+  sessionVerdict,
   sessionWatch,
   testImage,
 } from './m15-editor.mjs';
@@ -117,6 +119,33 @@ test('a session whose container went away ends the run, but not while the queue 
   assert.equal(again(true, 50_000), false);
   assert.equal(again(false, 70_000), false);
   assert.equal(again(false, 131_000), true);
+});
+
+test('docker not answering says nothing about the session: it is not counted as gone', () => {
+  const watch = sessionWatch(60_000);
+  watch(true, 0);
+  assert.equal(watch(undefined, 100_000), false);
+  assert.equal(watch(undefined, 200_000), false);
+  // Gone is counted from the first answer that says so.
+  assert.equal(watch(false, 201_000), false);
+  assert.equal(watch(false, 262_000), true);
+});
+
+test('a healthy end is never cut short: the time after the container went is longer than a queue waits for the editor to come back', () => {
+  for (const name of ['queue-rust.json', 'queue-csharp.json']) {
+    const stops = queue(name).steps.filter((s) => s.step === 'stopEditing');
+    assert.equal(stops.length, 1);
+    assert.ok(SESSION_GONE_MS > stops[0].switchTimeoutMs, name);
+  }
+});
+
+test('every container of the clone is judged: one left from an earlier run does not answer for the new one', () => {
+  const ok = { ok: true, note: 'the test image, volumes a b' };
+  const bad = { ok: false, note: 'ANOTHER IMAGE, volumes a b' };
+  assert.equal(sessionVerdict([]), undefined);
+  assert.deepEqual(sessionVerdict([ok]), ok);
+  assert.deepEqual(sessionVerdict([ok, bad]), bad);
+  assert.deepEqual(sessionVerdict([bad, ok]), bad);
 });
 
 test('the saved edit is the one the queue makes, in a file of the clone, and it changes it', () => {
