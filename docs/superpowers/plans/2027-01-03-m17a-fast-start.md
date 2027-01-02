@@ -37,11 +37,13 @@
 | **미리 읽을 때의 호출** | `lstat` 없이 `O_NOFOLLOW`·`O_NONBLOCK`으로 열고 머리말만 읽는다 | 파일마다 호스트 왕복이 네 번에서 세 번이 된다. 링크는 열리지 않고, FIFO에서 멈추지 않는다. 폴더와 그 밖의 것은 "모름"이 되어 지금 코드가 판단한다 |
 | **나란히 읽기를 켜는 크기** | 파일이 32개를 넘을 때만 켠다(`PARALLEL_FROM`) | 작은 저장소에서는 얻는 것이 없다. 호출의 순서와 수를 보는 지금의 시험을 고치지 않는다 |
 | **차례를 내주는 때** | 항목 64개(`RESCAN_SLICE`)를 본 뒤, 큐에 기다리는 것이 있을 때만 내준다 | 기다리는 것이 없으면 미리 읽은 것을 버릴 까닭이 없다 |
-| **누가 먼저 가나** | 저장과 저장소 알림만이 아니라 큐에 있던 모든 작업이 먼저 간다 | 남은 토막을 큐의 끝에 세우면 순서를 따로 가릴 것이 없다. 새로 온 것은 저절로 그 뒤에 선다. 합치기와 경로 정착도 덜 기다린다 |
-| **이름 없는 저장소 변경** | `enqueueRepo('')`도 토막으로 나눈 전체 맞춤으로 한다 | 설계가 다루지 않은 길이다. 호스트에서 한꺼번에 500개 넘게 바뀌면 `sbuild-ui`가 이것을 보낸다. 지금은 저장소 전체를 걷는 작업 하나라 3,000개에서 저장이 19초 기다린다. `repo-watcher.ts`의 주석도 이것을 "full rescan"이라고 부른다 |
-| **맞춤이 도는 중에 또 부탁받음** | 지금 것을 마치고 한 번 더 한다. 그사이의 부탁은 몇 개든 하나로 친다 | 큐에서 기다리는 `!rescan`이 지금도 그렇게 합쳐진다 |
+| **누가 먼저 가나** | 저장과 저장소 알림만이 아니라 큐에 있던 모든 작업이 먼저 간다 | 남은 토막을 큐의 끝에 세우면 작업끼리의 순서가 지금 그대로다. 저장과 알림만 앞세우면 저장이 그보다 먼저 온 합치기나 경로 정착을 앞지른다. 새로 온 것은 저절로 그 뒤에 선다. 토막 사이에 재암호화가 통째로 들어와도 맞춤은 항목마다 새로 보므로 어긋나지 않는다(Task 2가 시험한다) |
+| **이름 없는 저장소 변경** | `enqueueRepo('')`도 토막으로 나눈 전체 맞춤으로 한다 | 설계가 다루지 않은 길이다. 호스트에서 한꺼번에 500개 넘게 바뀌면 `sbuild-ui`가 이것을 보낸다. 지금은 저장소 전체를 걷는 작업 하나라 3,000개에서 저장이 19초 기다린다. `repo-watcher.ts`의 주석도 이것을 "full rescan"이라고 부른다. 작업 공간 쪽 훑기와 보관소 정리가 더 돌지만 메모리의 파일이다 |
+| **맞춤은 한 번에 하나** | 첫 토막부터 마지막 토막까지를 하나로 친다. 그사이에 `fullRescan()`이나 `enqueueRepo('')`가 오면 몇 개든 "끝나고 한 번 더"로만 적고 `!rescan`을 세우지 않는다 | 큐는 기다리는 작업만 합친다. 도는 중에 또 세우면 두 훑기가 토막마다 엇갈리고, 지워졌다는 판단을 서로 모른다 |
+| **지워졌다는 판단** | 부모가 지워졌으면 아래도 지워진 것으로 본다. 아래 폴더가 그사이 다시 생겼어도 그 훑기에서는 그 안에 만들지 않는다 | 설계 5.3의 글이다. 지금 코드는 작업 공간에 없는 폴더에만 이 판단을 넘긴다 |
 | **폴더를 이어 만들 때** | 부모를 따로 보지 않고 `mkdir`을 한 단계만 한다. `ENOENT`와 `ENOTDIR`이면 부모가 지워진 것으로 본다 | 보고 나서 만드는 사이가 없어진다. 호출도 하나 준다 |
 | 경로 위쪽 폴더의 확인 | 깊이마다 차례로 묻던 `lstat`을 한꺼번에 묻고 위에서부터 판단한다 | 호스트 왕복 한 번으로 끝난다. 판단과 알림은 같다 |
+| **첫 풀기의 실패** | 파일마다 가린다. 읽거나 쓰지 못한 파일만 남겨 지금 코드로 한다. 목록을 읽지 못했거나 뜻밖의 오류가 나면 지금의 훑기를 처음부터 한다 | 설계는 어떤 실패든 처음부터다. 이미 넣은 것은 nonce가 같아 결과가 같고, 파일 하나 때문에 50,000개를 다시 훑지 않는다 |
 | 첫 풀기에서 쓰는 법 | 임시 파일에 쓰고, 자리가 비었는지 본 뒤 이름을 바꾼다. 자리가 찼으면 남긴 것으로 친다 | 지금의 `writeWorkspace`와 같은 길이다 |
 | 여러 파일이 잘못됐을 때의 오류(CLI) | `eachOf`가 가장 앞 항목의 오류를 던진다. 목록을 읽다 난 오류도 그 폴더의 자리에 둔다 | 5.5 "훑는 순서로 가장 앞의 것" |
 | 모듈의 자리 | `packages/sync/src/parallel.ts`. CLI는 `@sbuild/sync/parallel`만 가져온다 | `@sbuild/targets/glob`과 같은 방법이다. 도우미 번들에 엔진이 들어가지 않게 시험이 본다 |
@@ -184,20 +186,24 @@ export function randomRun(seed: number, opts: { rescanSlice: number; parallelFro
   - `a save goes first inside one folder of 300 files`: 같은 기준, 폴더 하나.
   - `so does a change of the repo`: 아직 보지 않은 파일을 호스트가 바꾸고 `enqueueRepo` → 한 토막 안에 작업 공간에 있다.
   - `what comes in during a turn waits for the next slice`: 차례 안에서 저장 둘을 더 부른다 → 다음 항목 64개를 본 뒤에 쓴다.
-  - `a rescan gets to its end under saves that never stop`: 저장의 쓰기마다 새 저장을 부른다 → 마지막 파일까지 본다. 그때까지의 저장은 `파일 수 / 토막 + 1`번 이하다.
+  - `a rescan gets to its end under saves that never stop, and under changes of the repo that never stop`: 저장의 쓰기마다 새 저장을, 저장소 알림 하나가 끝날 때마다 새 알림을 부른다 → 마지막 파일까지 본다. 그때까지의 저장은 `파일 수 / 토막 + 1`번 이하다.
   - `with nothing waiting a rescan gives no turn`: 파일 500개 → `writer`가 불린 횟수와 상관없이 큐의 작업은 하나다(`flushBatch`가 가득 찬 묶음만 보낸다: 쓰기 130개 → `[64, 64, 2]`).
 - [ ] **Step 3: 실패하는 시험, 경계마다.** `rescanSlice: 1`로, 아래의 변경을 경계 `k = 0, 1, 2, …`마다 한 번씩 끼워 넣고 처음부터 다시 한다. 끝에 양쪽이 같다.
   - `a file deleted on one side at any boundary is gone from the other`: 작업 공간에서, 클론에서.
   - `a file renamed at any boundary has one name on both sides`
   - `a deleted folder with empty folders in it does not come back`: `d/`, `d/e/`, `d/e/f/`, `d/x.txt`. 폴더와 빈 하위 폴더가 어느 쪽에도 없다.
-  - `a folder made again after the rescan saw it gone gets none of its old folders`
+  - `a folder made again after the rescan saw it gone gets none of its old folders, and a folder made again below it none of its own`
+  - `a folder from a change of the repo still makes the folders above it`: `enqueueRepo('a/b/c')`, 작업 공간에 `a`가 없다.
+  - `a merge, a settled path and a rekey queued during a slice end as they do without a rescan, and so does the rescan`
   - `a folder that became a file is a file on both sides`: 양쪽이 함께 바꾸지 않았으므로 `CONFLICT`가 없다.
   - `a .gitignore changed between two slices holds for the rest`: 새로 무시되는 새 파일이 클론에 없고, 풀린 파일은 있다.
   - `what the slice has batched is sent before the queue has its turn`: 맞춤이 모은 쓰기가 있는 채로 차례를 내준다 → `calls`에서 그 쓰기가 저장보다 앞이다.
 - [ ] **Step 4: 실패하는 시험, 답과 끊기.**
-  - `fullRescan answers after its last slice and not at a turn`: 차례를 내준 동안 약속이 이뤄지지 않는다.
+  - `fullRescan answers after its last slice and the jobs that slice queued, and not at a turn`: 차례를 내준 동안에도, 마지막 토막의 쓰기가 `changed`를 받아 세운 `r:` 작업이 끝나기 전에도 약속이 이뤄지지 않는다.
   - `a second fullRescan during the first runs after it, and both answer`: 셋을 불러도 훑기는 둘이다.
+  - `a change of the repo without a name during a rescan starts no second walk beside it`: 앞의 훑기가 끝난 뒤에 한 번 더 돈다.
   - `a flush during a slice and during a turn goes first, and the given-up rescan answers`: 남은 파일을 보지 않는다.
+  - `a last flush drops the rest of the rescan, and the rescan still answers`: `{ last: true }`. `enqueueRepo('')`가 시작한 맞춤도 다시 서지 않는다.
   - `dispose during a turn`: `fullRescan()`이 지금의 `dispose()` 시험과 같은 답을 하고, 그 뒤로 `fs`를 부르지 않는다.
   - `the rescan inside an import is not split`: 복사가 끝난 뒤의 훑기에서 부른 저장은 가져오기 뒤에 쓴다.
   - `a change of the repo without a name is a rescan in turns`: `enqueueRepo('')` 중의 저장이 한 토막 안에 쓰이고, 바뀐 파일이 모두 온다.
@@ -205,11 +211,11 @@ export function randomRun(seed: number, opts: { rescanSlice: number; parallelFro
 - [ ] **Step 5: 실패하는 시험, 무작위.** `random-changes.test.ts`: 씨앗 40개를 토막 1로, 20개를 토막 1과 늦게 보이는 쓰기로 돈다 → `randomRun`이 모두 빈 목록이다. 판정은 보고서의 셋이다. 양쪽이 같다, 마지막으로 쓴 내용이 어느 한쪽에 있거나 한 번은 다른 쪽에 닿았다, 한쪽만 고친 경로는 그 결과 그대로다(`CONFLICT`가 난 회차는 뺀다). 시험이 결함을 잡는지는 `SyncEngine.stillHolds`가 늘 참을 답하게 한 회차에서 빈 목록이 아닌 것으로 본다.
 - [ ] **Step 6: 실패를 본다.** `pnpm --filter @sbuild/sync test test/turns.test.ts test/rescan-turns.test.ts test/random-changes.test.ts` → FAIL. 무작위 시험은 지금의 엔진에서도 통과할 수 있다. 그때는 Step 7의 도중에 깨지는지로 본다.
 - [ ] **Step 7: 구현.**
-  - 첫 토막은 `!rescan`, 이어지는 토막은 `!rescan+`으로 큐의 끝에 세운다. 둘 다 양보하는 작업이다. 이어지기 전에 `longCut`을 맡을 때의 값과 견줘, 달라졌으면 그만둔다.
-  - `between(walk)`는 먼저 `checkYield()`를 한다. `turns`가 있고 `entries`가 토막에 찼고 큐가 비어 있지 않으면: 묶음을 보내고, `bulk`·`batching`·`rulesDirty`를 적어 두고 끄고, `pause()`하고, `check()`하고, 되돌린다. `rulesDirty`는 차례 안에서 켜진 것과 합친다.
+  - 첫 토막은 `!rescan`, 이어지는 토막은 `!rescan+`으로 큐의 끝에 세운다. 둘 다 양보하는 작업이다. 이어지기 전에 `longCut`을 맡을 때의 값과 견줘, 달라졌으면 그만둔다. 첫 토막이 시작할 때부터 끝나거나 그만둘 때까지가 맞춤 하나이고, 그동안의 부탁은 `again` 표시 하나로 적는다.
+  - `between(walk)`는 먼저 `checkYield()`를 한다. `turns`가 있고 `entries`가 토막에 찼고 큐가 비어 있지 않으면: 묶음을 보내고, `bulk`·`batching`·`rulesDirty`를 적어 두고 끄고, `pause()`하고, `check()`하고, 되돌린다. `rulesDirty`는 차례 안에서 켜진 것과 합친다. `rulesStale`과 그 타이머는 그대로 둔다. 이어진 훑기의 다음 항목이 그것을 보고 규칙을 다시 읽는다.
   - `kindConflict`와 가져오기는 `walk` 없이 부른다.
-  - 훑기가 위에서부터 만드는 폴더는 한 단계 `mkdir`로 만든다. `ENOENT`와 `ENOTDIR`이면 `gone`이다. `EEXIST`이면 지금의 `mkdir`을 불러 폴더가 아닐 때의 오류를 그대로 낸다. `enqueueRepo`로 온 폴더 자신은 지금처럼 부모까지 만든다.
-  - `enqueueRepo('')`는 맞춤을 부탁하고, 끊기면 다시 부탁한다.
+  - 훑기가 위에서부터 만드는 폴더는 한 단계 `mkdir`로 만든다. `ENOENT`와 `ENOTDIR`이면 `gone`이다. 부모가 `gone`이면 그 폴더가 작업 공간에 있어도 `gone`이고 만들지 않는다. `EEXIST`이면 지금의 `mkdir`을 불러 폴더가 아닐 때의 오류를 그대로 낸다. `enqueueRepo`로 온 폴더 자신은 지금처럼 부모까지 만든다.
+  - `enqueueRepo('')`는 맞춤을 부탁하고, `flushWorkspace`에 끊기면 다시 부탁한다. 세션이 끝나는 중(`ending`)이면 부탁하지 않는다.
 - [ ] **Step 8: 통과를 본다.** 같은 명령, `@sbuild/sync`와 `sbuild-workspace` 전체, `node scripts/test-linux.mjs` → PASS. 로컬에서 씨앗 1,000개를 한 번 돌려 결과를 PR에 적는다. 커밋: `feat(sync): M17 Task 2 전체 맞춤이 저장에 차례를 내준다`.
 
 ---
@@ -293,10 +299,10 @@ export function readPlainFile(fs: SyncFs, absPath: string, room: (bytes: number)
   - `a name that is taken meanwhile is not overwritten`: 목록을 만든 뒤 작업 공간에 같은 이름의 파일이 생긴다 → 그 글이 남고, 지금처럼 충돌로 처리한다.
   - `a workspace that has files, and an engine that took over a record, are walked one by one`
   - `a start that ends half way leaves the clone as it was`: 20번째 쓰기에서 `dispose()` → `initialLoad()`가 지금과 같은 답을 하고, 그 뒤로 쓰지 않는다. 같은 기록으로 새 엔진을 띄우면 모두 들어오고 클론에서 지운 것이 0이다.
-  - `a folder that cannot be listed goes the old way`
+  - `a folder that cannot be listed goes the old way`: 지금의 재시도로 들어오고, 이미 넣은 파일을 다시 풀지 않는다.
   - `random-changes.ts`의 첫 풀기에도 `parallelFrom`을 넘긴다.
 - [ ] **Step 2: 실패를 본다.** `pnpm --filter @sbuild/sync test test/first-load.test.ts` → FAIL.
-- [ ] **Step 3: 구현.** `initialLoad`가 기록을 이어받은 뒤, 기록·강제로 남긴 사본·확인되지 않은 쓰기가 없고 작업 공간이 비었으면 새 길로 간다. 저장소를 단계마다 나란히 읽어 훑는 순서의 목록을 만들고, 폴더를 먼저 만들고, 파일을 `eachOf`로 처리한다. 읽은 내용의 판단은 `readRepo`에서 꺼낸 함수 하나(`repoContent(data, plainRel)`)를 지금 코드와 함께 쓴다. `ok`가 아닌 것은 모두 목록에 남겨, 끝난 뒤 훑는 순서로 `reverseSafe`를 부른다. 멈춤(`Stopped`)만 밖으로 던진다.
+- [ ] **Step 3: 구현.** `initialLoad`가 기록을 이어받은 뒤, 기록·강제로 남긴 사본·확인되지 않은 쓰기가 없고 작업 공간이 비었으면 새 길로 간다. 저장소를 단계마다 나란히 읽어 훑는 순서의 목록을 만들고, 폴더를 먼저 만들고, 파일을 `eachOf`로 처리한다. 읽은 내용의 판단은 `readRepo`에서 꺼낸 함수 하나(`repoContent(data, plainRel)`)를 지금 코드와 함께 쓴다. `ok`가 아닌 것은 모두 목록에 남겨, 끝난 뒤 훑는 순서로 `reverseSafe`를 부른다. 멈춤(`Stopped`)은 밖으로 던지고, 그 밖의 오류가 여기까지 오면 지금의 훑기를 처음부터 한다.
 - [ ] **Step 4: 통과를 본다.** 같은 명령, 두 패키지 전체, `node scripts/test-linux.mjs` → PASS. 커밋: `perf(sync): M17 Task 4 첫 풀기가 여러 파일을 나란히 푼다`.
 
 ---
