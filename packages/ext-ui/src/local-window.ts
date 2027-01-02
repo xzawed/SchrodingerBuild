@@ -53,6 +53,7 @@ import {
   imageExists,
   imageFacts,
   imageId,
+  imagePlatform,
   isDevImage,
   overlayOnEnv,
   pullImage,
@@ -969,10 +970,6 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
               return false;
             }
           }
-          if (!(await isDevImage(tag))) {
-            fail('imageLabelMissing', `${tag} 이미지에 개발 이미지 라벨이 없습니다.`);
-            return false;
-          }
           runImage = tag;
         } else if (image.kind === 'image') {
           if (!(await imageExists(image.ref))) {
@@ -1000,6 +997,18 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         } else {
           return false;
         }
+        // M15 design 5.1: from here on only the inspected ID, for a tag could move to an image of another architecture,
+        // whose editor volumes must not be mounted.
+        const platform = await imagePlatform(runImage);
+        if (platform === undefined) {
+          fail('imageArchUnknown', '개발 이미지의 아키텍처를 읽지 못해 편집을 시작하지 않습니다. Docker가 켜져 있는지 확인하세요.');
+          return false;
+        }
+        if (target === undefined && image.kind === 'builtin' && !(await isDevImage(platform.id))) {
+          fail('imageLabelMissing', `${runImage} 이미지에 개발 이미지 라벨이 없습니다.`);
+          return false;
+        }
+        ctx.log(`editor volumes: ${platform.arch}`);
         try {
           for (const dir of dataDirs) await mkdir(dir, { recursive: true });
           // Again with links resolved: a link in the data folders' path could lead into the clone (M7 design 5.1).
@@ -1036,7 +1045,8 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         const startId = randomUUID();
         const args = runArgs({
           name,
-          image: runImage,
+          image: platform.id,
+          arch: platform.arch,
           projectId,
           cloneId,
           startId,

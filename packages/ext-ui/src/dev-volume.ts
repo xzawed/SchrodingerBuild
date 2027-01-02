@@ -2,7 +2,8 @@
 // `sbuild-<kind>-ext` must stay as it is (C# download plan C4). No vscode.
 
 const NAME = /^sbuild-e2e-ext-[a-z0-9][a-z0-9-]{0,31}$/;
-const MOUNT = /^type=volume,source=sbuild-(?:code|cursor)-ext,(?=target=)/;
+// With the architecture of `editorVolumes` when it is not amd64.
+const MOUNT = /^type=volume,source=sbuild-(?:code|cursor)-ext(?:-[a-z0-9]+)?,(?=target=)/;
 
 /** `runArgs`' result with the volume `name` in place of the extensions volume. */
 export function withExtVolume(args: readonly string[], name: string): string[] {

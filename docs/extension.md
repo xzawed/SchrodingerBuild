@@ -983,7 +983,7 @@ Docker의 오류 글에는 이 PC의 폴더 경로가 들어가고, 경로에는
 | `--label devcontainer.metadata=[{"remoteUser":"root"}]` | 컨테이너 확장은 연결할 때 이 라벨에서 로그인 사용자를 읽고, VS Code는 추가할 확장과 연결 뒤 명령도 읽는다. `docker run`의 라벨은 이미지의 같은 라벨을 통째로 대신하므로(엔진 29.10.2에서 `docker container inspect`로 쟀다), 이미지에 이 라벨이 있어도 사용자는 `root`이고 확장이 더해지지 않는다. 라벨을 읽는 방식은 확장 번들(Cursor `anysphere.remote-containers` 1.0.42, VS Code Dev Containers 0.491.0)을 읽어 확인했다. 편집기로 연결해 보는 것은 실측하지 않았다. 사용자가 이 PC에 직접 만든 연결 설정(attached container configuration)의 `remoteUser`는 라벨보다 앞선다 |
 | `--no-healthcheck` | 이미지의 `HEALTHCHECK`를 돌리지 않는다. Docker는 그 출력을 컨테이너의 상태에 적어 둔다(로그 방식과 상관없다) |
 | 바꾼 이미지는 이미지 ID로 실행 | 검사한 이미지가 실행된다(위 "바꾼 개발 이미지") |
-| 볼륨 `sbuild-<cursor\|code>-bin` → 에디터 서버 실행 파일, `sbuild-<cursor\|code>-ext` → 확장 설치본 | 연결할 때마다 내려받지 않게 캐시한다(아래) |
+| 볼륨 `sbuild-<cursor\|code>-bin` → 에디터 서버 실행 파일, `sbuild-<cursor\|code>-ext` → 확장 설치본. amd64가 아닌 이미지는 이름 뒤에 아키텍처가 붙는다(`sbuild-cursor-bin-arm64`) | 연결할 때마다 내려받지 않게 캐시한다(아래). 띄울 이미지의 ID와 아키텍처를 `docker image inspect` 한 번으로 읽어 볼륨을 고르고, 태그가 아니라 그 ID로 띄운다. 읽지 못하면 편집을 시작하지 않는다(`imageArchUnknown`) |
 | 호스트 포트 없음 | 에디터는 Docker를 통해 연결한다 |
 | 비밀값(토큰, 키)은 인자·환경변수·라벨·파일로 넘기지 않음 | 키는 확장 명령 인자로 메모리에서만 넘긴다. [M2-B1 실측](superpowers/reports/2026-11-02-m2b1-e2e.md)의 항목 M8에서 `docker inspect`, 환경변수, 로그, 볼륨 모두 0건 |
 | 감시 프로세스(`tini` 아래) | 작업 공간 확장이 UI 확장의 30초 핑마다 갱신하는 생존 파일이 290초 동안 갱신되지 않으면 컨테이너를 끝낸다. 생존 파일은 5초마다 본다. PC가 바빠 바퀴가 느려져도 이 간격은 시계(`/proc/uptime`)로 잰다. 작업 수 한도에 닿아 프로그램을 띄울 수 없을 때는 셸의 기능만으로 이어서 본다. 또 0.2초마다 VS Code 에이전트 호스트 프로세스를 끝내고 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다(아래 "컨테이너 안 편집기 설정") |
@@ -1077,6 +1077,10 @@ Docker의 오류 글에는 이 PC의 폴더 경로가 들어가고, 경로에는
 
 에디터 서버와 확장의 두 볼륨은 이 PC의 모든 클론과 프로젝트가 함께 쓴다(의존성 캐시 볼륨은 프로젝트마다 따로다). 지워도 다음 연결 때 다시 내려받는다.
 
+이 두 볼륨은 이미지의 아키텍처마다 따로다(`sbuild-ui` 0.2.15부터). amd64는 이름이 그대로이고, 그 밖은 뒤에 아키텍처가 붙는다(`sbuild-<kind>-bin-arm64`, `sbuild-<kind>-ext-arm64`). 한 Docker에서 amd64와 arm64 컨테이너를 번갈아 띄워도 서로의 서버와 확장을 쓰지 않는다. 의존성 캐시 볼륨은 나누지 않는다. 다섯 캐시(Go, pip, cargo, Maven, NuGet)를 두 아키텍처가 번갈아 써도 섞이지 않았다(M15 스파이크 S3, arm64 쪽은 에뮬레이션).
+
+- **arm64 호스트에서 0.2.14 이하로 편집한 적이 있으면** 접미사 없는 볼륨에 arm64 파일이 남아 있다. arm64 이미지는 새 볼륨을 쓰므로 괜찮지만, 그 호스트에서 amd64 이미지를 띄우면 남은 파일과 섞인다. `sbuild-ui`는 이것을 알아보거나 지우지 않는다. 편집을 모두 끝내고 편집기를 닫은 뒤 접미사 없는 두 볼륨을 지운다(명령은 아래 "믿을 수 없는 코드를 돌린 뒤"의 2번).
+
 ### 믿을 수 없는 코드를 돌린 뒤
 
 컨테이너 안 코드는 이 볼륨들에 쓸 수 있다. 그래서 개발 컨테이너에서 돌린 코드는, 같은 편집기로 여는 이 PC의 모든 프로젝트가 다음 세션에 불러올 에디터 서버와 확장을 바꿀 수 있다. `sbuild-ui`는 볼륨의 내용을 검사하지 않는다. 믿을 수 없는 코드나 의존성을 돌렸으면 다음 편집을 시작하기 전에 볼륨을 지운다.
@@ -1088,6 +1092,8 @@ Docker의 오류 글에는 이 PC의 폴더 경로가 들어가고, 경로에는
    docker volume rm sbuild-cursor-bin sbuild-cursor-ext   # Cursor
    docker volume rm sbuild-code-bin sbuild-code-ext       # VS Code
    ```
+
+   amd64가 아닌 이미지로 편집했으면 이름 뒤에 아키텍처가 붙은 것도 지운다(예: `sbuild-cursor-bin-arm64`, `sbuild-cursor-ext-arm64`). `docker volume ls`로 본다.
 
    `volume is in use`로 실패하면 개발 컨테이너가 남아 있는 것이다. 그 클론을 로컬 창으로 열어 편집 종료를 실행한 뒤 다시 지운다.
 3. 그 프로젝트가 `dev.caches`를 쓰면 의존성 캐시 볼륨도 지운다. `docker volume ls --filter label=io.sbuild.kind=devcache`가 이름을 보여 준다.

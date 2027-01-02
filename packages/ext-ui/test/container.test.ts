@@ -26,6 +26,7 @@ import {
   loaderEnvVerdict,
   dockerRunFailureLog,
   editorKind,
+  editorVolumes,
   extensionInListing,
   hostDataDirs,
   ignoredMaxBytesSetting,
@@ -76,7 +77,7 @@ const IGNORED = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\ignored\\p\\c';
 const OUTBOX = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\outbox\\p\\c';
 const SECCOMP = 'C:\\ext\\resources\\seccomp.json';
 const START = 'fedcba98-7654-4321-8fed-cba987654321';
-const DATA = { startId: START, draftsPath: DRAFTS, ignoredPath: IGNORED, outboxPath: OUTBOX, seccompProfile: SECCOMP };
+const DATA = { startId: START, draftsPath: DRAFTS, ignoredPath: IGNORED, outboxPath: OUTBOX, seccompProfile: SECCOMP, arch: 'amd64' };
 /** What each is for: docs/extension.md "컨테이너의 권한과 작업 수". */
 const KEPT_CAPABILITIES = ['AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'NET_BIND_SERVICE', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT'];
 
@@ -91,6 +92,36 @@ test('attachedContainerUri hex-encodes {"containerName":"/name"} and round-trips
   expect(containerNameFromAuthority('ssh-remote+host')).toBeUndefined();
   expect(containerNameFromAuthority('attached-container+zz')).toBeUndefined();
   expect(containerNameFromAuthority(`attached-container+${Buffer.from('{"containerName":"x"}').toString('hex')}`)).toBeUndefined();
+});
+
+// M15 design 5.1, A1: an amd64 user's volumes keep their names to the letter, or the update would download the editor
+// server and the extensions again.
+test('the editor volumes are one pair per editor and architecture, amd64 under the names it always had', () => {
+  expect(editorVolumes('cursor', 'amd64')).toEqual({ bin: 'sbuild-cursor-bin', ext: 'sbuild-cursor-ext' });
+  expect(editorVolumes('code', 'amd64')).toEqual({ bin: 'sbuild-code-bin', ext: 'sbuild-code-ext' });
+  expect(editorVolumes('cursor', 'arm64')).toEqual({ bin: 'sbuild-cursor-bin-arm64', ext: 'sbuild-cursor-ext-arm64' });
+  expect(editorVolumes('code', 'arm64')).toEqual({ bin: 'sbuild-code-bin-arm64', ext: 'sbuild-code-ext-arm64' });
+  expect(editorVolumes('code', 'riscv64')).toEqual({ bin: 'sbuild-code-bin-riscv64', ext: 'sbuild-code-ext-riscv64' });
+});
+
+test.each(['', 'arm64,x', '../a', 'ARM64', 'arm64\n', 'arm64 '])('the architecture %j names no volume and starts nothing', (arch) => {
+  expect(() => editorVolumes('cursor', arch)).toThrow(new TypeError('invalid architecture'));
+  expect(() => runArgs({ name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code', arch })).toThrow(new TypeError('invalid architecture'));
+});
+
+test('another architecture changes the two editor volumes and nothing else', () => {
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, caches: ['pip' as const] };
+  for (const kind of ['cursor', 'code'] as const) {
+    const amd64 = runArgs({ ...base, kind });
+    const arm64 = runArgs({ ...base, kind, arch: 'arm64' });
+    expect(arm64).toHaveLength(amd64.length);
+    const changed = arm64.flatMap((arg, i) => (arg === amd64[i] ? [] : [[amd64[i], arg]]));
+    const dir = serverDir(kind);
+    expect(changed).toEqual([
+      [`type=volume,source=sbuild-${kind}-bin,target=${dir}/bin`, `type=volume,source=sbuild-${kind}-bin-arm64,target=${dir}/bin`],
+      [`type=volume,source=sbuild-${kind}-ext,target=${dir}/extensions`, `type=volume,source=sbuild-${kind}-ext-arm64,target=${dir}/extensions`],
+    ]);
+  }
 });
 
 test('runArgs matches the fixed layout: pinned watch launch, data mounts, one non-secret env value, no ports', () => {
@@ -311,7 +342,7 @@ test('runArgs rejects a repoPath with a comma or a double quote', () => {
 });
 
 test('runArgs rejects a data folder with a comma, a double quote or a line break', () => {
-  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, startId: START, repoPath: 'D:\\r', kind: 'cursor' as const, seccompProfile: SECCOMP };
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, startId: START, repoPath: 'D:\\r', kind: 'cursor' as const, seccompProfile: SECCOMP, arch: 'amd64' };
   for (const bad of ['C:\\a,b\\d', 'C:\\a"b\\d', 'C:\\a\nb\\d']) {
     expect(() => runArgs({ ...base, draftsPath: bad, ignoredPath: IGNORED, outboxPath: OUTBOX })).toThrow(UnsupportedDataPathError);
     expect(() => runArgs({ ...base, draftsPath: DRAFTS, ignoredPath: bad, outboxPath: OUTBOX })).toThrow(UnsupportedDataPathError);

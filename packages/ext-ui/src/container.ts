@@ -739,6 +739,22 @@ export function isImageId(value: unknown): value is string {
   return typeof value === 'string' && IMAGE_ID.test(value);
 }
 
+/** An architecture as docker names it (`amd64`, `arm64`): letters and digits only, so it can be part of a volume name. */
+export function isArchitecture(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9]+$/.test(value);
+}
+
+/**
+ * The volumes of the editor server and the extensions, shared by every clone. One pair per architecture (M15 design
+ * 5.1): a container must not run another architecture's server, and the bundle looks only at extension IDs. amd64
+ * keeps the names from before, or an update would download everything again.
+ */
+export function editorVolumes(kind: EditorKind, arch: string): { bin: string; ext: string } {
+  if (!isArchitecture(arch)) throw new TypeError('invalid architecture');
+  const suffix = arch === 'amd64' ? '' : `-${arch}`;
+  return { bin: `sbuild-${kind}-bin${suffix}`, ext: `sbuild-${kind}-ext${suffix}` };
+}
+
 /**
  * Absolute only, so no value Docker reads as a keyword (`unconfined`) can get through. Docker opens the file itself
  * and refuses to start the container when it cannot, so a missing profile never means an unfiltered container.
@@ -752,11 +768,14 @@ export function checkSeccompProfile(profile: string): string {
 
 /**
  * The only place the dev container run arguments are defined. No slot can carry a secret.
- * `image` is a built-in image's tag or a custom image's inspected ID (`sha256:…`).
+ * `image` is the inspected ID (`sha256:…`) of the image and `arch` its architecture, both from one inspect
+ * (`imagePlatform`): a tag could move in between, and another architecture's volumes would be mounted.
  */
 export function runArgs(p: {
   name: string;
   image: string;
+  /** The image's architecture: picks the editor volumes. */
+  arch: string;
   projectId: string;
   cloneId: string;
   /** New for every start: names its container among all of the clone (`removeFailedStart`). */
@@ -798,6 +817,7 @@ export function runArgs(p: {
     throw new TypeError('invalid workspace size');
   }
   const dir = serverDir(p.kind);
+  const volumes = editorVolumes(p.kind, p.arch);
   const flags = (runFlags as string[]).map((flag) =>
     p.workspaceBytes !== undefined && flag.startsWith(`${WORKSPACE_ROOT}:`) ? `${WORKSPACE_ROOT}:exec,size=${p.workspaceBytes}` : flag,
   );
@@ -841,9 +861,9 @@ export function runArgs(p: {
     `type=bind,source=${p.outboxPath},target=${OUTBOX_ROOT}`,
     ...(p.importPath === undefined ? [] : ['--mount', `type=bind,source=${p.importPath},target=${IMPORT_ROOT},readonly`]),
     '--mount',
-    `type=volume,source=sbuild-${p.kind}-bin,target=${dir}/bin`,
+    `type=volume,source=${volumes.bin},target=${dir}/bin`,
     '--mount',
-    `type=volume,source=sbuild-${p.kind}-ext,target=${dir}/extensions`,
+    `type=volume,source=${volumes.ext},target=${dir}/extensions`,
     ...(p.caches ?? []).flatMap((name) => ['--mount', `type=volume,source=${devCacheVolume(p.projectId, name)},target=${devCacheTarget(name)}`]),
     p.image,
     ...WATCH_COMMAND,
