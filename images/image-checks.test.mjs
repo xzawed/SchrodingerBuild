@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { IMAGE_DIRS, LANGS } from '../scripts/lib/languages.mjs';
-import { TOOL_CHECKS } from './image-checks.mjs';
+import { TOOL_CHECKS, checkScope } from './image-checks.mjs';
 
 const plain = (checks) => checks.map(([args, expect]) => [args, expect.source, expect.flags]);
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
@@ -133,4 +133,33 @@ test("csharp checks are the plan's", () => {
     [['sh', '-c', 'printf "%s\\n" "$NUGET_HTTP_CACHE_PATH"'], '^\\/root\\/\\.local\\/share\\/NuGet\\/http-cache$', 'm'],
     [['tini', '--version'], '^tini version', 'm'],
   ]);
+});
+
+// M15 Task 4: what one run of test-images.mjs builds and measures.
+const ALL = ['go', 'python', 'rust'];
+
+test('without arguments every language, the bind mount and the targets are measured', () => {
+  assert.deepEqual(checkScope([], ALL), { langs: ALL, built: false, bindMount: true, targets: true });
+});
+
+test('--target measures the targets only, as image-contract.yml calls it', () => {
+  assert.deepEqual(checkScope(['--target'], ALL), { langs: [], built: false, bindMount: false, targets: true });
+});
+
+test('--lang measures that one language and nothing else', () => {
+  assert.deepEqual(checkScope(['--lang', 'python'], ALL), { langs: ['python'], built: false, bindMount: false, targets: false });
+});
+
+test('--built takes the image of --lang as it is, and has no meaning without it', () => {
+  assert.deepEqual(checkScope(['--lang', 'rust', '--built'], ALL), { langs: ['rust'], built: true, bindMount: false, targets: false });
+  for (const args of [['--built'], ['--target', '--built'], ['--bind-mount', '--built']]) assert.throws(() => checkScope(args, ALL), TypeError, args.join(' '));
+});
+
+test('--bind-mount measures the bind mount only', () => {
+  assert.deepEqual(checkScope(['--bind-mount'], ALL), { langs: [], built: false, bindMount: true, targets: false });
+});
+
+test('a typing error measures nothing: it must not look like a full run', () => {
+  const bad = [['--lang'], ['--lang', 'pyhton'], ['--lang', '--target'], ['--langs', 'go'], ['go'], ['--target', '--lang', 'go'], ['--lang', 'go', '--lang', 'rust'], ['--bind-mount', '--target'], ['']];
+  for (const args of bad) assert.throws(() => checkScope(args, ALL), TypeError, args.join(' '));
 });
