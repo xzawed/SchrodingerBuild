@@ -276,7 +276,7 @@ flowchart LR
 |---|---|---|
 | Node.js | 22.12 or later | Everything |
 | pnpm | 10.32.1 (`corepack enable` picks the pinned version) | Building from source |
-| Docker | Windows: Docker Desktop with the WSL2 backend. Linux: Docker Engine (rootful), measured for the `sbuild` CLI but not for editing. macOS and arm64: not measured | Dev containers, builds, server tests |
+| Docker | Windows: Docker Desktop with the WSL2 backend. Linux: Docker Engine (rootful), measured for the `sbuild` CLI but not for editing. arm64 Linux: the CLI and the container security checks are measured on a real arm64 machine, editing only under emulation. macOS: not measured | Dev containers, builds, server tests |
 | Editor | Cursor (measured on 3.27–3.31) or VS Code 1.144 or later; the extensions install on VS Code 1.128 or later and refuse to start editing below 1.144 | Editing |
 | Container extension | Cursor: `anysphere.remote-containers`; VS Code: `ms-vscode-remote.remote-containers` | Editing |
 | Go | 1.27 or later | Only to build the CLI's guard binary |

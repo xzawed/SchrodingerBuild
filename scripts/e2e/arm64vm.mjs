@@ -80,6 +80,9 @@ export function languagesOf(names, all) {
 
 export const proxyBuildArgs = (proxy) => (proxy ? ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'].flatMap((name) => ['--build-arg', `${name}=${proxy}`]) : []);
 
+/** The environment of a run in the machine. The docker client fetches a registry's token itself, so it needs the proxy too. */
+export const machineEnv = (proxy) => (proxy ? [`SBUILD_BUILD_PROXY=${proxy}`, `HTTP_PROXY=${proxy}`, `HTTPS_PROXY=${proxy}`, 'NO_PROXY=localhost,127.0.0.1'] : []);
+
 // ---- docker ---------------------------------------------------------------------------------------
 
 const proxy = process.env.SBUILD_BUILD_PROXY;
@@ -220,7 +223,7 @@ async function up() {
 
 async function run(cases) {
   if (cases.length === 0) throw new TypeError('run <case…>: see m15.mjs');
-  const r = await inMachine(`cd /root/repo 2>/dev/null; sudo env SBUILD_BUILD_PROXY=${quoted(proxy ?? '')} node /root/repo/scripts/e2e/m15.mjs run --built ${cases.map(quoted).join(' ')}`, { show: true });
+  const r = await inMachine(`cd /root/repo 2>/dev/null; sudo env ${[...machineEnv(proxy), 'node'].map(quoted).join(' ')} /root/repo/scripts/e2e/m15.mjs run --built ${cases.map(quoted).join(' ')}`, { show: true });
   return r.code ?? 1;
 }
 

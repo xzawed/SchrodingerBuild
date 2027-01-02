@@ -2,6 +2,7 @@
 
 - 작성: 2026-12-26
 - 상태: **승인됨(2026-12-26).** 요청자가 승인했고 D1은 "넣지 않음", D2는 "러너도 한 번"으로 정했다(10장). **[2026-12-27 덧붙임]** 요청자가 이 마일스톤을 2027년 1월로 미뤘다. **[2027-01-02 덧붙임]** 요청자가 다시 시작하게 했다. 계획은 `docs/superpowers/plans/`에 따로 쓴다. Grok의 읽기 전용 검토(MUST 1, SHOULD 3, NIT 1과 구현자 질문 5)를 반영했다.
+- **[M15 끝]** 2027-01-02. 설계 #314, 계획 #315, 스파이크 #404, 구현 #403·#405, 하네스 #406·#407, 재면서 찾은 감시의 결함 #408. E1–E9를 쟀고 7장의 멈춤 조건에는 걸리지 않았다. 실측 보고서: `docs/superpowers/reports/2027-01-02-m15-e2e.md`. CLI와 보안 계약(E5–E8)은 실제 arm64 러너에서 통과했고, 편집기(E2–E4)는 에뮬레이션으로만 쟀다. E2는 Cursor의 내장 에이전트 확장 둘을 끄고 쟀다.
 - 상위 문서: 로드맵(`2026-12-11-phase1-completion-roadmap-design.md`) 7장 W10 순서 9. M3-B 설계(`2026-11-28-m3b-dev-loop-design.md`) 5.2와 11장, M5 언어 설계(`2026-12-12-m5-languages-design.md`) 7장, seccomp 계획(`docs/superpowers/plans/2026-12-14-core-limit-seccomp.md`). 이 범위 안에서 이 문서와 다르면 이 문서가 우선한다.
 - 범위: arm64 Linux 컨테이너를 돌리는 Docker(Apple Silicon의 Docker Desktop, arm64 Linux 서버)에서의 편집기 컨테이너와 CLI. 호스트가 arm64인 Windows와 32비트 ARM은 다루지 않는다.
 
