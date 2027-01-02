@@ -731,7 +731,7 @@ test('folders of files the vault refuses are not asked', async () => {
 
 // ---- The end of the session ----------------------------------------------------------------
 
-const LAST = { timeoutMs: 9_000, last: true } as const;
+const LAST = { timeoutMs: 6_000, last: true } as const;
 const queuedKeys = (engine: SyncEngine) => (engine as unknown as { queue: Array<{ key: string }> }).queue.map((job) => job.key);
 
 /** Keeps the queue busy with a job that does not give way until `open`. */

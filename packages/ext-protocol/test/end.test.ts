@@ -5,7 +5,9 @@ const ok: StopResult = { editors: { saved: 2, failed: 0 }, files: { kept: 3, los
 
 test('the end step: each part ends before the next one must', () => {
   const { editorsMs, flushMs, filesMs, limitMs } = END_STEP;
-  expect([editorsMs, flushMs, filesMs, limitMs]).toEqual([5_000, 9_000, 12_000, 13_000]);
+  expect([editorsMs, flushMs, filesMs, limitMs]).toEqual([5_000, 6_000, 12_000, 13_000]);
+  // A draft is written several times as fast as a file of the clone: the files that are left get at least as much time.
+  expect(filesMs - flushMs).toBeGreaterThanOrEqual(flushMs);
   // The editor gives `deactivate` 4.9 s (spike S4); the answer needs no time there.
   expect(NO_HOST_STEP.editorsMs).toBeLessThan(NO_HOST_STEP.filesMs);
   expect(NO_HOST_STEP.filesMs).toBeLessThan(4_918 - 900);
