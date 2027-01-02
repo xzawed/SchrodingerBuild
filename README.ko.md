@@ -295,7 +295,7 @@ pnpm --filter @sbuild/cli run pack:cli
 npm install -g packages/cli/dist/sbuild-cli-<버전>.tgz
 ```
 
-GitHub 릴리스를 게시하면 같은 두 파일 `sbuild-ui.vsix`와 `sbuild-cli-<버전>.tgz`가 그 릴리스에 올라갑니다. 릴리스가 생긴 뒤에는 두 파일을 받아, 받은 파일로 위의 두 설치 명령을 실행해도 됩니다.
+GitHub 릴리스를 게시하면 같은 두 파일 `sbuild-ui.vsix`와 `sbuild-cli-<버전>.tgz`가 그 릴리스에 올라갑니다. [Releases](https://github.com/xzawed/SchrodingerBuild/releases)에서 두 파일을 받아(v0.2.14부터), 받은 파일로 위의 두 설치 명령을 실행해도 됩니다.
 
 받은 파일은 [GitHub CLI](https://cli.github.com/)(2.68 이상, 로그인한 상태)로 확인합니다. `<태그>`는 그 릴리스의 태그입니다.
 
