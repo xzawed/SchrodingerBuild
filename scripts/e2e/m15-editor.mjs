@@ -307,6 +307,8 @@ async function run(id) {
   if (stopped) launcher.kill();
   const code = await launched;
   const seconds = Math.round((Date.now() - t0) / 1000);
+  // The same the other way round: the editor's login is not in the harness's list, and a session can end within its step.
+  await sleep(untilNextStep(Date.now()));
   const saved = await cloneEdit(id, edit);
   if (saved.ok) await writeFile(recordFile(id), JSON.stringify({ ...record, saved: true }));
   const changed = changedVolumes(record.before, await requesterVolumes());
