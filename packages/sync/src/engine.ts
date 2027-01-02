@@ -12,6 +12,7 @@ import {
 } from '@sbuild/crypto';
 import { conflictFolderOriginal, draftCopyOriginal, freeCopyName } from './copy-name.js';
 import {
+  type Placing,
   type SyncFs,
   type UnreadableCode,
   atomicWrite,
@@ -222,7 +223,7 @@ type RepoRead =
 const GITIGNORE = '.gitignore';
 const GITIGNORE_DEBOUNCE_MS = 2000;
 const DEFAULT_RETRY_DELAYS_MS = [100, 400, 1600];
-const MUTATING_METHODS = ['writeFile', 'rename', 'unlink', 'mkdir', 'rmdir'] as const;
+const MUTATING_METHODS = ['writeFile', 'rename', 'link', 'unlink', 'mkdir', 'rmdir'] as const;
 
 /** Unwinds the current job once the engine is disposed or its keys are gone. */
 class Stopped extends Error {}
@@ -2178,19 +2179,19 @@ export class SyncEngine {
     return after !== undefined && after.ino === before.ino && after.size === before.size && after.mtimeMs === before.mtimeMs;
   }
 
-  /** `ready` is asked right before the file takes its place; `changed` when it said no and nothing was written. */
+  /** `changed` when `placing` kept the file from taking its place and nothing was written. */
   private async writeWorkspace(
     plainRel: string,
     repoRel: string,
     content: RepoContent,
-    ready: () => Promise<boolean>,
+    placing: Placing,
   ): Promise<'ok' | 'changed' | 'skipped'> {
     if (!(await this.insideWorkspace(plainRel))) return 'skipped';
     const abs = this.wsAbs(plainRel);
     await this.fs.mkdir(dirname(abs), { recursive: true });
     this.check();
     this.record?.changing([repoRel]);
-    if (!(await atomicWrite(this.fs, abs, content.plaintext, { ready }))) return 'changed';
+    if (!(await atomicWrite(this.fs, abs, content.plaintext, placing))) return 'changed';
     this.setSynced(plainRel, { repoRel, plainHash: sha256hex(content.plaintext), cipherNonce: content.nonce });
     this.counters.workspaceWrites++;
     this.noteChange(plainRel);
@@ -2230,32 +2231,37 @@ export class SyncEngine {
   ): Promise<void> {
     if (!(await this.insideWorkspace(plainRel))) return;
     const copy = await this.conflictName(plainRel);
-    const written = await this.writeWorkspace(plainRel, repoRel, repo, async () => {
-      await this.keepAsCopy(plainRel, copy, workspaceData);
-      // keepAsCopy leaves the judged bytes, or moves a newer save onto the copy. A save after that is judged again.
-      const abs = this.wsAbs(plainRel);
-      const st = await this.lstat(abs);
-      this.check();
-      if (st === undefined) return this.stillHolds(abs, undefined);
-      return st.isFile() && (await this.stillHolds(abs, sha256hex(workspaceData)));
+    const written = await this.writeWorkspace(plainRel, repoRel, repo, {
+      fresh: true,
+      ready: async () => {
+        await this.moveToCopy(plainRel, copy, workspaceData);
+        return true;
+      },
     });
-    // The copy is already on disk. A save that landed after it is judged again as it is now.
-    if (written === 'changed' || written === 'ok') this.finishConflict(plainRel, copy);
-    if (written === 'changed') return this.reverseFile(repoRel, plainRel);
+    if (written !== 'changed') return;
+    // Saved again since the move. That save is judged in a turn of its own: a file saved all the time holds up no other.
+    this.enqueueRepo(repoRel);
+    // An open count may have looked while nothing was there.
+    this.scan.touch(plainRel);
   }
 
-  /** `seen` is what the workspace file held when the conflict was found. */
-  private async keepAsCopy(plainRel: string, copy: string, seen: Buffer): Promise<void> {
-    const abs = this.wsAbs(plainRel);
-    await atomicWrite(this.fs, this.wsAbs(copy), seen);
+  /**
+   * The file itself becomes the copy, with whatever it holds by now: no save can fall between a look and the move.
+   * `seen` is what it held when the conflict was found, for a file that was deleted since.
+   */
+  private async moveToCopy(plainRel: string, copy: string, seen: Buffer): Promise<void> {
+    // A folder may have taken the place of the file since.
+    const moved = this.movedEntry(plainRel, copy);
+    try {
+      await this.fs.rename(this.wsAbs(plainRel), this.wsAbs(copy));
+    } catch (err) {
+      if (errorCode(err) !== 'ENOENT') throw err;
+      await atomicWrite(this.fs, this.wsAbs(copy), seen);
+    }
     this.check();
-    this.keepForced(copy, { original: plainRel, kept: new Set() });
-    const st = await this.lstat(abs);
-    this.check();
-    if (!st?.isFile() || (await this.stillHolds(abs, sha256hex(seen)))) return;
-    // Saved again since: the file itself becomes the copy, with whatever it holds by now.
-    await this.fs.rename(abs, this.wsAbs(copy));
-    this.check();
+    this.keepForced(copy, moved);
+    // Told here: when the pulled content fails to take the place, the next try finds no conflict any more.
+    this.finishConflict(plainRel, copy);
   }
 
   /** File on one side, folder on the other: move the workspace entry away and expand the repo one. */
@@ -2282,7 +2288,7 @@ export class SyncEngine {
         this.pinned--;
       }
     } else {
-      const written = await this.writeWorkspace(plainRel, repoRel, repo, () => this.stillHolds(this.wsAbs(plainRel), undefined));
+      const written = await this.writeWorkspace(plainRel, repoRel, repo, { fresh: true });
       // Something new took the path since the move: it is judged in a turn of its own.
       if (written === 'changed') this.enqueueRepo(repoRel);
     }
@@ -2763,7 +2769,7 @@ export class SyncEngine {
     if (wsHash === repoHash) {
       this.setSynced(plainRel, { repoRel, plainHash: repoHash, cipherNonce: repo.nonce });
     } else if (wsData === undefined || (entry !== undefined && wsHash === entry.plainHash)) {
-      const written = await this.writeWorkspace(plainRel, repoRel, repo, () => this.stillHolds(wsAbs, wsHash));
+      const written = await this.writeWorkspace(plainRel, repoRel, repo, { ready: () => this.stillHolds(wsAbs, wsHash) });
       // Saved, made or deleted since it was read above: judged again as it is now.
       if (written === 'changed') return this.reverseFile(repoRel, plainRel);
     } else {

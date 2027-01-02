@@ -138,6 +138,7 @@ const FS_METHODS = [
   'readFile',
   'writeFile',
   'rename',
+  'link',
   'unlink',
   'mkdir',
   'rmdir',
@@ -252,15 +253,16 @@ export function readOnlyRepoFs(repoRoot: string): SyncFs {
     const rel = relative(repoRoot, p);
     return rel === '' || (!rel.startsWith('..') && !rel.startsWith(sep) && !/^[A-Za-z]:/.test(rel));
   };
-  const deny = <K extends 'writeFile' | 'rename' | 'unlink' | 'mkdir' | 'rmdir'>(method: K): SyncFs[K] =>
+  const deny = <K extends 'writeFile' | 'rename' | 'link' | 'unlink' | 'mkdir' | 'rmdir'>(method: K): SyncFs[K] =>
     (async (...args: unknown[]) => {
-      if (args.slice(0, method === 'rename' ? 2 : 1).some(under)) throw erofs(method);
+      if (args.slice(0, method === 'rename' || method === 'link' ? 2 : 1).some(under)) throw erofs(method);
       return (nodeFs[method] as (...a: unknown[]) => Promise<unknown>)(...args);
     }) as SyncFs[K];
   return {
     ...nodeFs,
     writeFile: deny('writeFile'),
     rename: deny('rename'),
+    link: deny('link'),
     unlink: deny('unlink'),
     mkdir: deny('mkdir'),
     rmdir: deny('rmdir'),
