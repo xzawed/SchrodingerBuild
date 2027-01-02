@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { LANGS } from '../lib/languages.mjs';
-import { MACHINE_LANGS, PINS, archiveOfHead, foreign, languagesOf, pinnedFile, proxyBuildArgs } from './arm64vm.mjs';
+import { MACHINE_LANGS, PINS, archiveOfHead, foreign, languagesOf, machineEnv, pinnedFile, proxyBuildArgs } from './arm64vm.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'sbuild-arm64vm-test-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -15,6 +15,15 @@ const serve = (text, calls = []) => async (url) => {
   calls.push(url);
   return new Response(text);
 };
+
+// The registry's token is fetched by the docker client, not by the daemon, which has the proxy of its own: without it in
+// the client's environment every build in the machine failed at its FROM where names are not resolved (M15 Task 6).
+test('what runs in the machine has the proxy in its environment, and none without one', () => {
+  const url = 'http://proxy.test:3128';
+  assert.deepEqual(machineEnv(url), [`SBUILD_BUILD_PROXY=${url}`, `HTTP_PROXY=${url}`, `HTTPS_PROXY=${url}`, 'NO_PROXY=localhost,127.0.0.1']);
+  assert.deepEqual(machineEnv(undefined), []);
+  assert.deepEqual(machineEnv(''), []);
+});
 
 test('the machine gets the bytes of the commit: no line end is converted on Windows', () => {
   const tar = archiveOfHead(['scripts/e2e/m15.mjs', 'images/dev-go/Dockerfile']);
