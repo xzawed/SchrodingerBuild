@@ -27,8 +27,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..', '..');
 const OUT_DIR = join(tmpdir(), 'sbuild-e2e');
 const RECORDS = join(OUT_DIR, 'm15');
-/** m3b's list of the M4 clones; it is there while an M4 measurement is. */
-const M4_CLONES = join(OUT_DIR, 'm3b', 'm4-clones.json');
+/** What an M4 measurement keeps beside ours. `m3b cleanup` removes all of it, whatever it is asked to clean. */
+export const m4Traces = (exists = existsSync) => ['m4-clones.json', 'bare', 'm4-marker', 'm4-seed'].map((name) => join(OUT_DIR, 'm3b', name)).filter((path) => exists(path));
 const PROJECT = 'SchrodingerBuild';
 const RUN_LABEL = 'sbuild.e2e.run';
 /** m3b.mjs reads the volumes with the same image. */
@@ -173,13 +173,13 @@ async function imageId(lang) {
   return id;
 }
 
-const m3bProcess = (args) => spawn(process.execPath, [join(HERE, 'm3b.mjs'), ...args], { stdio: 'inherit', windowsHide: true });
+const m3bProcess = (args, options = {}) => spawn(process.execPath, [join(HERE, 'm3b.mjs'), ...args], { stdio: 'inherit', windowsHide: true, ...options });
 const exitOf = (child) =>
   new Promise((done, failed) => {
     child.on('error', failed);
     child.on('close', (code) => done(code ?? 1));
   });
-const m3b = (args) => exitOf(m3bProcess(args));
+const m3b = (args, options) => exitOf(m3bProcess(args, options));
 
 const crypto = () => import(pathToFileURL(join(ROOT, 'packages', 'crypto', 'dist', 'index.js')).href);
 
@@ -270,7 +270,7 @@ async function watchContainer(id, expected, over) {
     verdict = sessionVerdict([...verdicts.values()]);
     const ended = gone(containers && containers.length > 0, Date.now());
     if (ended || verdict?.ok === false) {
-      await m3b(['kill-editor', '--profile', nameOf(id)]);
+      await m3b(['kill-editor', '--profile', nameOf(id)], { timeout: 120_000 });
       return { ...verdict, ended };
     }
     await sleep(2_000);
@@ -320,7 +320,8 @@ async function run(id) {
 
 async function clean(id) {
   const { runId } = await readRecord(id);
-  if (existsSync(M4_CLONES)) throw new Error('an M4 measurement has clones here, and m3b cleanup would remove them too: nothing removed');
+  const m4 = m4Traces();
+  if (m4.length > 0) throw new Error(`an M4 measurement keeps ${m4.join(' ')}, which m3b cleanup would remove too: nothing removed`);
   // The profile, the clone, and the clone's container first: it uses the volumes.
   const code = await m3b(['cleanup', '--profile', nameOf(id), '--clone-name', nameOf(id)]);
   if (code !== 0) throw new Error(`m3b cleanup exited ${code}; the volumes stay`);

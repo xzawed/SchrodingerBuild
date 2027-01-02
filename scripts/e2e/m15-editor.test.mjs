@@ -14,6 +14,7 @@ import {
   editVerdict,
   changedVolumes,
   filesOf,
+  m4Traces,
   noticesOf,
   ownVolume,
   savedEdit,
@@ -162,6 +163,12 @@ test('the editor logs in with a time step that no login before it used', () => {
     assert.ok(at(s) + wait > at(30), `${s}s`);
     assert.ok(at(s) + wait < at(33), `${s}s: the step is fresh`);
   }
+});
+
+test('anything of an M4 measurement stops the cleanup, not only its clones: m3b cleanup removes all of it', () => {
+  const only = (name) => m4Traces((path) => path.endsWith(name));
+  assert.deepEqual(m4Traces(() => false), []);
+  for (const name of ['m4-clones.json', 'bare', 'm4-marker', 'm4-seed']) assert.equal(only(name).length, 1, name);
 });
 
 test('the saved edit is the one the queue makes, in a file of the clone, and it changes it', () => {
