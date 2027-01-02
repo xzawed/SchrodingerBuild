@@ -212,7 +212,7 @@ export function randomRun(seed: number, opts: { rescanSlice: number; parallelFro
 - [ ] **Step 6: 실패를 본다.** `pnpm --filter @sbuild/sync test test/turns.test.ts test/rescan-turns.test.ts test/random-changes.test.ts` → FAIL. 무작위 시험은 지금의 엔진에서도 통과할 수 있다. 그때는 Step 7의 도중에 깨지는지로 본다.
 - [ ] **Step 7: 구현.**
   - 첫 토막은 `!rescan`, 이어지는 토막은 `!rescan+`으로 큐의 끝에 세운다. 둘 다 양보하는 작업이다. 이어지기 전에 `longCut`을 맡을 때의 값과 견줘, 달라졌으면 그만둔다. 첫 토막이 시작할 때부터 끝나거나 그만둘 때까지가 맞춤 하나이고, 그동안의 부탁은 `again` 표시 하나로 적는다.
-  - `between(walk)`는 먼저 `checkYield()`를 한다. `turns`가 있고 `entries`가 토막에 찼고 큐가 비어 있지 않으면: 묶음을 보내고, `bulk`·`batching`·`rulesDirty`를 적어 두고 끄고, `pause()`하고, `check()`하고, 되돌린다. `rulesDirty`는 차례 안에서 켜진 것과 합친다. `rulesStale`과 그 타이머는 그대로 둔다. 이어진 훑기의 다음 항목이 그것을 보고 규칙을 다시 읽는다.
+  - `between(walk)`는 먼저 `checkYield()`를 한다. `turns`가 있고 `entries`가 토막에 찼고 큐가 비어 있지 않으면: 묶음을 보내고, `bulk`·`batching`·`rulesDirty`를 적어 두고 끄고, `pause()`하고, `check()`하고, 되돌린다. `rulesDirty`는 차례 안에서 켜진 것과 합친다. `rulesStale`과 그 타이머는 그대로 둔다. 이어진 훑기의 다음 항목이 그것을 보고 규칙을 다시 읽는다. `pinned`이면 차례를 내주지 않는다. `emptied`는 맞춤이 쓰지 않아 이어질 때 비어 있고, `ignoredDirs`는 규칙을 다시 읽을 때 지금처럼 비운다.
   - `kindConflict`와 가져오기는 `walk` 없이 부른다.
   - 훑기가 위에서부터 만드는 폴더는 한 단계 `mkdir`로 만든다. `ENOENT`와 `ENOTDIR`이면 `gone`이다. 부모가 `gone`이면 그 폴더가 작업 공간에 있어도 `gone`이고 만들지 않는다. `EEXIST`이면 지금의 `mkdir`을 불러 폴더가 아닐 때의 오류를 그대로 낸다. `enqueueRepo`로 온 폴더 자신은 지금처럼 부모까지 만든다.
   - `enqueueRepo('')`는 맞춤을 부탁하고, `flushWorkspace`에 끊기면 다시 부탁한다. 세션이 끝나는 중(`ending`)이면 부탁하지 않는다.
