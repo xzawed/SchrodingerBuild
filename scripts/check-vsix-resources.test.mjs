@@ -133,7 +133,7 @@ test('the expected resources are the bundled VSIX files and every file of every 
   const { workspaceVersion, license, files } = expectedResources();
   assert.match(license, /Apache License\s+Version 2\.0/);
   assert.equal(workspaceVersion, JSON.parse(readFileSync(new URL('../packages/ext-workspace/package.json', import.meta.url), 'utf8')).version);
-  assert.ok(files.includes('extension/resources/rust-analyzer-linux-x64.vsix'));
+  for (const target of ['x64', 'arm64']) assert.ok(files.includes(`extension/resources/rust-analyzer-linux-${target}.vsix`), target);
   assert.ok(!files.includes('extension/resources/csharp-linux-x64.vsix'));
   for (const dir of IMAGE_DIRS) assert.ok(files.some((path) => path.startsWith(`extension/resources/images/${dir}/`)), dir);
   for (const path of ['common/sbuild-watch', 'dev-rust/lldb-dap', 'dev-target/sbuild-path.sh']) assert.ok(files.includes(`extension/resources/images/${path}`), path);

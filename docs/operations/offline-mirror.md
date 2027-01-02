@@ -108,7 +108,7 @@ Java 이미지는 Maven과 JDK만 담는다. 프로젝트의 의존성과 Maven 
 
 Rust 디버그는 실행 중에 받는 것이 없다. 디버그 확장은 C/C++와 같은 마켓 확장 `llvm-vs-code-extensions.lldb-dap`이고, 디버그 어댑터(`lldb-dap-19`)와 값 표시 스크립트는 이미지에 들어 있다(M8). `sbuild-ui` 0.2.6까지 설치하던 CodeLLDB는 첫 디버그에서 자기 플랫폼 패키지를 인터넷에서 받았다.
 
-Cursor용 rust-analyzer는 마켓이 아니라 `sbuild-ui` VSIX 안의 고정 VSIX다(`packages/ext-ui/pinned-resources.json`). `sbuild-ui`를 패키징할 때 `packages/ext-ui/scripts/copy-resources.mjs`가 그 파일을 Open VSX에서 받아 크기와 SHA-256을 확인한다. 인터넷이 없는 PC에서 패키징하려면 같은 파일을 옮겨 두고 환경 변수 `SBUILD_RUST_ANALYZER_VSIX`로 경로를 준다. 해시가 다르면 패키징이 멈춘다.
+Cursor용 rust-analyzer는 마켓이 아니라 `sbuild-ui` VSIX 안의 고정 VSIX다(`packages/ext-ui/pinned-resources.json`). `sbuild-ui`를 패키징할 때 `packages/ext-ui/scripts/copy-resources.mjs`가 그 파일을 Open VSX에서 받아 크기와 SHA-256을 확인한다. 인터넷이 없는 PC에서 패키징하려면 같은 파일 둘을 옮겨 두고 환경 변수 `SBUILD_RUST_ANALYZER_VSIX`(linux-x64)와 `SBUILD_RUST_ANALYZER_ARM64_VSIX`(linux-arm64)로 경로를 준다. 해시가 다르면 패키징이 멈춘다.
 
 VS Code용 C# 확장 포크(`muhammad-sammy.csharp`, 약 82 MB)는 `sbuild-ui`에 들어 있지 않다. C# 컨테이너를 처음 쓸 때 쓰는 사람의 PC가 Open VSX에서 받는다(`docs/extension.md` "언어 확장과 게시자 신뢰"). 인터넷이 없는 PC에는 파일을 미리 둔다.
 

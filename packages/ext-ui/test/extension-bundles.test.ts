@@ -134,15 +134,16 @@ test('Node.js gets the same bundle on any architecture', () => {
   }
 });
 
-test('Cursor skips the rust-analyzer VSIX on other architectures', () => {
-  for (const arch of ['arm64', undefined]) {
+test('Cursor skips the rust-analyzer VSIX where none is pinned', () => {
+  for (const arch of ['riscv64', undefined]) {
     expect(languageBundle('rust', 'cursor', arch)).toEqual({
       items: [{ id: 'llvm-vs-code-extensions.lldb-dap', from: 'gallery' }],
       skipped: ['rust-lang.rust-analyzer'],
     });
   }
+  expect(languageBundle('rust', 'cursor', 'arm64').skipped).toEqual([]);
   // VS Code takes rust-analyzer from the marketplace for any architecture.
-  expect(languageBundle('rust', 'code', 'arm64').skipped).toEqual([]);
+  expect(languageBundle('rust', 'code', 'riscv64').skipped).toEqual([]);
 });
 
 // M5-B4 Review Focus 3: the C# fork already in the shared extensions volume is not installed again, also as a VSIX.

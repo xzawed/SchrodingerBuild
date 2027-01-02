@@ -31,12 +31,12 @@ test('the C# extension is downloaded, never read from the resources', async () =
   expect(s.log.mock.calls).toEqual([[expect.stringMatching(/^language VSIX: download in \d+ ms$/)]]);
 });
 
-test('a bundled one is read from the resources, without a download', async () => {
+test.each(Object.values(RUST_ANALYZER_VSIX))('the bundled %s is read from the resources, without a download', async (file) => {
   const s = source({ ok: false, why: 'network' });
-  expect(await languageVsix(RUST_ANALYZER_VSIX, s)).toBe(BYTES);
-  expect(s.readResource).toHaveBeenCalledWith(RUST_ANALYZER_VSIX);
+  expect(await languageVsix(file, s)).toBe(BYTES);
+  expect(s.readResource).toHaveBeenCalledWith(file);
   expect(s.download).not.toHaveBeenCalled();
-  expect(await languageVsix(RUST_ANALYZER_VSIX, source({ ok: false, why: 'network' }, null))).toBe(false);
+  expect(await languageVsix(file, source({ ok: false, why: 'network' }, null))).toBe(false);
 });
 
 test.each(['network', 'timeout', 'mismatch'] as const)('a failed download (%s) tells the user once and is no other failure', async (why) => {

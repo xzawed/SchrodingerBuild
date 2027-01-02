@@ -4,9 +4,10 @@ The sbuild-ui extension carries the following third-party work. The license text
 
 ## Extension packages carried unchanged
 
-This is a whole package from Open VSX, checked by size and SHA-256. Its license files are inside it.
+These are whole packages from Open VSX, checked by size and SHA-256. Their license files are inside them.
 
 - `resources/rust-analyzer-linux-x64.vsix` 0.3.3113: `rust-lang.rust-analyzer` (MIT OR Apache-2.0)
+- `resources/rust-analyzer-linux-arm64.vsix` 0.3.3113: `rust-lang.rust-analyzer` (MIT OR Apache-2.0)
 
 ## yaml 2.9.1 (ISC)
 
