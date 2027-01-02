@@ -11,7 +11,7 @@ export default defineConfig({
   },
   test: {
     include: ['test/**/*.test.ts'],
-    // Several tests write hundreds of real files, slower on Windows.
+    // One test makes 300 real folders: 0.3 s as a rule, 10 s on a Windows runner whose disk stalled.
     testTimeout: 30_000,
   },
 });
