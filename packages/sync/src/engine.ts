@@ -2233,17 +2233,20 @@ export class SyncEngine {
   ): Promise<void> {
     if (!(await this.insideWorkspace(plainRel))) return;
     const copy = await this.conflictName(plainRel);
-    let written: 'ok' | 'changed' | 'skipped' | undefined;
+    let moved = false;
+    let placed = false;
     try {
-      written = await this.writeWorkspace(plainRel, repoRel, repo, {
+      const written = await this.writeWorkspace(plainRel, repoRel, repo, {
         fresh: true,
         ready: async () => {
           await this.moveToCopy(plainRel, copy, workspaceData);
-          return true;
+          return (moved = true);
         },
       });
+      placed = written === 'ok';
     } finally {
-      if (written !== 'ok') {
+      // Not when the move itself failed: nothing has changed then, and the job's own tries are enough.
+      if (moved && !placed) {
         // Saved again since the move, or the write failed. What is there now is judged in a turn of its own: a file
         // saved all the time holds up no other.
         this.enqueueRepo(repoRel);

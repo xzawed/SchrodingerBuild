@@ -406,6 +406,25 @@ test('a save is kept too when the pulled content failed to take its place before
   }
 });
 
+test('a conflict that fails again and again before the file is moved is given up, and both sides stay as they are', async () => {
+  for (const enqueue of ['repo', 'workspace'] as const) {
+    // More faults than one job has tries.
+    const faulty = faultyFs([{ method: 'rename', match: (path) => path.includes('.sbuild-conflict-'), times: 20 }]);
+    const { pair, keys, repoRel, engine, issues } = await syncedFile('x.txt', 'base\n', { fs: faulty.fs, retryDelaysMs: [0, 0, 0] });
+    await fsp.writeFile(join(pair.ws, 'x.txt'), 'mine\n');
+    await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
+
+    if (enqueue === 'repo') engine.enqueueRepo(repoRel);
+    else engine.enqueueWorkspace('x.txt');
+    await engine.idle();
+
+    expect(issues).toEqual([enqueue === 'repo' ? { code: 'IO_ERROR', repoRel } : { code: 'IO_ERROR', plainRel: 'x.txt' }]);
+    expect(await listTree(pair.ws)).toEqual(['x.txt']);
+    expect(await readText(join(pair.ws, 'x.txt'))).toBe('mine\n');
+    expect((await decryptAt(pair.repo, keys, 'x.txt')).text).toBe('theirs\n');
+  }
+});
+
 test('a conflicted file that is deleted before the pulled content takes its place leaves its text in the copy', async () => {
   const hooks = hookedFs();
   const { pair, keys, repoRel, engine, issues } = await syncedFile('x.txt', 'base\n', { fs: hooks.fs });
