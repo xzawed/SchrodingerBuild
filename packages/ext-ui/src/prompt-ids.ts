@@ -77,6 +77,7 @@ export const MESSAGE_IDS = [
   'dockerUnavailable',
   'imageBuildFailed',
   'imageLabelMissing',
+  'imageArchUnknown',
   'customImagePullFailed',
   'customImageRejected',
   'dataDirFailed',
