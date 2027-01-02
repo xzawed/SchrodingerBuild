@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import * as fsp from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { decryptPath, encryptPath } from '@sbuild/crypto';
 import type { SyncEngine, SyncEngineOptions } from '../src/engine.js';
 import { type SyncFs, nodeFs } from '../src/fs-util.js';
@@ -82,6 +82,44 @@ test('ignored files are left out, tracked ignored files and conflict copies are 
 
   expect(names(await engine.unwritten(LONG))).toEqual({ files: [copy, 'kept.log', 'out/kept.txt'].sort(), deleted: [], complete: true });
 });
+
+for (const [what, mine, theirs] of [
+  ['a file', 'x', 'x'],
+  ['a folder', 'x/new.txt', 'x'],
+] as const) {
+  test(`${what} moved to a conflict copy in the moment the engine stops is counted, also when the count had passed its folder`, async () => {
+    let armed = false;
+    let stopped: Promise<void> | undefined;
+    const faulty = faultyFs([{ method: 'readFile', match: (path) => armed && path.endsWith('held.txt'), times: 1, hold: true }]);
+    const fs: SyncFs = {
+      ...faulty.fs,
+      rename: (async (from: string, to: string) => {
+        await faulty.fs.rename(from, to);
+        if (to.includes('.sbuild-conflict-')) stopped = engine.dispose();
+      }) as SyncFs['rename'],
+    };
+    const { pair, keys, engine } = await synced({ 'held.txt': 'h1\n', ...(mine === theirs ? { [mine]: 'base\n' } : {}) }, { fs });
+    await putPlain(pair.ws, 'held.txt', 'h2\n');
+    armed = true;
+    // The top folder is read by now, and the count is open.
+    const first = engine.unwritten({ timeoutMs: 20_000 });
+    await faulty.held;
+    await putPlain(pair.ws, mine, 'mine\n');
+
+    engine.enqueueRepo(await putCipher(pair.repo, keys, theirs, 'theirs\n'));
+    await vi.waitFor(() => expect(stopped).toBeDefined(), { timeout: 5_000 });
+    await stopped;
+    faulty.release();
+    await first;
+
+    const copies = (await listTree(pair.ws)).filter((rel) => rel.includes('.sbuild-conflict-'));
+    expect(copies).toHaveLength(1);
+    // Nobody deleted what was moved.
+    const expected = { files: ['held.txt', ...copies].sort(), deleted: [], complete: true };
+    expect(names(await engine.unwritten(LONG))).toEqual(expected);
+    expect(names(await first)).toEqual(expected);
+  });
+}
 
 test('an edit that waits for a key is counted whatever the rules say', async () => {
   const { pair, keys, engine } = await synced({ '.gitignore': '*.log\n' });

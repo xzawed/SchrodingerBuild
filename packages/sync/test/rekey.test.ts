@@ -26,7 +26,7 @@ import {
 
 afterEach(cleanupAll);
 
-const MUTATING = new Set(['writeFile', 'rename', 'unlink', 'mkdir', 'rmdir']);
+const MUTATING = new Set(['writeFile', 'rename', 'link', 'unlink', 'mkdir', 'rmdir']);
 
 function result(overrides: Partial<RepoRekeyResult>): RepoRekeyResult {
   return {
