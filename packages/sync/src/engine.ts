@@ -1676,11 +1676,13 @@ export class SyncEngine {
 
   /**
    * Adds a conflict copy to `forced` and to the record. `forced` stays in the order of the moves (`movedFrom`), also when
-   * the name of a copy that is gone is used again.
+   * the name of a copy that is gone is used again. Called right after the move, before any look at whether the engine
+   * stops: an open count that has passed the folder finds the copy by this only, and what it misses gets no draft.
    */
   private keepForced(copy: string, moved: MovedEntry): void {
     this.forced.delete(copy);
     this.forced.set(copy, moved);
+    this.scan.touch(copy);
     if (this.record === undefined) return;
     this.requireKey(this.keys.nameKey);
     // `kept` names the folders between the copy and each file too, so each path is one name below a known folder.
@@ -2258,10 +2260,10 @@ export class SyncEngine {
       if (errorCode(err) !== 'ENOENT') throw err;
       await atomicWrite(this.fs, this.wsAbs(copy), seen);
     }
-    this.check();
     this.keepForced(copy, moved);
     // Told here: when the pulled content fails to take the place, the next try finds no conflict any more.
     this.finishConflict(plainRel, copy);
+    this.check();
   }
 
   /** File on one side, folder on the other: move the workspace entry away and expand the repo one. */
@@ -2275,10 +2277,10 @@ export class SyncEngine {
     const gone = [...this.state].filter(([key]) => isAtOrUnder(key, plainRel));
     this.record?.changing(gone.map(([, entry]) => entry.repoRel));
     await this.fs.rename(this.wsAbs(plainRel), this.wsAbs(copy));
-    this.check();
     // Also for what was a file when the conflict was found: a folder may have taken its place since.
     this.keepForced(copy, this.movedEntry(plainRel, copy));
     for (const [key] of gone) this.state.delete(key);
+    this.check();
     if (repo.dir) {
       // The path is empty until this is done, and the copy is not announced yet.
       this.pinned++;
