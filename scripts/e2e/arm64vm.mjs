@@ -175,6 +175,13 @@ const SSH = ['ssh', '-p', '2222', '-i', '/vm/key', '-o', 'StrictHostKeyChecking=
 const inMachine = (command, options) => dockerAsync(['exec', '-i', NAME, ...SSH, command], options);
 const quoted = (arg) => `'${arg.replaceAll("'", `'\\''`)}'`;
 
+/** The repository at HEAD as a tar, byte for byte: `git archive` converts line ends where core.autocrlf is set. */
+export function archiveOfHead(paths) {
+  const r = spawnSync('git', ['-c', 'core.autocrlf=false', 'archive', '--format=tar', 'HEAD', ...paths], { cwd: ROOT, maxBuffer: 1024 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`git archive exited ${r.status}`);
+  return r.stdout;
+}
+
 async function up() {
   for (const kind of ['container', 'volume']) if (exists(kind, NAME)) throw new Error(`there is a ${kind} ${NAME} already: run down first`);
   mustBeOurs('image', NAME);
@@ -185,13 +192,12 @@ async function up() {
   await mkdir(files, { recursive: true });
   await mkdir(input, { recursive: true });
   const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).stdout.trim();
-  const archive = spawnSync('git', ['archive', '--format=tar', 'HEAD'], { cwd: ROOT, maxBuffer: 1024 * 1024 * 1024 });
-  if (archive.status !== 0) throw new Error(`git archive exited ${archive.status}`);
+  const archive = archiveOfHead([]);
   say(`HEAD is ${head}`);
   const built = await Promise.allSettled([
     ...Object.entries(PINS).map(([name, pin]) => pinnedFile(files, name, pin)),
     must('the build of the emulator', dockerAsync(['build', ...proxyBuildArgs(proxy), '--label', PROJECT, '-t', NAME, HERE])),
-    must('the build of the payload', dockerAsync(['build', ...proxyBuildArgs(proxy), '-f', 'scripts/e2e/arm64vm/payload.Dockerfile', '--output', `type=tar,dest=${join(input, 'payload.tar')}`, '-'], { input: archive.stdout })),
+    must('the build of the payload', dockerAsync(['build', ...proxyBuildArgs(proxy), '-f', 'scripts/e2e/arm64vm/payload.Dockerfile', '--output', `type=tar,dest=${join(input, 'payload.tar')}`, '-'], { input: archive })),
     must('docker save', dockerAsync(['save', ...PLATFORM, '-o', join(input, 'images.tar'), ...MACHINE_LANGS.map(image)])),
   ]);
   const bad = built.find((r) => r.status === 'rejected');
