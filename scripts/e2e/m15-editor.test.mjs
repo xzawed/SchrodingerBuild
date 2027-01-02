@@ -19,6 +19,7 @@ import {
   sessionVerdict,
   sessionWatch,
   testImage,
+  untilNextStep,
 } from './m15-editor.mjs';
 
 const QUEUES = join(dirname(fileURLToPath(import.meta.url)), 'm15');
@@ -146,6 +147,15 @@ test('every container of the clone is judged: one left from an earlier run does 
   assert.deepEqual(sessionVerdict([ok]), ok);
   assert.deepEqual(sessionVerdict([ok, bad]), bad);
   assert.deepEqual(sessionVerdict([bad, ok]), bad);
+});
+
+test('the editor logs in with a time step that no login before it used', () => {
+  const at = (s) => Date.UTC(2027, 0, 2, 9, 58, 0) + s * 1000;
+  for (const s of [0, 0.3, 13.6, 29.9]) {
+    const wait = untilNextStep(at(s));
+    assert.ok(at(s) + wait > at(30), `${s}s`);
+    assert.ok(at(s) + wait < at(33), `${s}s: the step is fresh`);
+  }
 });
 
 test('the saved edit is the one the queue makes, in a file of the clone, and it changes it', () => {

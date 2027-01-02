@@ -108,6 +108,9 @@ export function sessionWatch(graceMs) {
   };
 }
 
+/** The server takes a time step once, and the editor does not know the harness's logins: how long until the next step. */
+export const untilNextStep = (now) => 30_000 - (now % 30_000) + 1_000;
+
 /** One bad container is enough: the verdicts are of every container of the clone, also one an earlier run left. */
 export const sessionVerdict = (verdicts) => verdicts.find((v) => !v.ok) ?? verdicts.at(-1);
 
@@ -282,7 +285,8 @@ async function run(id) {
   const queueFile = join(HERE, 'm15', queue);
   const edit = savedEdit(JSON.parse(await readFile(queueFile, 'utf8')));
   // A clone an earlier run finished with would pass without this one.
-  if ((await cloneEdit(id, edit)).ok) throw new Error(`${id} ran already: clean and setup again`);
+  if (record.saved) throw new Error(`${id} ran already: clean and setup again`);
+  await sleep(untilNextStep(Date.now()));
   const trust = editor === 'cursor' ? answerTrust(id) : undefined;
   let over = false;
   const t0 = Date.now();
@@ -298,6 +302,7 @@ async function run(id) {
   const code = await launched;
   const seconds = Math.round((Date.now() - t0) / 1000);
   const saved = await cloneEdit(id, edit);
+  if (saved.ok) await writeFile(recordFile(id), JSON.stringify({ ...record, saved: true }));
   const changed = changedVolumes(record.before, await requesterVolumes());
   const passed = code === 0 && !stopped && container.ok && saved.ok;
   const alone = container.ok && changed.length === 0;
