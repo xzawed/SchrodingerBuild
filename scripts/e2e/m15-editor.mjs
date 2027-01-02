@@ -36,10 +36,16 @@ const SCAN_IMAGE = 'python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (text) => console.log(`${new Date().toISOString().slice(11, 19)} ${text}`);
 
+/**
+ * `without`: built-in extensions of the editor turned off for the case. Cursor loads its two agent extensions (16 MB) as
+ * the container's extension host starts. Emulated, that blocks the host for about 16 s, and sbuild-ui stops waiting for
+ * its own extension before it runs. The product's times stay as they are (design A4), so the measurement is lighter.
+ */
 export const CASES = {
-  E2: { editor: 'cursor', lang: 'rust', queue: 'queue-rust.json' },
-  E3: { editor: 'code', lang: 'csharp', queue: 'queue-csharp.json' },
+  E2: { editor: 'cursor', lang: 'rust', queue: 'queue-rust.json', without: ['anysphere.cursor-agent-exec', 'anysphere.cursor-agent-host'] },
+  E3: { editor: 'code', lang: 'csharp', queue: 'queue-csharp.json', without: [] },
 };
+export const conditions = ({ without }) => `emulated${without.length > 0 ? `, without ${without.join(' ')}` : ''}`;
 export const testImage = (lang) => `sbuild-e2e-m15-${lang}:arm64`;
 export const ARM64_VOLUMES = Object.fromEntries(['cursor', 'code'].map((kind) => [kind, { bin: `sbuild-${kind}-bin-arm64`, ext: `sbuild-${kind}-ext-arm64` }]));
 export const REQUESTER_VOLUMES = ['sbuild-code-bin', 'sbuild-code-ext', 'sbuild-cursor-bin', 'sbuild-cursor-ext'];
@@ -279,7 +285,7 @@ const cloneEdit = (id, edit) =>
   });
 
 async function run(id) {
-  const { editor, lang, queue } = CASES[id];
+  const { editor, lang, queue, without } = CASES[id];
   const record = await readRecord(id);
   const expected = { imageId: await imageId(lang), editor };
   const queueFile = join(HERE, 'm15', queue);
@@ -290,7 +296,7 @@ async function run(id) {
   const trust = editor === 'cursor' ? answerTrust(id) : undefined;
   let over = false;
   const t0 = Date.now();
-  const launcher = m3bProcess(['launch', '--profile', nameOf(id), '--queue', queueFile, '--clone', cloneDir(id), '--timeout-min', '120', ...(editor === 'cursor' ? ['--a11y'] : [])]);
+  const launcher = m3bProcess(['launch', '--profile', nameOf(id), '--queue', queueFile, '--clone', cloneDir(id), '--timeout-min', '120', ...(editor === 'cursor' ? ['--a11y'] : []), ...without.flatMap((e) => ['--without', e])]);
   const launched = exitOf(launcher).finally(() => {
     over = true;
     trust?.kill();
@@ -307,7 +313,7 @@ async function run(id) {
   const passed = code === 0 && !stopped && container.ok && saved.ok;
   const alone = container.ok && changed.length === 0;
   const notices = noticesOf(await readFile(join(OUT_DIR, 'm3b', `${nameOf(id)}.jsonl`), 'utf8').catch(() => ''));
-  say(`${id}: ${passed ? 'PASS' : 'FAIL'} emulated, ${container.ended ? 'the session ended before the queue' : stopped ? 'the editor was stopped' : `queue exit ${code}`}, ${container.note}; ${saved.note}; notices: ${notices.join(' ') || 'none'} (${seconds}s)`);
+  say(`${id}: ${passed ? 'PASS' : 'FAIL'} ${conditions(CASES[id])}, ${container.ended ? 'the session ended before the queue' : stopped ? 'the editor was stopped' : `queue exit ${code}`}, ${container.note}; ${saved.note}; notices: ${notices.join(' ') || 'none'} (${seconds}s)`);
   say(`E4-${editor}: ${alone ? 'PASS' : 'FAIL'} ${container.note}; the requester's volumes ${changed.length === 0 ? 'are as before' : `CHANGED: ${changed.join(' ')}`}`);
   return passed && alone ? 0 : 1;
 }

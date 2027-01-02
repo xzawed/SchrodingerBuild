@@ -5,7 +5,7 @@
 //
 //   node scripts/e2e/m3b.mjs prepare --editor cursor|code --profile <name> [--proxy <url>] [--local-port-host <value>] [--workspace-trust on|off]
 //   node scripts/e2e/m3b.mjs clone --name <name>                 an empty git repository for a new protected clone
-//   node scripts/e2e/m3b.mjs launch --profile <name> --queue <template> --clone <path> [--a11y] [--keep-behind] [--no-wait] [--timeout-min <n>] [--since-min <n>] [--ext-volume sbuild-e2e-ext-<n>]
+//   node scripts/e2e/m3b.mjs launch --profile <name> --queue <template> --clone <path> [--a11y] [--without <extension ID>]… [--keep-behind] [--no-wait] [--timeout-min <n>] [--since-min <n>] [--ext-volume sbuild-e2e-ext-<n>]
 //   node scripts/e2e/m3b.mjs watch-window --profile <name> [--keep-behind] [--max-min <n>]    what launch --no-wait starts by itself
 //   node scripts/e2e/m3b.mjs minimize-window --profile <name> [--after-mark <label> [--max-min <n>]]    also restore-window; not with --keep-behind
 //   node scripts/e2e/m3b.mjs watch-container (--clone-id <id> | --clone <path>) --out <file> [--max-min <n>]
@@ -520,7 +520,7 @@ async function launch(o) {
   rmSync(log, { force: true });
   const keepBehind = o['keep-behind'] === true;
   recordWindow(log, { event: 'launched', keepBehind });
-  const args = ['--user-data-dir', p.ud, '--extensions-dir', p.ext, ...(o.a11y === true ? ['--force-renderer-accessibility'] : []), clonePath];
+  const args = ['--user-data-dir', p.ud, '--extensions-dir', p.ext, ...(o.a11y === true ? ['--force-renderer-accessibility'] : []), ...(o.without ?? []).flatMap((id) => ['--disable-extension', id]), clonePath];
   const child = spawn(editor.exe, args, {
     detached: true,
     stdio: 'ignore',
@@ -929,6 +929,7 @@ const { values } = parseArgs({
     'since-min': { type: 'string' },
     'ext-volume': { type: 'string' },
     a11y: { type: 'boolean' },
+    without: { type: 'string', multiple: true },
     'no-wait': { type: 'boolean' },
     'keep-behind': { type: 'boolean' },
   },

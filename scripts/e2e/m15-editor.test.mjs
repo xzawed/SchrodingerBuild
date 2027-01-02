@@ -9,6 +9,7 @@ import {
   CASES,
   REQUESTER_VOLUMES,
   SESSION_GONE_MS,
+  conditions,
   containerVerdict,
   editVerdict,
   changedVolumes,
@@ -28,8 +29,8 @@ const RUN = '0123456789abcdef';
 
 test('the measurement is Rust in Cursor and C# in VS Code, each with its queue', () => {
   assert.deepEqual(CASES, {
-    E2: { editor: 'cursor', lang: 'rust', queue: 'queue-rust.json' },
-    E3: { editor: 'code', lang: 'csharp', queue: 'queue-csharp.json' },
+    E2: { editor: 'cursor', lang: 'rust', queue: 'queue-rust.json', without: ['anysphere.cursor-agent-exec', 'anysphere.cursor-agent-host'] },
+    E3: { editor: 'code', lang: 'csharp', queue: 'queue-csharp.json', without: [] },
   });
   assert.deepEqual(readdirSync(QUEUES).filter((f) => f.endsWith('.json')).sort(), ['queue-csharp.json', 'queue-rust.json']);
 });
@@ -38,6 +39,11 @@ test("the arm64 volumes are never one of the requester's four", () => {
   assert.deepEqual(ARM64_VOLUMES.cursor, { bin: 'sbuild-cursor-bin-arm64', ext: 'sbuild-cursor-ext-arm64' });
   assert.deepEqual(ARM64_VOLUMES.code, { bin: 'sbuild-code-bin-arm64', ext: 'sbuild-code-ext-arm64' });
   assert.deepEqual(REQUESTER_VOLUMES, ['sbuild-code-bin', 'sbuild-code-ext', 'sbuild-cursor-bin', 'sbuild-cursor-ext']);
+});
+
+test('a result says which of the editor\'s own extensions were off: it is not the editor as people use it', () => {
+  assert.equal(conditions(CASES.E3), 'emulated');
+  assert.equal(conditions(CASES.E2), 'emulated, without anysphere.cursor-agent-exec anysphere.cursor-agent-host');
 });
 
 test('the clone names the test image under the top-level key and uses no cache', () => {
