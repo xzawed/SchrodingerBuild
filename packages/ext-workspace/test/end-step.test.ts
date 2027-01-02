@@ -93,11 +93,11 @@ test('order: editors, interrupt, flush, dispose, vault and files, keys', async (
   expect(result).toEqual({ editors: { saved: 1, failed: 0 }, files: { kept: 1, lost: 0 } });
 });
 
-test('editors that use all 5 s leave 4 s for the flush, and those that got no turn failed', async () => {
+test('editors that use all 5 s leave 1 s for the flush, and those that got no turn failed', async () => {
   const s = setup({
     editors: ['a', 'b', 'c'].map((name) => ({ plainRel: name, text: 'typed' })),
     write: async () => (await sleep(3_000), { saved: 1, failed: 0 }),
-    flush: async () => (await sleep(4_000), counted()),
+    flush: async () => (await sleep(1_000), counted()),
   });
   const { result } = await run(s.deps);
   expect(s.at.get('flush')).toBe(END_STEP.editorsMs);
@@ -116,7 +116,7 @@ test('an editor that is sealed after its 5 s, but before the answer, counts', as
   expect((await run(s.deps)).result.editors).toEqual({ saved: 1, failed: 0 });
 });
 
-test('the files begin once the flush has ended, not at 9 s', async () => {
+test('the files begin once the flush has ended, not at its limit', async () => {
   const s = setup({ flush: async () => (await sleep(200), counted()), unwritten: async () => counted([file('a.txt')]) });
   const { tookMs } = await run(s.deps);
   expect(s.at.get('file a.txt')).toBe(200);

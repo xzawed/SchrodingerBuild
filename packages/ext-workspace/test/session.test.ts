@@ -1515,22 +1515,22 @@ describe('the end signal in the outbox', () => {
     let looks = 0;
     const { ctl, engines } = await fakeController({
       lstat: () => (looks++, there ? Promise.resolve({}) : missing()),
-      setup: (engine) => engine.initialLoad.mockImplementation(() => new Promise((resolve) => setTimeout(resolve, 8_000, { files: 0 }))),
+      setup: (engine) => engine.initialLoad.mockImplementation(() => new Promise((resolve) => setTimeout(resolve, 5_000, { files: 0 }))),
     });
     const started = ctl.start(startArgs());
     await vi.waitFor(() => expect(engines[0]?.initialLoad).toHaveBeenCalled());
     // The looks are a second apart; the one before the signal is the last that found nothing.
     await vi.advanceTimersByTimeAsync(2_500);
     there = true;
-    await vi.advanceTimersByTimeAsync(5_500);
+    await vi.advanceTimersByTimeAsync(2_500);
     // At the start, three that found nothing at most, and the one that saw it.
     expect(looks).toBeLessThanOrEqual(4);
     await started;
     await vi.advanceTimersByTimeAsync(END_SIGNAL_CHECK_MS);
     await vi.waitFor(() => expect(engines[0].flushWorkspace).toHaveBeenCalled());
     const { timeoutMs } = engines[0].flushWorkspace.mock.calls[0][0];
-    expect(timeoutMs).toBeLessThanOrEqual(END_STEP.flushMs - 5_500);
-    expect(timeoutMs).toBeGreaterThan(END_STEP.flushMs - 5_500 - 2 * END_SIGNAL_CHECK_MS);
+    expect(timeoutMs).toBeLessThanOrEqual(END_STEP.flushMs - 2_500);
+    expect(timeoutMs).toBeGreaterThan(END_STEP.flushMs - 2_500 - 2 * END_SIGNAL_CHECK_MS);
     await ctl.stop();
   });
 

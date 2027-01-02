@@ -4,7 +4,7 @@
  */
 
 /** From the start of the step: the editors' drafts, the last sync, then the vault and the unwritten files; the keys are gone by `filesMs`. */
-export const END_STEP = { editorsMs: 5_000, flushMs: 9_000, filesMs: 12_000, limitMs: 13_000 } as const;
+export const END_STEP = { editorsMs: 5_000, flushMs: 6_000, filesMs: 12_000, limitMs: 13_000 } as const;
 /** Where no host can answer: the ping lock, and a closing window, which gives `deactivate` 4.9 s (spike S4). */
 export const NO_HOST_STEP = { editorsMs: 1_500, filesMs: 3_900 } as const;
 
