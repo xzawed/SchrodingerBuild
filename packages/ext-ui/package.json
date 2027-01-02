@@ -3,7 +3,7 @@
   "displayName": "SchrodingerBuild",
   "description": "SchrodingerBuild host-side login, dev container and window switching for protected repositories.",
   "publisher": "sbuild",
-  "version": "0.2.15",
+  "version": "0.2.16",
   "private": true,
   "license": "Apache-2.0",
   "engines": {
