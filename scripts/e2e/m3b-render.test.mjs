@@ -15,6 +15,7 @@ const M9 = join(ROOT, 'scripts', 'e2e', 'm9');
 const M10 = join(ROOT, 'scripts', 'e2e', 'm10');
 const M11 = join(ROOT, 'scripts', 'e2e', 'm11');
 const M13 = join(ROOT, 'scripts', 'e2e', 'm13');
+const M15 = join(ROOT, 'scripts', 'e2e', 'm15');
 const CACHE_NAMES = JSON.parse(readFileSync(join(ROOT, 'packages', 'ext-protocol', 'src', 'languages.json'), 'utf8')).flatMap((l) => l.caches);
 const ctx = { templates: TEMPLATES, fixtures: FIXTURES, cacheNames: CACHE_NAMES };
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
@@ -82,7 +83,7 @@ test('refuses an unknown placeholder', () => {
 
 // dev-queue.test.ts fills the templates with a regular expression, so it never goes through the real render.
 test('renders every queue template', () => {
-  const dirs = [TEMPLATES, M4, M9, M10, M11, M13];
+  const dirs = [TEMPLATES, M4, M9, M10, M11, M13, M15];
   const queuesOf = (dir) => readdirSync(dir).filter((f) => /^queue-.*\.json$/.test(f)).map((f) => join(dir, f));
   // A folder of queues that is not in the list above would never be rendered here.
   const E2E = join(ROOT, 'scripts', 'e2e');

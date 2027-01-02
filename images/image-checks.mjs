@@ -74,3 +74,25 @@ export const TOOL_CHECKS = {
     [['tini', '--version'], /^tini version/m],
   ],
 };
+
+/**
+ * What one run of test-images.mjs builds and measures. Throws on anything else, so a typing error does not look like
+ * a full run that passed.
+ *   (none)                     every language, the bind mount, the targets
+ *   --target                   the targets
+ *   --lang <language>          that language; with --built its image is taken as it is (M15: loaded into a machine)
+ *   --bind-mount               the bind mount
+ * @param {string[]} args
+ * @param {readonly string[]} languages
+ * @returns {{ langs: string[], built: boolean, bindMount: boolean, targets: boolean }}
+ */
+export function checkScope(args, languages) {
+  const only = { langs: [], built: false, bindMount: false, targets: false };
+  const [first, lang, ...rest] = args;
+  if (args.length === 0) return { ...only, langs: [...languages], bindMount: true, targets: true };
+  if (args.length === 1 && first === '--target') return { ...only, targets: true };
+  if (args.length === 1 && first === '--bind-mount') return { ...only, bindMount: true };
+  const built = rest.length === 1 && rest[0] === '--built';
+  if (first === '--lang' && languages.includes(lang) && (rest.length === 0 || built)) return { ...only, langs: [lang], built };
+  throw new TypeError('usage: test-images.mjs [--target | --bind-mount | --lang <language> [--built]]');
+}
