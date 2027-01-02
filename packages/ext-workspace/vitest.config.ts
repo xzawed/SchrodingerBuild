@@ -11,5 +11,7 @@ export default defineConfig({
   },
   test: {
     include: ['test/**/*.test.ts'],
+    // Several tests write hundreds of real files, slower on Windows.
+    testTimeout: 30_000,
   },
 });
