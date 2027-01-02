@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { LANGS } from '../lib/languages.mjs';
-import { MACHINE_LANGS, PINS, languagesOf, pinnedFile, proxyBuildArgs } from './arm64vm.mjs';
+import { MACHINE_LANGS, PINS, foreign, languagesOf, pinnedFile, proxyBuildArgs } from './arm64vm.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'sbuild-arm64vm-test-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -62,6 +62,17 @@ test('the machine loads the four languages the spike left to it', () => {
   // Report 2027-01-02-m15-spikes.md: one language takes more than 20 minutes there.
   assert.deepEqual(MACHINE_LANGS, ['go', 'python', 'rust', 'cpp']);
   for (const lang of MACHINE_LANGS) assert.ok(LANGS.includes(lang), lang);
+});
+
+test('something of the name without the project label is foreign, something missing is not', () => {
+  const docker = (answers) => (args) => {
+    assert.equal(args[1], 'inspect');
+    return answers[args[0]] ?? { code: 1, out: '' };
+  };
+  assert.equal(foreign(docker({}), 'container', 'x'), false);
+  assert.equal(foreign(docker({ container: { code: 0, out: 'SchrodingerBuild' } }), 'container', 'x'), false);
+  assert.equal(foreign(docker({ container: { code: 0, out: '' } }), 'container', 'x'), true);
+  assert.equal(foreign(docker({ volume: { code: 0, out: 'other' } }), 'volume', 'x'), true);
 });
 
 test('a proxy is given to a build in both spellings, and none is none', () => {
