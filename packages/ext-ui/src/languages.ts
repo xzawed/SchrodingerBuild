@@ -26,8 +26,11 @@ export interface LanguageEntry {
   skipNotice?: { id: MessageId; text: string };
 }
 
-/** The pinned rust-analyzer VSIX for Cursor, in the extension's resources (`pinned-resources.json`). */
-export const RUST_ANALYZER_VSIX = 'rust-analyzer-linux-x64.vsix';
+/** The pinned rust-analyzer VSIX for Cursor per container architecture, in the extension's resources (`pinned-resources.json`). */
+export const RUST_ANALYZER_VSIX: Record<'amd64' | 'arm64', string> = {
+  amd64: 'rust-analyzer-linux-x64.vsix',
+  arm64: 'rust-analyzer-linux-arm64.vsix',
+};
 const RUST_ANALYZER = 'rust-lang.rust-analyzer';
 /** The LLVM debugger extension: C/C++ and, from M8, Rust. Its adapter is the image's, not a download. */
 const LLDB_DAP = 'llvm-vs-code-extensions.lldb-dap';
@@ -136,16 +139,16 @@ export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
     settings: { 'rust-analyzer.debug.engine': LLDB_DAP },
     /**
      * Cursor's marketplace lags the VS Code engine: rust-analyzer from 0.3.3121 (stable) and 0.4.3115 (nightly) needs
-     * VS Code ^1.144, so Cursor gets the last compatible stable release as a pinned linux-x64 VSIX (0.4.x builds are
-     * nightlies). Other architectures get none (not measurable here). Only missing IDs are installed, so a new pin
+     * VS Code ^1.144, so Cursor gets the last compatible stable release as a pinned VSIX (0.4.x builds are nightlies),
+     * linux-x64 or linux-arm64 (M15). Other architectures get none. Only missing IDs are installed, so a new pin
      * does not replace a rust-analyzer already in a container extensions volume. The debugger is the marketplace's
      * universal lldb-dap on every editor and architecture (M8 design G1, G6).
      */
     bundle: (editor, arch) => {
       const lldbDap: BundleItem = { id: LLDB_DAP, from: 'gallery' };
       if (editor === 'code') return { items: [{ id: RUST_ANALYZER, from: 'gallery' }, lldbDap], skipped: [] };
-      if (arch !== 'amd64') return { items: [lldbDap], skipped: [RUST_ANALYZER] };
-      return { items: [{ id: RUST_ANALYZER, from: 'vsix', resource: RUST_ANALYZER_VSIX }, lldbDap], skipped: [] };
+      if (arch !== 'amd64' && arch !== 'arm64') return { items: [lldbDap], skipped: [RUST_ANALYZER] };
+      return { items: [{ id: RUST_ANALYZER, from: 'vsix', resource: RUST_ANALYZER_VSIX[arch] }, lldbDap], skipped: [] };
     },
     pulledAlong: {},
     skipNotice: {
