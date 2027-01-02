@@ -12,8 +12,10 @@ import {
   editVerdict,
   changedVolumes,
   filesOf,
+  noticesOf,
   ownVolume,
   savedEdit,
+  sessionWatch,
   testImage,
 } from './m15-editor.mjs';
 
@@ -88,6 +90,33 @@ test('volumes that changed, came or went are named', () => {
   assert.deepEqual(changedVolumes(before, { ...before }), []);
   assert.deepEqual(changedVolumes(before, { a: '4 x', b: '1 z', c: 'absent', d: 'absent' }), ['a', 'b', 'c']);
   assert.deepEqual(changedVolumes(before, { a: '3 x', c: '1 y', d: 'absent' }), ['b']);
+});
+
+test('the notices of a run are told once each, in order: they say why a session ended', () => {
+  const log = [
+    { type: 'prompt', kind: 'input', id: 'email' },
+    { type: 'prompt', kind: 'message', id: 'workspaceExtensionNotice' },
+    { type: 'prompt', kind: 'message', id: 'workspaceExtensionNotice' },
+    { type: 'prompt', kind: 'message', id: 'workspaceInstallFailed' },
+  ].map((e) => JSON.stringify(e));
+  assert.deepEqual(noticesOf([...log, '{"type":"pro'].join('\n')), ['workspaceExtensionNotice', 'workspaceInstallFailed']);
+  assert.deepEqual(noticesOf(''), []);
+});
+
+test('a session whose container went away ends the run, but not while the queue may still finish', () => {
+  const watch = sessionWatch(60_000);
+  assert.equal(watch(false, 0), false, 'not there yet');
+  assert.equal(watch(true, 1_000), false);
+  assert.equal(watch(false, 2_000), false);
+  assert.equal(watch(false, 61_000), false);
+  assert.equal(watch(false, 62_001), true);
+  // Seen again (docker did not answer once): the time starts over.
+  const again = sessionWatch(60_000);
+  again(true, 0);
+  again(false, 1_000);
+  assert.equal(again(true, 50_000), false);
+  assert.equal(again(false, 70_000), false);
+  assert.equal(again(false, 131_000), true);
 });
 
 test('the saved edit is the one the queue makes, in a file of the clone, and it changes it', () => {

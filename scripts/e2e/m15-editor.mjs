@@ -73,6 +73,32 @@ export const ownVolume = (inspect, runId) => typeof runId === 'string' && inspec
 /** The names whose file list differs; a name one side lacks is different. */
 export const changedVolumes = (before, after) => [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((name) => before[name] !== after[name]).sort();
 
+/** The ids of the notices in a launch's log (JSON lines; the last one may be cut off). */
+export function noticesOf(log) {
+  const ids = log.split('\n').flatMap((line) => {
+    try {
+      const entry = JSON.parse(line);
+      return entry.type === 'prompt' && entry.kind === 'message' ? [entry.id] : [];
+    } catch {
+      return [];
+    }
+  });
+  return [...new Set(ids)];
+}
+
+/** Tells, from looks at whether the session's container is there, when it has been gone for longer than `graceMs`. */
+export function sessionWatch(graceMs) {
+  let seen = false;
+  let goneSince;
+  return (there, now) => {
+    if (there) {
+      seen = true;
+      goneSince = undefined;
+    } else if (seen) goneSince ??= now;
+    return goneSince !== undefined && now - goneSince > graceMs;
+  };
+}
+
 /** The one edit a queue makes and lets the editor save. */
 export function savedEdit(queue) {
   const edits = queue.steps.filter((s) => s.step === 'editUnsaved');
@@ -125,13 +151,13 @@ async function imageId(lang) {
   return id;
 }
 
-function m3b(args) {
-  return new Promise((done, failed) => {
-    const child = spawn(process.execPath, [join(HERE, 'm3b.mjs'), ...args], { stdio: 'inherit', windowsHide: true });
+const m3bProcess = (args) => spawn(process.execPath, [join(HERE, 'm3b.mjs'), ...args], { stdio: 'inherit', windowsHide: true });
+const exitOf = (child) =>
+  new Promise((done, failed) => {
     child.on('error', failed);
     child.on('close', (code) => done(code ?? 1));
   });
-}
+const m3b = (args) => exitOf(m3bProcess(args));
 
 const crypto = () => import(pathToFileURL(join(ROOT, 'packages', 'crypto', 'dist', 'index.js')).href);
 
@@ -195,21 +221,40 @@ function answerTrust(id) {
   return spawn('powershell', args, { stdio: 'inherit', windowsHide: true });
 }
 
-/** The session's container, judged once it runs. Another image or volume ends the editor at once. */
+/** A queue ends the session itself, and is then done within seconds. */
+const SESSION_GONE_MS = 3 * 60_000;
+
+/**
+ * Judges the session's container once it runs, and watches it to the end. Another image or volume, or a session that
+ * ended before the queue, ends the editor: the queue would wait for its window until its own timeout.
+ */
 async function watchContainer(id, expected, over) {
+  const gone = sessionWatch(SESSION_GONE_MS);
+  let verdict;
   while (!over()) {
+    let there = false;
     for (const container of lines(await docker('ps', '-q', '--filter', 'label=io.sbuild.clone').catch(() => ''))) {
       const [inspect] = JSON.parse(await docker('container', 'inspect', container).catch(() => '[]'));
       const repo = inspect?.Mounts?.find((m) => m.Destination === '/repo');
       if (!repo?.Source.replaceAll('\\', '/').toLowerCase().endsWith(`/m3b/clones/${nameOf(id)}`)) continue;
-      const verdict = containerVerdict(inspect, expected);
-      if (!verdict.ok) await m3b(['kill-editor', '--profile', nameOf(id)]);
-      return verdict;
+      there = true;
+      verdict ??= containerVerdict(inspect, expected);
+    }
+    const ended = gone(there, Date.now());
+    if (ended || verdict?.ok === false) {
+      await m3b(['kill-editor', '--profile', nameOf(id)]);
+      return { ...verdict, ended };
     }
     await sleep(2_000);
   }
-  return { ok: false, note: 'no container of the clone was seen' };
+  return verdict ?? { ok: false, note: 'no container of the clone was seen' };
 }
+
+const cloneEdit = (id, edit) =>
+  withKeys(async (keys, c) => {
+    const bytes = await readFile(inClone(id, c.encryptPath(keys.nameKey, edit.path))).catch(() => undefined);
+    return editVerdict(bytes, edit, (data) => unseal(c, keys, edit.path, data));
+  });
 
 async function run(id) {
   const { editor, lang, queue } = CASES[id];
@@ -217,23 +262,28 @@ async function run(id) {
   const expected = { imageId: await imageId(lang), editor };
   const queueFile = join(HERE, 'm15', queue);
   const edit = savedEdit(JSON.parse(await readFile(queueFile, 'utf8')));
+  // A clone an earlier run finished with would pass without this one.
+  if ((await cloneEdit(id, edit)).ok) throw new Error(`${id} ran already: clean and setup again`);
   const trust = editor === 'cursor' ? answerTrust(id) : undefined;
   let over = false;
   const t0 = Date.now();
-  const launched = m3b(['launch', '--profile', nameOf(id), '--queue', queueFile, '--clone', cloneDir(id), '--timeout-min', '120', ...(editor === 'cursor' ? ['--a11y'] : [])]).finally(() => {
+  const launcher = m3bProcess(['launch', '--profile', nameOf(id), '--queue', queueFile, '--clone', cloneDir(id), '--timeout-min', '120', ...(editor === 'cursor' ? ['--a11y'] : [])]);
+  const launched = exitOf(launcher).finally(() => {
     over = true;
     trust?.kill();
   });
-  const [code, container] = await Promise.all([launched, watchContainer(id, expected, () => over)]);
+  const container = await watchContainer(id, expected, () => over);
+  // m3b waits for the queue of an editor that is gone: its own end is of no use then.
+  const stopped = !over;
+  if (stopped) launcher.kill();
+  const code = await launched;
   const seconds = Math.round((Date.now() - t0) / 1000);
-  const saved = await withKeys(async (keys, c) => {
-    const bytes = await readFile(inClone(id, c.encryptPath(keys.nameKey, edit.path))).catch(() => undefined);
-    return editVerdict(bytes, edit, (data) => unseal(c, keys, edit.path, data));
-  });
+  const saved = await cloneEdit(id, edit);
   const changed = changedVolumes(record.before, await requesterVolumes());
   const passed = code === 0 && container.ok && saved.ok;
   const alone = container.ok && changed.length === 0;
-  say(`${id}: ${passed ? 'PASS' : 'FAIL'} emulated, queue exit ${code}, ${container.note}; ${saved.note} (${seconds}s)`);
+  const notices = noticesOf(await readFile(join(OUT_DIR, 'm3b', `${nameOf(id)}.jsonl`), 'utf8').catch(() => ''));
+  say(`${id}: ${passed ? 'PASS' : 'FAIL'} emulated, ${container.ended ? 'the session ended before the queue' : stopped ? 'the editor was stopped' : `queue exit ${code}`}, ${container.note}; ${saved.note}; notices: ${notices.join(' ') || 'none'} (${seconds}s)`);
   say(`E4-${editor}: ${alone ? 'PASS' : 'FAIL'} ${container.note}; the requester's volumes ${changed.length === 0 ? 'are as before' : `CHANGED: ${changed.join(' ')}`}`);
   return passed && alone ? 0 : 1;
 }
