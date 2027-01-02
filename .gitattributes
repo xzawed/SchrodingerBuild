@@ -4,3 +4,4 @@ scripts/e2e/m3b/*.sh text eol=lf
 scripts/e2e/m3b/*.py text eol=lf
 # Pinned upstream copy: its sha256 is checked (scripts/lib/seccomp.mjs), so no line-ending conversion.
 scripts/lib/seccomp/moby-default.json -text
+scripts/e2e/arm64vm/* text eol=lf
