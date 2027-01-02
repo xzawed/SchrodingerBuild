@@ -9,7 +9,8 @@
 // --built takes the images sbuild-dev-<language>:test as they are (arm64vm.mjs loads them). Without it E5 builds them;
 // E8 and E9 use what an E5 left, so name that E5 before them. E7 needs the CLI and the guard built.
 // It tags images sbuild-dev-<language>:test, as `pnpm images:test` does: run it on a machine you can throw away.
-// Exits 0 when nothing failed, 1 when something did, 2 when it cannot measure here.
+// Exits 0 when all passed, 1 when something failed, 3 when nothing failed but something was not measured, 2 when it
+// cannot measure here.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, release, tmpdir } from 'node:os';
