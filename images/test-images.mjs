@@ -1,6 +1,6 @@
 // Builds the dev images and measures the dev container contract (M2-B1 Task 3), then does the same for a target's
 // env image under the overlay of images/dev-target (M13 Task 8).
-// Usage: pnpm images:test [--target]   (--target: only the target branch)
+// Usage: pnpm images:test [--target | --bind-mount | --lang <language> [--built]]   (one part only: checkScope)
 //   SBUILD_BIND_TEST_DIR  overrides the same-drive bind mount folder
 //   SBUILD_BUILD_PROXY    HTTP proxy for RUN steps of docker build
 import { spawn, spawnSync } from 'node:child_process';
@@ -13,9 +13,10 @@ import { fileURLToPath } from 'node:url';
 import { LANGS } from '../scripts/lib/languages.mjs';
 import { sbuildSeccompJson } from '../scripts/lib/seccomp.mjs';
 import { FIXED_EXEC_ENV, HOST_FORWARD_CLEANUP_SCRIPT, LIVENESS_SCRIPT, PROBE_SCRIPT } from './exec-env.mjs';
-import { TOOL_CHECKS } from './image-checks.mjs';
+import { TOOL_CHECKS, checkScope } from './image-checks.mjs';
 
 const TEST_LABEL = 'io.sbuild.test=1';
+const SCOPE = checkScope(process.argv.slice(2), LANGS);
 const IMAGES_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(IMAGES_DIR, '..');
 
@@ -1638,13 +1639,11 @@ process.on('SIGINT', () => {
 
 try {
   fs.writeFileSync(SECCOMP_PROFILE, sbuildSeccompJson());
-  if (!process.argv.slice(2).includes('--target')) {
-    const built = {};
-    for (const lang of LANGS) built[lang] = buildImage(lang);
-    for (const lang of LANGS) await testImage(lang, built[lang]);
-    await testBindMount();
-  }
-  await testTargets();
+  const built = {};
+  for (const lang of SCOPE.langs) built[lang] = SCOPE.built ? { ok: true } : buildImage(lang);
+  for (const lang of SCOPE.langs) await testImage(lang, built[lang]);
+  if (SCOPE.bindMount) await testBindMount();
+  if (SCOPE.targets) await testTargets();
 } catch (e) {
   record('harness', 'run', false, oneLine(e.stack ?? e.message, 1000));
 } finally {

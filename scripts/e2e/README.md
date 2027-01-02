@@ -822,6 +822,48 @@ node scripts/e2e/m3b.mjs agent-host-watch --clone "$env:TEMP\sbuild-e2e\m3b\clon
 | 끝 안내의 `prompt` 기록 | `endNotice.*`와 `sessionEndedAlone`이 마지막 변경을 어떻게 말하는지 | `kept`, `lost`, `unconfirmed` |
 | `hostFiles {dir: "outbox"}` | 끝내기 신호 폴더의 수를 더한다(`nonFiles`에도 든다) | `signal` |
 
+## M15 linux-arm64 실측 (`m15.mjs`, `arm64vm.mjs`)
+
+M15 설계(`docs/superpowers/specs/2026-12-26-m15-linux-arm64-design.md`) 7장의 E1과 E5–E9를 잰다. 계획: `docs/superpowers/plans/2026-12-26-m15-linux-arm64.md` Task 4. 편집기는 띄우지 않는다.
+
+arm64 기계가 없는 PC에서는 두 가지로 흉내 낸다. 둘 다 에뮬레이션이므로 보고서에 그렇게 적는다.
+
+- `docker run --platform linux/arm64`: 프로그램만 arm64이고 커널은 x64다. 이미지의 도구를 본다(E1).
+- 컨테이너 안의 QEMU 가상 머신: 커널도 arm64다. 아주 느려서 시간 상한에 걸리는 항목이 있다. 판정은 GitHub의 arm64 러너로 한다(`docs/superpowers/reports/2027-01-02-m15-spikes.md` S2).
+
+러너에서는 에뮬레이션이 아니다. 손으로만 시작하고 저장소의 비밀은 쓰지 않는다.
+
+```sh
+gh workflow run arm64-e2e.yml --ref master
+```
+
+이 PC에서는 이렇게 한다. 저장소의 HEAD를 재므로 먼저 커밋한다.
+
+```powershell
+node scripts/e2e/arm64vm.mjs images              # E1. sbuild-e2e-m15-<언어>:arm64 일곱을 만들고 도구를 본다
+node scripts/e2e/arm64vm.mjs up                  # 가상 머신을 띄우고 Docker, 저장소, 이미지 넷을 넣는다
+node scripts/e2e/arm64vm.mjs run E5-go E8-go     # 그 안에서 m15.mjs run --built
+node scripts/e2e/arm64vm.mjs down                # 컨테이너, 볼륨, 이미지를 지운다(라벨이 이 프로젝트일 때만)
+docker image ls --filter reference='sbuild-e2e-m15-*'   # 이미지는 down이 지우지 않는다. 다 쟀으면 docker image rm
+```
+
+- 컨테이너에서 이름 풀이가 막히는 PC는 `SBUILD_BUILD_PROXY`를 준다. 빌드와 가상 머신 안의 Docker가 함께 쓴다.
+- 제품의 이미지 태그(`sbuild-dev-<언어>:<판>`)는 이 PC에서 만들거나 옮기지 않는다. 그 이름은 가상 머신 안의 Docker에만 있다.
+- 내려받는 것(Ubuntu 클라우드 이미지, 커널, Docker, buildx, Node.js)은 판과 SHA-256으로 고정돼 있다(`PINS`). `<임시 폴더>/sbuild-e2e/arm64vm/files`에 두고 쓸 때마다 해시를 다시 본다.
+- 가상 머신은 CPU 여섯과 메모리 9 GB까지 쓴다. 편집기를 재는 동안에는 띄우지 않는다.
+
+| 항목 | 하네스가 보는 것 |
+|---|---|
+| E5-`<언어>` | `images/test-images.mjs --lang <언어>`: 그 언어 이미지의 컨테이너 계약(권한, seccomp, 코어 한도, 감시) |
+| E5-bind | 같은 시험의 바인드 마운트 부분 |
+| E6 | 같은 시험의 대상 환경(M13) 부분. 환경 이미지와 덧층을 빌드한다 |
+| E7 | 실제 Docker로 도는 CLI 시험. 감시가 arm64 바이너리인지도 본다 |
+| E8-`<go·rust·cpp>` | 제품의 권한과 seccomp 아래에서 그 이미지의 디버그 어댑터가 중단점에 서고 변수 값 42를 읽는다. 닿지 않는 줄에 둔 대조는 서지 않아야 한다 |
+| E9 | 추적자가 시스템 호출 번호를 바꿔 쓰면 seccomp가 그것을 보는지. 기록만 하고 판정하지 않는다 |
+
+- `m15.mjs`는 arm64 Linux에서만 돈다. 아니면 종료 코드 2다. 첫 줄에 커널, Docker, CPU와 에뮬레이션인지를 적는다.
+- `--built`가 없으면 `m15.mjs`가 이미지를 먼저 만든다(러너). 가상 머신에는 만든 이미지를 넣는다.
+
 ## 정리
 
 ```powershell
