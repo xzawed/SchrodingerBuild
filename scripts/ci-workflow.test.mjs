@@ -147,3 +147,42 @@ test('the image contract job runs the target half of the image test, always', ()
     'node images/test-images.mjs --target',
   ]);
 });
+
+const ARM64 = '.github/workflows/arm64-e2e.yml';
+
+test('the arm64 measurement runs by hand only, on the arm64 runner, each case once', async () => {
+  const wf = parse(readFileSync(resolve(ROOT, ARM64), 'utf8'));
+  assert.deepEqual(wf.on, { workflow_dispatch: null });
+  assert.deepEqual(Object.keys(wf.jobs), ['contract', 'cli']);
+  const jobs = Object.values(wf.jobs);
+  for (const job of jobs) {
+    assert.equal(job['runs-on'], 'ubuntu-24.04-arm');
+    assert.equal(job.if, undefined);
+    assert.ok(job['timeout-minutes'] > 0 && job['timeout-minutes'] <= 45, `timeout-minutes ${job['timeout-minutes']}`);
+    for (const step of job.steps) {
+      assert.equal(step.if, undefined);
+      assert.equal(step['continue-on-error'], undefined);
+    }
+    assert.equal(job.steps.at(-1).run, 'node scripts/e2e/m15.mjs run $CASES');
+  }
+  // One failed case must not hide the others.
+  assert.equal(wf.jobs.contract.strategy['fail-fast'], false);
+  assert.equal(wf.jobs.contract.env.CASES, '${{ matrix.cases }}');
+  const runs = [...wf.jobs.contract.strategy.matrix.cases, wf.jobs.cli.env.CASES].map((cases) => cases.split(' '));
+  const { CASES } = await import('./e2e/m15.mjs');
+  assert.deepEqual(runs.flat().sort(), [...CASES].sort());
+  // E8 and E9 use the image an E5 of the same job built.
+  for (const cases of runs) {
+    for (const [i, id] of cases.entries()) {
+      const needs = id === 'E9' ? 'E5-python' : id.startsWith('E8-') ? id.replace('E8', 'E5') : undefined;
+      if (needs !== undefined) assert.ok(cases.slice(0, i).includes(needs), `${id} without ${needs}`);
+    }
+  }
+});
+
+test('the arm64 CLI job builds what the tests mount: the guard, and the bundles', () => {
+  const wf = parse(readFileSync(resolve(ROOT, ARM64), 'utf8'));
+  const runs = wf.jobs.cli.steps.map((step) => step.run ?? step.uses.split('@')[0]);
+  const built = ci.jobs['cli-docker'].steps.map((step) => step.run ?? step.uses.split('@')[0]);
+  assert.deepEqual(runs.slice(0, -1), built.slice(0, built.indexOf('node scripts/check-cli-pack.mjs')));
+});

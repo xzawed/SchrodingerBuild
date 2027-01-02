@@ -1,0 +1,58 @@
+# M15 measurement on a real arm64 machine (design 2026-12-26-m15-linux-arm64 7, E5–E9). Run by hand:
+#   gh workflow run arm64-e2e.yml --ref master
+# No repository secret. What is measured and how: scripts/e2e/m15.mjs.
+name: arm64 e2e
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        cases:
+          - E5-go E8-go
+          - E5-python E9
+          - E5-rust E8-rust
+          - E5-cpp E8-cpp
+          - E5-node
+          - E5-java
+          - E5-csharp
+          - E5-bind
+          - E6
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      CASES: ${{ matrix.cases }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # Node's own modules and files of the repository only: nothing is installed.
+      - run: docker version
+      - run: node scripts/e2e/m15.mjs run $CASES
+
+  cli:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      CASES: E7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: corepack pnpm install --frozen-lockfile
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: packages/cli/guard/go.mod
+          cache: false
+      - run: corepack pnpm --filter @sbuild/cli run build:guard
+      - run: corepack pnpm --filter @sbuild/cli build
+      - run: node scripts/e2e/m15.mjs run $CASES
