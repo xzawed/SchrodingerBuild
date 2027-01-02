@@ -802,7 +802,7 @@ async function checkWatchEndsAgentHost(lang) {
       lang,
       AGENT_HOST_ITEM,
       pass,
-      `planted ${planted}; after 2s agent host, same text in another entry, extension host alive: ${alive} (want 011), agent host next to a watch with the entry: ${inheritedAlive} (want 0); status lines "not seen", the first ${firstAt.toFixed(1)}s after the start (want under 4), then ${gaps.map((gap) => gap.toFixed(1)).join('/')}s apart (want 4-10) ${quiet}; after a channel folder "seen" and stays ${sticky}, a dangling link "seen" ${linkSeen}; failing grep planted ${failingPlant.out || failingPlant.code}, used ${grepUsed}; running main/failing/inherited ${running.join('/')}`,
+      `planted ${planted}; after 2s agent host, same text in another entry, extension host alive: ${alive} (want 011), agent host next to a watch with the entry: ${inheritedAlive} (want 0); status lines "not seen", the first ${firstAt.toFixed(1)}s after the start (want under 4), then ${gaps.map((gap) => gap.toFixed(1)).join('/')}s apart (want 4-10) ${quiet}; after a channel folder "seen" and stays ${sticky}, a dangling link (ln exit ${link.code}) "seen" ${linkSeen}; failing grep planted ${failingPlant.out || failingPlant.code}, used ${grepUsed}; running main/failing/inherited ${running.join('/')}`,
     );
   } finally {
     for (const id of ids) removeContainer(id);
