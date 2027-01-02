@@ -1,4 +1,4 @@
-import type { Stats } from 'node:fs';
+import type { Dirent, Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   DecryptionError,
@@ -32,8 +32,11 @@ import { IgnoreRules } from './ignore-rules.js';
 import { type ImportResult, importTree } from './import.js';
 import type { SavedBase } from './drafts.js';
 import { type KeyRing, isZeroKey } from './keyring.js';
+import { ByteBudget, READS_AT_ONCE, READ_BYTES_AT_ONCE, eachOf } from './parallel.js';
 import { PathIndex } from './path-index.js';
+import { type AheadFolder, RepoAhead } from './repo-ahead.js';
 import { type RepoExpect, type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from './repo-writer.js';
+import { InTurns } from './turns.js';
 import { type RecordContent, SyncRecord, type SyncedFile } from './sync-record.js';
 import { type Look, type Unwritten, UnwrittenScan, neverSynced, settledLook } from './unwritten.js';
 import { type ContentRecord, IgnoredVault, type VaultConfig, type VaultHost, type VaultRestore } from './vault.js';
@@ -243,6 +246,25 @@ const HOST_LOOK_MS = 50;
 /** The first write of a run of saves does not wait longer than this for more: thousands of ignored paths may follow it. */
 const BATCH_RUN_WAIT_MS = 100;
 
+/** A rescan lets the queue have a turn after this many entries. */
+const RESCAN_SLICE = 64;
+
+/** With fewer files the walk goes one by one: nothing is gained there. */
+const PARALLEL_FROM = +(process.env.PARALLEL_FROM ?? 32);
+
+/** A walk over the whole repo and, in a rescan, the whole workspace. */
+interface Walk {
+  /** In turns with the rest of the queue (`fullRescan`), and not as one job. */
+  turns?: InTurns;
+  /** Since the last turn of the queue. */
+  entries: number;
+  /** Entries of the repo looked at so far. */
+  looked: number;
+  /** The repo folders the walk is in, the outermost first. */
+  folders: AheadFolder[];
+  ahead?: RepoAhead;
+}
+
 /** What `reverseDir` knows of the folder whose entries it goes through. */
 interface WalkedFolder {
   plainRel: string;
@@ -443,6 +465,8 @@ export class SyncEngine {
   private gitignoreTimer: ReturnType<typeof setTimeout> | undefined;
   /** Set during initialLoad/fullRescan, which reload the ignore rules themselves. */
   private bulk = false;
+  /** The rescan under way, also while the queue has its turn. `again`: another one was asked for meanwhile. */
+  private rescan: { cut: number; again: boolean } | undefined;
   private rulesDirty = false;
   /**
    * A .gitignore changed and its debounced reload has not run. The next other path forwarded reloads
@@ -547,13 +571,95 @@ export class SyncEngine {
       try {
         await this.takeRecord();
         await this.removeTemps();
-        await this.reverseSafe('');
+        if (!(await this.fillEmpty())) await this.walkRepo({ entries: 0, looked: 0, folders: [] });
         await this.reloadRulesSafe();
       } finally {
         this.bulk = false;
       }
     });
     return { files: this.state.size };
+  }
+
+  /**
+   * The first load into an empty workspace, several files at a time. Only what raises no question is done here; the rest
+   * goes the way of any change of the repo, one by one and in the order of the walk. False: nothing was decided.
+   */
+  private async fillEmpty(): Promise<boolean> {
+    if (this.state.size > 0 || this.forced.size > 0 || this.unconfirmed.size > 0) return false;
+    if ((await this.fs.readdir(this.workspaceRoot).catch(() => ['?'])).length > 0) return false;
+    this.check();
+    const found: Array<{ repoRel: string; plainRel: string; kind: 'dir' | 'file' | 'left' }> = [];
+    try {
+      await this.listRepo('', '', found);
+    } catch (err) {
+      if (err instanceof Stopped || this.halted) throw new Stopped();
+      return false;
+    }
+    if (found.filter((item) => item.kind === 'file').length <= PARALLEL_FROM) return false;
+    for (const item of found) {
+      if (item.kind !== 'dir') continue;
+      await this.fs.mkdir(this.wsAbs(item.plainRel), { recursive: true }).catch(() => (item.kind = 'left'));
+      this.check();
+    }
+    const budget = new ByteBudget(READ_BYTES_AT_ONCE);
+    await eachOf(found.filter((item) => item.kind === 'file'), +(process.env.FILL_K ?? READS_AT_ONCE), async (item) => {
+      item.kind = 'left';
+      let bytes = 0;
+      try {
+        const st = await this.lstat(this.repoAbs(item.repoRel));
+        this.check();
+        if (!st?.isFile()) return;
+        await budget.take(st.size);
+        bytes = st.size;
+        const repo = await this.readRepo(item.repoRel, item.plainRel);
+        if (repo.kind !== 'ok') return;
+        const ready = async (): Promise<boolean> => (await this.lstat(this.wsAbs(item.plainRel))) === undefined;
+        if ((await this.writeWorkspace(item.plainRel, item.repoRel, repo, { ready })) === 'ok') item.kind = 'file';
+      } catch (err) {
+        if (err instanceof Stopped || this.halted) throw new Stopped();
+      } finally {
+        if (bytes > 0) budget.give(bytes);
+      }
+    });
+    for (const item of found) if (item.kind === 'left') await this.reverseSafe(item.repoRel);
+    return true;
+  }
+
+  /** Everything in the repo in the order of a walk; `left`: what is not a file or a folder with a name of this project. */
+  private async listRepo(repoRel: string, plainRel: string, out: Array<{ repoRel: string; plainRel: string; kind: 'dir' | 'file' | 'left' }>): Promise<void> {
+    type Node = { repoRel: string; plainRel: string; kind: 'dir' | 'file' | 'left'; below: Node[] };
+    const top: Node = { repoRel, plainRel, kind: 'dir', below: [] };
+    for (let level = [top]; level.length > 0; ) {
+      await eachOf(level, READS_AT_ONCE, async (dir) => {
+        const entries = await this.fs.readdir(this.repoAbs(dir.repoRel), { withFileTypes: true });
+        this.check();
+        for (const entry of entries) {
+          const rel = joinRel(dir.repoRel, entry.name);
+          if (neverSynced(rel)) continue;
+          const plain = entry.isDirectory() || entry.isFile() ? this.decryptIn(dir.plainRel, entry.name) : undefined;
+          if (plain !== undefined && neverSynced(plain)) continue;
+          dir.below.push({ repoRel: rel, plainRel: plain ?? '', kind: plain === undefined ? 'left' : entry.isDirectory() ? 'dir' : 'file', below: [] });
+        }
+      });
+      level = level.flatMap((dir) => dir.below.filter((node) => node.kind === 'dir'));
+    }
+    const flat = (node: Node): void => {
+      for (const child of node.below) {
+        out.push({ repoRel: child.repoRel, plainRel: child.plainRel, kind: child.kind });
+        flat(child);
+      }
+    };
+    flat(top);
+  }
+
+  /** The reverse direction for the whole repo, with the heads of the files read ahead. */
+  private async walkRepo(walk: Walk): Promise<void> {
+    try {
+      await this.reverseSafe('', undefined, walk);
+    } finally {
+      await walk.ahead?.stop();
+      walk.ahead = undefined;
+    }
   }
 
   /** Before anything is compared: what the last engine of this container knew, then a record of this engine's own. */
@@ -666,25 +772,83 @@ export class SyncEngine {
   }
 
   async fullRescan(): Promise<void> {
-    await this.runJob('!rescan', () => this.rescanAll(), { yields: true });
+    if (this.rescan === undefined) return this.runJob('!rescan', () => this.rescanInTurns(), { yields: true });
+    this.rescan.again = true;
+    await this.idle();
+  }
+
+  private rescanInTurns(): Promise<void> {
+    const rescan = (this.rescan = { cut: this.longCut, again: false });
+    const over = (): void => {
+      this.rescan = undefined;
+      if (rescan.again) this.schedule('!rescan', () => this.rescanInTurns(), { yields: true });
+    };
+    const turns = new InTurns((self) => this.rescanAll(self));
+    const turn = async (): Promise<void> => {
+      // A flush came between: it and the next rescan do what is left.
+      if (rescan.cut !== this.longCut) return over();
+      let ended = true;
+      try {
+        ended = await turns.next();
+      } finally {
+        if (ended) over();
+      }
+      if (!ended) this.schedule('!rescan+', turn, { yields: true });
+    };
+    return turn();
+  }
+
+  /** Between two entries of a walk: the queue has its turn once it is due one. */
+  private async between(walk: Walk | undefined): Promise<void> {
+    this.checkYield();
+    if (walk?.turns === undefined || ++walk.entries < RESCAN_SLICE || this.queue.length === 0) return;
+    await this.flushBatch();
+    await walk.ahead?.stop();
+    walk.ahead = undefined;
+    const { bulk, rulesDirty } = this;
+    this.bulk = false;
+    this.batching = false;
+    this.rulesDirty = false;
+    await walk.turns.pause();
+    this.check();
+    this.bulk = bulk;
+    this.batching = this.batchLimits !== undefined;
+    this.rulesDirty ||= rulesDirty;
+    walk.entries = 0;
+  }
+
+  /** Whether the file is as it was last synced, going by what was read ahead. Anything else is for `reverse` to say. */
+  private async sameAhead(walk: Walk, repoRel: string, dir: string): Promise<boolean> {
+    if (++walk.looked <= PARALLEL_FROM || neverSynced(repoRel) || this.unconfirmed.has(repoRel) || this.batchHas(repoRel, false)) return false;
+    walk.ahead ??= new RepoAhead(this.fs, this.repoRoot, walk.folders);
+    const nonce = await walk.ahead.take(repoRel);
+    this.check();
+    if (nonce === undefined) return false;
+    const plainRel = this.decryptIn(dir, lastSegment(repoRel));
+    const entry = plainRel === undefined ? undefined : this.state.get(plainRel);
+    if (plainRel === undefined || entry?.repoRel !== repoRel || entry.cipherNonce !== nonce) return false;
+    this.forgetIgnoredDirs(plainRel);
+    this.record?.agreed(repoRel);
+    return true;
   }
 
   /** The body of `fullRescan`, run inside a job already (it never waits for the queue). */
-  private async rescanAll(): Promise<void> {
+  private async rescanAll(turns?: InTurns): Promise<void> {
+    const walk: Walk = { ...(turns === undefined ? {} : { turns }), entries: 0, looked: 0, folders: [] };
     await this.batched(async () => {
       this.bulk = true;
       try {
         await this.removeTemps();
-        await this.reverseSafe('');
+        await this.walkRepo(walk);
         await this.reloadRulesSafe();
-        await this.forwardSafe('');
+        await this.forwardSafe('', false, walk);
       } finally {
         this.bulk = false;
       }
       // A .gitignore is never batched, so rulesDirty is already set here.
       if (this.rulesDirty) {
         await this.reloadRulesSafe();
-        await this.forwardSafe('');
+        await this.forwardSafe('', false, walk);
       }
     });
     const vault = this.vault;
@@ -1518,13 +1682,13 @@ export class SyncEngine {
   }
 
   /** `walked`: reached from forwardDir, which already compared this path's folders with their rules. */
-  private forwardSafe(plainRel: string, walked = false): Promise<void> {
-    return this.attempt({ code: 'IO_ERROR', plainRel }, () => this.forward(plainRel, walked));
+  private forwardSafe(plainRel: string, walked = false, walk?: Walk): Promise<void> {
+    return this.attempt({ code: 'IO_ERROR', plainRel }, () => this.forward(plainRel, walked, walk));
   }
 
   /** `gone`: reached from reverseDir, below a folder the workspace deleted. */
-  private reverseSafe(repoRel: string, folder?: WalkedFolder): Promise<void> {
-    return this.attempt({ code: 'IO_ERROR', repoRel }, () => this.reverse(repoRel, folder));
+  private reverseSafe(repoRel: string, folder?: WalkedFolder, walk?: Walk): Promise<void> {
+    return this.attempt({ code: 'IO_ERROR', repoRel }, () => this.reverse(repoRel, folder, walk));
   }
 
   private async removeTemps(): Promise<void> {
@@ -1639,9 +1803,10 @@ export class SyncEngine {
     issue: SyncIssue,
   ): Promise<boolean> {
     const segments = rel.split('/');
-    for (let i = 1; i < segments.length; i++) {
-      const st = await this.lstat(abs(segments.slice(0, i).join('/')));
-      this.check();
+    // Asked at once and judged from the top: one wait for the host's folder, whatever the depth.
+    const above = await Promise.all(segments.slice(1).map((_, i) => this.lstat(abs(segments.slice(0, i + 1).join('/')))));
+    this.check();
+    for (const st of above) {
       if (st === undefined) return true;
       if (st.isSymbolicLink()) {
         this.report(issue);
@@ -2322,9 +2487,9 @@ export class SyncEngine {
 
   // ---- workspace → repo --------------------------------------------------------------------
 
-  private async forward(plainRel: string, walked = false): Promise<void> {
+  private async forward(plainRel: string, walked = false, walk?: Walk): Promise<void> {
     this.check();
-    if (plainRel === '') return this.forwardDir('');
+    if (plainRel === '') return this.forwardDir('', walk);
     if (neverSynced(plainRel)) return;
     // The full pass still runs when the debounce fires; this only reloads the rules early.
     if (this.rulesStale && lastSegment(plainRel) !== GITIGNORE) await this.reloadRulesSafe();
@@ -2371,7 +2536,7 @@ export class SyncEngine {
       if (isDir) this.ignoredDirs.add(plainRel);
       return this.updateVault(plainRel);
     }
-    return isDir ? this.forwardDir(plainRel) : this.forwardFile(plainRel, st, at);
+    return isDir ? this.forwardDir(plainRel, walk) : this.forwardFile(plainRel, st, at);
   }
 
   /** `st`: the file before this read; `at`: the time before that. */
@@ -2455,14 +2620,14 @@ export class SyncEngine {
     await this.writeRepo(plainRel, repoRel, data, hash, nonce === undefined ? { kind: 'absent' } : { kind: 'nonce', nonce });
   }
 
-  private async forwardDir(plainRel: string): Promise<void> {
+  private async forwardDir(plainRel: string, walk?: Walk): Promise<void> {
     if (plainRel !== '') {
       const repoRel = this.encryptRel(plainRel, true);
       if (repoRel === undefined) return;
       if (!(await this.insideRepo(repoRel))) return;
       if ((await this.unconfirmedAt(repoRel)) === 'stale') {
         if (!(await this.forwardDirUnconfirmed(plainRel, repoRel))) return;
-        return this.forwardChildren(plainRel);
+        return this.forwardChildren(plainRel, walk);
       }
       const st = await this.lstat(this.repoAbs(repoRel));
       this.check();
@@ -2527,7 +2692,7 @@ export class SyncEngine {
         }
       }
     }
-    return this.forwardChildren(plainRel);
+    return this.forwardChildren(plainRel, walk);
   }
 
   /**
@@ -2548,7 +2713,7 @@ export class SyncEngine {
     return made === 'ok';
   }
 
-  private async forwardChildren(plainRel: string): Promise<void> {
+  private async forwardChildren(plainRel: string, walk?: Walk): Promise<void> {
     const names = await this.fs.readdir(this.wsAbs(plainRel));
     this.check();
     // A .gitignore written here since the rules were last read (even during this walk) applies to
@@ -2557,14 +2722,14 @@ export class SyncEngine {
     // The folder's own .gitignore first, so a new folder's siblings are judged by its rules.
     const ordered = [...names.filter((n) => n === GITIGNORE), ...names.filter((n) => n !== GITIGNORE)];
     for (const name of ordered) {
-      this.checkYield();
-      await this.forwardSafe(joinRel(plainRel, name), true);
+      await this.between(walk);
+      await this.forwardSafe(joinRel(plainRel, name), true, walk);
     }
     const present = new Set(names);
     const vanished = [...this.state.inWorkspace.childrenOf(plainRel)].filter((name) => !present.has(name));
     for (const name of vanished) {
-      this.checkYield();
-      await this.forwardSafe(joinRel(plainRel, name), true);
+      await this.between(walk);
+      await this.forwardSafe(joinRel(plainRel, name), true, walk);
     }
   }
 
@@ -2685,9 +2850,9 @@ export class SyncEngine {
    * again only for a folder and for a path that is gone. What is read through a link that took a folder's place since
    * then is no more than this project's key made for this very path.
    */
-  private async reverse(repoRel: string, folder?: WalkedFolder): Promise<void> {
+  private async reverse(repoRel: string, folder?: WalkedFolder, walk?: Walk): Promise<void> {
     this.check();
-    if (repoRel === '') return this.reverseDir('', '');
+    if (repoRel === '') return this.reverseDir('', '', undefined, walk);
     if (neverSynced(repoRel)) return;
     const walked = folder !== undefined && !this.unconfirmed.has(repoRel);
     if (!walked && !(await this.insideRepo(repoRel))) return;
@@ -2720,7 +2885,7 @@ export class SyncEngine {
       this.check();
       if (ws === undefined) return;
     }
-    return st.isDirectory() ? this.reverseDir(repoRel, plainRel, folder?.gone) : this.reverseFile(repoRel, plainRel);
+    return st.isDirectory() ? this.reverseDir(repoRel, plainRel, folder, walk) : this.reverseFile(repoRel, plainRel);
   }
 
   private decryptRel(repoRel: string): string | undefined {
@@ -2852,7 +3017,7 @@ export class SyncEngine {
     return [...folders, dir];
   }
 
-  private async reverseDir(repoRel: string, plainRel: string, parentGone = false): Promise<void> {
+  private async reverseDir(repoRel: string, plainRel: string, folder?: WalkedFolder, walk?: Walk): Promise<void> {
     // The workspace deleted the folder and the forward direction has not seen that yet: not made again, or it would come
     // back empty. Its files keep their records, so they are not written either; a new one makes the folders above it.
     let gone = false;
@@ -2881,21 +3046,52 @@ export class SyncEngine {
         this.counters.workspaceDeletes++;
         this.noteChange(plainRel);
       }
-      gone = st === undefined && (parentGone || this.state.inWorkspace.hasUnder(plainRel));
-      if (!gone) await this.fs.mkdir(wsAbs, { recursive: true });
+      gone = st === undefined && ((folder?.gone ?? false) || this.state.inWorkspace.hasUnder(plainRel));
+      // A walk has made the folders above it, so one that is missing was deleted since, and this one with it.
+      if (!gone) gone = !(await this.makeFolder(wsAbs, folder !== undefined));
       this.check();
     }
-    const names = await this.fs.readdir(this.repoAbs(repoRel));
+    const entries: Dirent[] = await this.fs.readdir(this.repoAbs(repoRel), { withFileTypes: true });
     this.check();
-    for (const name of names) {
-      this.checkYield();
-      await this.reverseSafe(joinRel(repoRel, name), { plainRel, gone });
+    const at: AheadFolder = { repoRel, entries, next: 0 };
+    walk?.folders.push(at);
+    try {
+      for (const { name } of entries) {
+        await this.between(walk);
+        const rel = joinRel(repoRel, name);
+        if (walk !== undefined && (await this.sameAhead(walk, rel, plainRel))) {
+          at.next++;
+          continue;
+        }
+        at.next++;
+        await this.reverseSafe(rel, { plainRel, gone }, walk);
+      }
+    } finally {
+      walk?.folders.pop();
     }
-    const present = new Set(names);
+    const present = new Set(entries.map(({ name }) => name));
     const vanished = [...this.state.inRepo.childrenOf(repoRel)].filter((name) => !present.has(name));
     for (const name of vanished) {
-      this.checkYield();
-      await this.reverseSafe(joinRel(repoRel, name), { plainRel, gone: false });
+      await this.between(walk);
+      await this.reverseSafe(joinRel(repoRel, name), { plainRel, gone: false }, walk);
+    }
+  }
+
+  /** `below`: only in a folder that is there. False when it is not. */
+  private async makeFolder(abs: string, below: boolean): Promise<boolean> {
+    if (!below) {
+      await this.fs.mkdir(abs, { recursive: true });
+      return true;
+    }
+    try {
+      await this.fs.mkdir(abs);
+      return true;
+    } catch (err) {
+      const code = errorCode(err);
+      if (code === 'ENOENT') return false;
+      if (code !== 'EEXIST') throw err;
+      // A folder is as good; anything else throws here.
+      return this.makeFolder(abs, false);
     }
   }
 

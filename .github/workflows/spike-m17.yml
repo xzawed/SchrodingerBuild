@@ -1,0 +1,33 @@
+# Throwaway (M17 S3): runs on this branch only and is never merged.
+name: spike-m17
+on:
+  push:
+    branches: [spike/m17-s3]
+permissions:
+  contents: read
+jobs:
+  s3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: corepack enable && corepack pnpm install --frozen-lockfile
+      - name: bundles of the engine as on master and as in the spike
+        run: |
+          mkdir -p /tmp/b /tmp/base && git archive origin/master packages/sync/src | tar -x -C /tmp/base
+          export NODE_PATH=$PWD/packages/sync/node_modules
+          E=$(ls -d node_modules/.pnpm/esbuild@*/node_modules/esbuild/bin/esbuild | tail -1)
+          C=$PWD/packages/crypto/src/index.ts
+          build() { "$E" "$1" --bundle --platform=node --format=esm --outfile="$2" --alias:@sbuild/sync="$3" --alias:@sbuild/crypto="$C" --log-level=warning '--banner:js=import{createRequire as __cr}from"node:module";const require=__cr(import.meta.url);'; }
+          build spikes/m17/scan.ts /tmp/b/scan-new.mjs $PWD/packages/sync/src/index.ts
+          build spikes/m17/scan.ts /tmp/b/scan-base.mjs /tmp/base/packages/sync/src/index.ts
+          build spikes/m17/cli.ts /tmp/b/cli.mjs $PWD/packages/sync/src/index.ts
+          build packages/crypto/src/index.ts spikes/m17/crypto.mjs $PWD/packages/sync/src/index.ts
+      - run: node spikes/m17/gen.mjs /tmp/d/g3k 1 3000 && node spikes/m17/gen.mjs /tmp/d/g20k 1 20000
+      - run: docker pull -q node:22-bookworm
+      - run: bash spikes/m17/s3.sh /tmp/b /tmp/d
