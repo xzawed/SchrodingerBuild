@@ -2233,18 +2233,24 @@ export class SyncEngine {
   ): Promise<void> {
     if (!(await this.insideWorkspace(plainRel))) return;
     const copy = await this.conflictName(plainRel);
-    const written = await this.writeWorkspace(plainRel, repoRel, repo, {
-      fresh: true,
-      ready: async () => {
-        await this.moveToCopy(plainRel, copy, workspaceData);
-        return true;
-      },
-    });
-    if (written !== 'changed') return;
-    // Saved again since the move. That save is judged in a turn of its own: a file saved all the time holds up no other.
-    this.enqueueRepo(repoRel);
-    // An open count may have looked while nothing was there.
-    this.scan.touch(plainRel);
+    let written: 'ok' | 'changed' | 'skipped' | undefined;
+    try {
+      written = await this.writeWorkspace(plainRel, repoRel, repo, {
+        fresh: true,
+        ready: async () => {
+          await this.moveToCopy(plainRel, copy, workspaceData);
+          return true;
+        },
+      });
+    } finally {
+      if (written !== 'ok') {
+        // Saved again since the move, or the write failed. What is there now is judged in a turn of its own: a file
+        // saved all the time holds up no other.
+        this.enqueueRepo(repoRel);
+        // An open count may have looked while nothing was there.
+        this.scan.touch(plainRel);
+      }
+    }
   }
 
   /**
@@ -2261,6 +2267,8 @@ export class SyncEngine {
       await atomicWrite(this.fs, this.wsAbs(copy), seen);
     }
     this.keepForced(copy, moved);
+    // The record went with the file: what is saved here from now on is a change, also the text that was synced last.
+    this.state.delete(plainRel);
     // Told here: when the pulled content fails to take the place, the next try finds no conflict any more.
     this.finishConflict(plainRel, copy);
     this.check();

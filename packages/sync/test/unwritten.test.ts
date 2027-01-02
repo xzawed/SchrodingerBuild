@@ -114,8 +114,10 @@ for (const [what, mine, theirs] of [
 
     const copies = (await listTree(pair.ws)).filter((rel) => rel.includes('.sbuild-conflict-'));
     expect(copies).toHaveLength(1);
-    expect(names(await engine.unwritten(LONG)).files).toEqual(['held.txt', ...copies].sort());
-    expect(names(await first).files).toEqual(['held.txt', ...copies].sort());
+    // Nobody deleted what was moved.
+    const expected = { files: ['held.txt', ...copies].sort(), deleted: [], complete: true };
+    expect(names(await engine.unwritten(LONG))).toEqual(expected);
+    expect(names(await first)).toEqual(expected);
   });
 }
 
