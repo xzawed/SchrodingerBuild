@@ -12,6 +12,7 @@ import {
   devCacheVolumeVerdict,
   imageBuildFailureLog,
   imageBuildSteps,
+  isArchitecture,
   isImageId,
   parseImageFacts,
   parseLabels,
@@ -220,10 +221,17 @@ export async function ensureDevCacheVolume(projectId: string, name: DevCacheName
 export async function imageArchitecture(container: string): Promise<string | undefined> {
   const image = await docker(['inspect', '--format', '{{.Image}}', checkName(container)], { timeoutMs: QUICK_TIMEOUT_MS });
   const id = image.stdout.trim();
-  if (image.code !== 0 || !/^sha256:[0-9a-f]{64}$/.test(id)) return undefined;
-  const arch = await docker(['image', 'inspect', '--format', '{{.Architecture}}', id], { timeoutMs: QUICK_TIMEOUT_MS });
-  const value = arch.stdout.trim();
-  return arch.code === 0 && /^[a-z0-9]+$/.test(value) ? value : undefined;
+  return image.code === 0 && isImageId(id) ? (await imagePlatform(id))?.arch : undefined;
+}
+
+/**
+ * The ID and the architecture of an image (a tag or an ID), from one answer of docker, so both are of the same image
+ * (M15 design 5.1). Undefined when docker failed or either is malformed: the caller does not guess.
+ */
+export async function imagePlatform(ref: string): Promise<{ id: string; arch: string } | undefined> {
+  const r = await docker(['image', 'inspect', '--format', '{{.Id}} {{.Architecture}}', isImageId(ref) ? ref : checkImageRef(ref)], { timeoutMs: QUICK_TIMEOUT_MS });
+  const [id, arch, ...rest] = r.stdout.trim().split(' ');
+  return r.code === 0 && rest.length === 0 && isImageId(id) && isArchitecture(arch) ? { id, arch } : undefined;
 }
 
 /** True when no container (running or not) has exactly this name; undefined when docker itself failed. */

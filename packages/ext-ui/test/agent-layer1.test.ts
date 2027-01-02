@@ -423,6 +423,7 @@ test.skipIf(!enabled)(
         ignoredPath: ignored,
         outboxPath: outbox,
         kind: 'code',
+        arch: 'amd64',
         importPath: source,
         seccompProfile,
       });
