@@ -18,7 +18,7 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
   - 남은 컨테이너에 다시 연결하거나 컨테이너 창을 다시 불러올 때는 판을 보지 않는다. 새 로그인이나 새 컨테이너 없이 이미 떠 있는 컨테이너에 키를 다시 보내는 길이고, 1.132.1 이상이면 이어서 편집할 수 있기 때문이다. 1.132.0 이하에서는 그 길에서도 키를 받지 못해 `workspace_lost`로 끝나고 컨테이너가 지워진다.
   - 확장의 설치 조건(`engines.vscode`)은 `^1.128.0`이다. Cursor는 자기 판이 아니라 VS Code 엔진 판을 알리고(3.27.22, 3.29.9, 3.31.15 모두 1.128.0), 이보다 높은 조건은 Cursor에 설치되지 않는다. 그래서 VS Code 1.128–1.143에는 설치되지만 편집은 시작하지 않는다. 엔진 판이 1.128.0보다 낮은 Cursor에는 설치되지 않는다.
   - Cursor는 판으로 거르지 않는다. 실측한 3.27.22, 3.29.9, 3.31.15 모두 바이트를 복사해 넘긴다.
-- GitHub 릴리스를 게시하면 릴리스 워크플로가 `sbuild-ui.vsix`를 그 릴리스에 올린다(묶은 CLI도 같은 릴리스에 올라간다, `docs/cli.md`). 릴리스가 없으면 저장소에서 빌드한다.
+- GitHub 릴리스를 게시하면 릴리스 워크플로가 `sbuild-ui.vsix`를 그 릴리스에 올린다(묶은 CLI도 같은 릴리스에 올라간다, `docs/cli.md`). 받을 수 있는 릴리스는 [Releases](https://github.com/xzawed/SchrodingerBuild/releases)에 있다(`v0.2.14`부터). 저장소에서 빌드해도 된다.
 
   ```sh
   pnpm --filter sbuild-ui package       # packages/ext-ui/dist/sbuild-ui.vsix
