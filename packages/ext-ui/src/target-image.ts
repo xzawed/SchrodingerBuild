@@ -110,14 +110,21 @@ export type ProbeTool = (typeof PROBE_TOOLS)[number];
 export const GLIBC_MIN: readonly [number, number] = [2, 28];
 
 /**
- * Fixed; the paths come on stdin, one per line, and only their index is written. The loader's `--version` gives the
- * glibc version, never /etc/os-release. `stat`, `grep`, `sleep`, `timeout` and `head` are checked the way the scripts
- * use them. A path is `link` when any of its segments is a link, `hidden` when the image has content there.
+ * Fixed; the paths come on stdin, one per line, and only their index is written. musl is what this shell itself runs on
+ * (its maps): a glibc image can have the musl package's loader too. A static shell maps no loader; then that file
+ * decides. The loader's `--version` gives the glibc version, never /etc/os-release. `stat`, `grep`, `sleep`, `timeout`
+ * and `head` are checked the way the scripts use them. A path is `link` when any of its segments is a link, `hidden`
+ * when the image has content there. Nothing here writes a file: the probe has no writable folder.
  */
 export const PROBE_SCRIPT = [
-  'musl=0',
-  'for f in /lib/ld-musl-*.so.1; do if [ -e "$f" ]; then musl=1; fi; done',
-  'if [ "$musl" = 1 ]; then echo musl; else',
+  'libc=',
+  'if [ -r /proc/$$/maps ]; then',
+  '  while IFS= read -r m; do',
+  '    case "$m" in */ld-musl-*) libc=musl; break ;; */libc.so.6 | */ld-linux-*.so.* | */ld-[0-9]*.so) libc=glibc; break ;; esac',
+  '  done < /proc/$$/maps',
+  'fi',
+  'if [ -z "$libc" ]; then for f in /lib/ld-musl-*.so.1; do if [ -e "$f" ]; then libc=musl; fi; done; fi',
+  'if [ "$libc" = musl ]; then echo musl; else',
   '  v=',
   '  for f in /lib64/ld-linux-*.so.2 /lib/ld-linux-*.so.* /lib/*-linux-gnu*/ld-linux-*.so.* /usr/lib/*-linux-gnu*/ld-linux-*.so.*; do',
   '    if [ ! -e "$f" ]; then continue; fi',
@@ -136,7 +143,7 @@ export const PROBE_SCRIPT = [
   'if [ "$s" = 0 ]; then echo "missing libstdc++"; fi',
   `for t in ${COMMAND_TOOLS.join(' ')}; do command -v "$t" >/dev/null 2>&1 || echo "missing $t"; done`,
   'stat -c %Y / >/dev/null 2>&1 || echo "missing stat"',
-  'if [ "$(echo ab | grep -oE b 2>/dev/null)" != b ]; then echo "missing grep"; fi',
+  'if [ "$(echo ab | grep -oE b 2>/dev/null)" != b ] || [ -z "$(printf \'a\\0b\\0\' | grep -lz \'^b\' 2>/dev/null)" ]; then echo "missing grep"; fi',
   'sleep 0.2 2>/dev/null || echo "missing sleep"',
   'timeout 1 true 2>/dev/null || echo "missing timeout"',
   'if [ "$(printf \'a\\nb\\n\' | head -n 1 2>/dev/null)" != a ]; then echo "missing head"; fi',
@@ -167,8 +174,10 @@ export function probeName(cloneId: string): string {
 const PROBE_NAME = /^sbuild-probe-[0-9a-f]{8}-[0-9a-f]{6}$/;
 
 /**
- * The only place the probe's arguments are made: no mount, no network, a read-only root, the seccomp profile, core
- * size 1, the fixed environment, `/bin/sh` and the fixed script. The paths go on stdin, never here.
+ * The only place the probe's arguments are made: no mount (a tmpfs would hide the image's own content below it), no
+ * network, a read-only root, the editor container's limit on tasks (the image's own `/bin/sh` runs here), the seccomp
+ * profile, core size 1, the fixed environment, `/bin/sh` and the fixed script.
+ * The paths go on stdin, never here.
  */
 export function probeRunArgs(p: { name: string; image: string; projectId: string; seccompProfile: string }): string[] {
   if (!PROBE_NAME.test(p.name)) throw new TypeError('invalid container name');
@@ -180,8 +189,8 @@ export function probeRunArgs(p: { name: string; image: string; projectId: string
     '--network',
     'none',
     '--read-only',
-    '--tmpfs',
-    '/tmp',
+    '--pids-limit',
+    '16384',
     '--ulimit',
     'core=1',
     '--security-opt',

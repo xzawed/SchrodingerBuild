@@ -1,5 +1,20 @@
 import { expect, test } from 'vitest';
-import { cloneTrustFor, cloneTrustKey, noticeShownKey, parseActiveRecord, parseCloneTrust } from '../src/state-keys.js';
+import {
+  cloneTrustFor,
+  cloneTrustKey,
+  editorConfigSeenKey,
+  editorConfigUnreadKey,
+  endUnconfirmed,
+  folderTrustedNoticeKey,
+  noticeCountsKey,
+  noticeKey,
+  noticeShownKey,
+  parseActiveRecord,
+  parseCloneTrust,
+  parseEndCounts,
+  serverConfirmedKey,
+  workspaceTrustAskedKey,
+} from '../src/state-keys.js';
 
 const RECORD = {
   projectId: '0123abcd-4567-89ab-cdef-0123456789ab',
@@ -16,6 +31,44 @@ test('parseActiveRecord keeps importPending only when it is exactly true', () =>
     expect(parseActiveRecord({ ...RECORD, importPending: other })).toEqual(RECORD);
   }
   expect(parseActiveRecord({ ...RECORD, importPath: 'D:\\old\\app' })).toEqual(RECORD);
+});
+
+test('parseActiveRecord keeps the number of adopted foreign entries only as a positive count', () => {
+  expect(parseActiveRecord({ ...RECORD, foreignAdopted: 3 })).toEqual({ ...RECORD, foreignAdopted: 3 });
+  for (const other of [0, -1, 1.5, NaN, '3', true, null, ['a']]) {
+    expect(parseActiveRecord({ ...RECORD, foreignAdopted: other })).toEqual(RECORD);
+  }
+});
+
+test('parseActiveRecord keeps syncStarted and leftUnconfirmed only when they are exactly true', () => {
+  const both = { syncStarted: true, leftUnconfirmed: true };
+  expect(parseActiveRecord({ ...RECORD, ...both })).toEqual({ ...RECORD, ...both });
+  for (const other of [false, 'true', 1, null, {}]) {
+    expect(parseActiveRecord({ ...RECORD, syncStarted: other, leftUnconfirmed: other })).toEqual(RECORD);
+  }
+});
+
+test('an end that nobody confirmed: the sync had started, or the record took the place of one where it had', () => {
+  const record = { ...RECORD, kind: 'cursor' as const };
+  expect(endUnconfirmed(undefined)).toBe(false);
+  expect(endUnconfirmed(record)).toBe(false);
+  expect(endUnconfirmed({ ...record, syncStarted: true })).toBe(true);
+  // The editor died before the new container window said it.
+  expect(endUnconfirmed({ ...record, leftUnconfirmed: true })).toBe(true);
+});
+
+test('the numbers of the last end have their own key beside its reason', () => {
+  expect(noticeCountsKey('C:\\src\\A\\')).toBe('sbuild.noticeCounts/c:/src/a');
+  expect(noticeCountsKey('C:\\src\\A').startsWith(noticeKey(''))).toBe(false);
+});
+
+test('parseEndCounts: nothing stored is nothing to say, and a broken value is not confirmed', () => {
+  expect(parseEndCounts(undefined)).toBeUndefined();
+  expect(parseEndCounts({ kept: 3, lost: 1 })).toEqual({ kept: 3, lost: 1 });
+  expect(parseEndCounts({ kept: 3, lost: 'unknown', more: 'src/a.ts' })).toEqual({ kept: 3, lost: 'unknown' });
+  for (const bad of [null, 'x', 3, [], {}, { kept: -1, lost: 0 }, { kept: 1.5, lost: 0 }, { kept: '3', lost: 0 }, { kept: 3 }, { kept: 3, lost: 'src/a.ts' }, { kept: 3, lost: -1 }]) {
+    expect(parseEndCounts(bad)).toEqual({ kept: 0, lost: 'unknown' });
+  }
 });
 
 test('parseActiveRecord rejects a record without its fields', () => {
@@ -61,4 +114,16 @@ test('noticeShownKey keeps one record per notice', () => {
   expect(noticeShownKey('rustCodelldbLeftover')).toBe('sbuild.noticeShown/rustCodelldbLeftover');
   expect(noticeShownKey('rustDebugAdapterMissing')).toBe('sbuild.noticeShown/rustDebugAdapterMissing');
   expect(noticeShownKey('rustCodelldbLeftover')).not.toBe(noticeShownKey('rustDebugAdapterMissing'));
+});
+
+test('the workspace trust and editor configuration records: one per profile, or one per clone folder', () => {
+  expect(workspaceTrustAskedKey).toBe('sbuild.workspaceTrustAsked');
+  expect(folderTrustedNoticeKey('C:\\src\\A\\')).toBe('sbuild.folderTrusted/c:/src/a');
+  expect(editorConfigSeenKey('C:\\src\\A\\')).toBe('sbuild.editorConfigSeen/c:/src/a');
+  expect(editorConfigUnreadKey('C:\\src\\A\\')).toBe('sbuild.editorConfigUnread/c:/src/a');
+});
+
+test('a confirmed server address is one record per project and origin', () => {
+  expect(serverConfirmedKey(RECORD.projectId, 'https://a.example')).toBe(`sbuild.serverConfirmed/${RECORD.projectId}/https://a.example`);
+  expect(serverConfirmedKey(RECORD.projectId, 'https://a.example')).not.toBe(serverConfirmedKey(RECORD.projectId, 'https://a.example:8443'));
 });

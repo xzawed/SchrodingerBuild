@@ -101,14 +101,15 @@ sequenceDiagram
     UI->>WS: 핑
   end
   Dev->>UI: 편집 종료
-  UI->>WS: 저장, 임시본 기록, WS.stop으로 키 삭제
+  UI->>WS: 남은 변경을 마저 쓰기(세션은 열린 채)
+  UI->>WS: 저장, WS.stop(마지막 동기화, 임시본, 키 삭제)
   UI->>UI: 컨테이너 삭제와 클론 검사
   UI->>UI: 검사에 문제가 없을 때만 클론 다시 열기
 ```
 
-로그인 토큰은 편집 세션을 발급받는 데만 쓰고 바로 버립니다. 세션은 사용자가 직접 끝내지 않아도 만료되거나, 폐기되거나, 서버와 연결이 끊기거나, 컨테이너가 사라지면 끝납니다. 저장하지 않은 편집 내용은 암호화된 임시본으로 보관했다가 다음에 편집을 시작할 때 되살립니다. 다만 컨테이너가 사라지거나 동기화가 멈춰서 세션이 끝난 경우에는 임시본을 만들지 않습니다. 편집기를 강제로 종료하거나 전원이 꺼질 때도 임시본은 생기지 않으며, 이때는 자동 저장(편집 후 1초)으로 저장된 내용만 남습니다. 편집기가 비정상 종료되면 컨테이너 안의 감시 프로세스가 약 290초 뒤 컨테이너를 종료합니다. 자세한 규칙과 시간 기준은 [docs/extension.md](docs/extension.md#세션이-끝나는-경우와-안내-문구)에 있습니다.
+로그인 토큰은 편집 세션을 발급받는 데만 쓰고 바로 버립니다. 세션은 사용자가 직접 끝내지 않아도 만료되거나, 폐기되거나, 서버와 연결이 끊기거나, 컨테이너가 사라지면 끝납니다. 저장하지 않은 편집 내용과, 저장했지만 제때 클론에 쓰지 못한 파일은 암호화된 임시본으로 보관했다가 다음에 편집을 시작할 때 되살립니다. 다만 컨테이너가 사라졌거나 작업 공간 확장이 응답하지 않으면 임시본을 만들지 못합니다. 편집기를 강제로 종료한 뒤에는 임시본을 기대하지 마세요. 전원이 꺼질 때는 생기지 않습니다. 이때는 자동 저장(편집 후 1초)으로 저장된 내용만 남습니다. 편집기가 비정상 종료되면 컨테이너 안의 감시 프로세스가 약 290초 뒤 컨테이너를 종료합니다. 자세한 규칙과 시간 기준은 [docs/extension.md](docs/extension.md#세션이-끝나는-경우와-안내-문구)에 있습니다.
 
-커밋과 push는 평소처럼 로컬 창이나 호스트 터미널에서 합니다. Git에는 파일 내용과 이름이 암호문으로 저장되고, 커밋 메시지는 작성한 그대로 남습니다.
+커밋은 컨테이너 창의 소스 제어 보기, 로컬 창, 호스트 터미널 어디서나 할 수 있고, push는 로컬 창이나 호스트 터미널에서 합니다. 컨테이너 창의 커밋은 호스트의 Git이 대신 합니다. 이때 저장소 훅은 돌지 않고, 커밋 서명을 켜 두었으면 커밋을 거부합니다. 훅이나 서명이 필요한 커밋은 호스트에서 하세요. Git에는 파일 내용과 이름이 암호문으로 저장되고, 커밋 메시지는 작성한 그대로 남습니다.
 
 ### 봉인 빌드와 실행
 
@@ -145,7 +146,7 @@ sequenceDiagram
   CLI->>CLI: 앱이 끝나면 볼륨 삭제, 로그아웃
 ```
 
-실행 토큰으로는 **결과물 키만** 받습니다. 결과물 키로는 봉인 파일(`.sbx`)만 열 수 있으므로, 소프트웨어를 실행할 권한이 있다고 해서 그 소스까지 읽을 수 있는 것은 아닙니다. 빌드 대상은 `schrodinger.yml`에 정의합니다. [examples/](examples/README.md)에 Rust, Go, Python, Node.js, C/C++, Java, C# 빌드 대상을 갖춘 예제 프로젝트가 있습니다.
+실행 토큰으로는 **결과물 키만** 받습니다. 결과물 키로는 봉인 파일(`.sbx`)만 열고 만들 수 있으므로, 소프트웨어를 실행할 권한이 있다고 해서 그 소스까지 읽을 수 있는 것은 아닙니다. 만들 수도 있으므로 `.sbx`를 두는 곳에는 빌드하는 사람만 쓸 수 있게 하세요([deploy-run.md](docs/operations/deploy-run.md)). 빌드 대상은 `schrodinger.yml`에 정의합니다. [examples/](examples/README.md)에 Rust, Go, Python, Node.js, C/C++, Java, C# 빌드 대상을 갖춘 예제 프로젝트가 있습니다.
 
 ### 키
 
@@ -208,11 +209,12 @@ flowchart TD
 
 | 🛡️ 막는 것 | ⚠️ 막지 못하는 것 |
 |---|---|
-| 키가 없는 사람에게 넘어간 저장소, 백업, 클론 | 개발자 PC의 관리자 권한으로 편집기·컨테이너 메모리나 Docker 가상 머신의 스왑을 읽는 것 |
+| 키가 없는 사람에게 넘어간 저장소, 백업, 클론 | 개발자 PC에 코드가 복호화돼 있는 동안, 그 개발자로 프로그램을 실행할 수 있거나 Docker를 쓸 수 있거나 관리자 권한을 가진 사람이 평문을 읽는 것. Docker 가상 머신의 스왑을 읽는 것 |
 | 암호화된 파일의 변조, 바꿔치기, 위치 이동(경로에 묶인 인증 암호화로 탐지) | 권한이 있는 개발자가 화면에 보이는 평문을 복사하는 것 |
-| 떠난 멤버가 예전 키로, 접근 권한을 잃은 뒤에 저장된 코드를 푸는 것 | 멤버가 권한이 있을 때 가져간 키로 그 키가 쓰인 이력을 푸는 것(관리자가 그 버전의 키를 파기하기 전까지) |
+| 떠난 멤버가 예전 키로, 접근 권한을 잃은 뒤에 저장된 코드를 푸는 것 | 멤버가 권한이 있을 때 가져간 키로 그 키가 쓰인 이력을 푸는 것(관리자가 서버에서 그 버전의 키를 파기해도 막지 못함). 이름은 예외입니다. 이름 키는 바뀌지 않으므로, 떠난 멤버가 새 커밋을 계속 받을 수 있으면 새로 생기거나 이름이 바뀐 파일과 폴더의 이름을 읽을 수 있습니다. 내용은 읽지 못합니다([offboarding.md](docs/operations/offboarding.md)) |
 | 유출된 실행 자격 증명으로 소스를 푸는 것(실행 토큰으로는 결과물 키만 받음) | 빌드 결과물의 리버스 엔지니어링. Python 같은 인터프리터 언어는 봉인된 결과물 안에 소스가 들어 있음 |
-| 분실한 노트북(복호화하려면 키 서버와 유효한 편집 세션이 필요하고, 관리자가 세션을 폐기할 수 있음) | 빌드 명령, 의존성, 개발 컨테이너 안에서 실행되는 코드. 이들은 평문을 볼 수 있으므로 신뢰할 수 있는 이미지와 의존성만 쓰세요 |
+| 분실한 노트북(복호화하려면 키 서버와 유효한 편집 세션이 필요하고, 관리자가 세션을 폐기할 수 있음) | 빌드 명령, 의존성, 개발 컨테이너 안에서 실행되는 코드. 이들은 평문을 볼 수 있고, 개발 컨테이너의 코드는 그 PC의 이후 세션이 불러올 에디터 서버와 확장을 바꿀 수 있습니다([SECURITY.ko.md](SECURITY.ko.md#알려진-한계)). 신뢰할 수 있는 이미지와 의존성만 쓰세요 |
+| | 파일을 예전 판으로 되돌린 것, 지운 것, 누군가 갖고 있던 옛 키로 봉인한 것. 감지하지 못하므로 저장소에 쓸 수 있는 사람을 관리하세요([SECURITY.ko.md](SECURITY.ko.md#알려진-한계)) |
 | | Cursor AI 채팅과 인덱싱, 파일 이름·검색 기록 같은 편집기 자체의 기록(감수하기로 한 예외이며, 목록은 [plaintext-locations.md](docs/operations/plaintext-locations.md)에 있음) |
 | | 도입 전에 평문으로 커밋된 이력. 보호할 프로젝트는 새 저장소에서 시작하세요 |
 | | 앞의 표에 나온 메타데이터: 이름 길이, 폴더 구조, 파일 크기, 헤더, Git 메타데이터 |
@@ -265,7 +267,7 @@ flowchart LR
 |---|---|
 | Cursor나 VS Code에서 보호된 저장소 편집 | [에디터 확장 사용법](docs/extension.md) |
 | 봉인된 결과물 빌드와 실행 | [CLI 사용법](docs/cli.md), [examples/](examples/README.md) |
-| 팀에서 쓸 키 서버 운영 | [직접 운영하는 배포](#직접-운영하는-배포), [`.env.example`](.env.example), [운영 안내](docs/operations/) |
+| 팀에서 쓸 키 서버 운영 | [직접 운영하는 배포](#직접-운영하는-배포), [서버 배포·백업·복원](docs/operations/deploy-server.md), [`.env.example`](.env.example), [운영 안내](docs/operations/) |
 | SchrodingerBuild 개발에 참여 | [빌드와 테스트](#빌드와-테스트), [CONTRIBUTING.ko.md](CONTRIBUTING.ko.md), [AGENTS.md](AGENTS.md) |
 
 ### 요구 사항
@@ -274,10 +276,10 @@ flowchart LR
 |---|---|---|
 | Node.js | 22.12 이상 | 항상 |
 | pnpm | 10.32.1 (`corepack enable`이 고정된 버전을 씀) | 소스에서 빌드할 때 |
-| Docker | Windows와 macOS에서는 Docker Desktop | 개발 컨테이너, 빌드, 서버 테스트 |
+| Docker | Windows: Docker Desktop(WSL2 백엔드). Linux: Docker Engine(rootful). `sbuild` CLI만 실측했고 편집은 재지 않았습니다. macOS와 arm64: 실측하지 않았습니다 | 개발 컨테이너, 빌드, 서버 테스트 |
 | 편집기 | Cursor(3.27–3.31에서 동작 확인) 또는 VS Code 1.144 이상. 확장은 VS Code 1.128 이상이면 설치되지만, 1.144 미만에서는 편집을 시작할 수 없음 | 편집할 때 |
 | 컨테이너 확장 | Cursor: `anysphere.remote-containers`, VS Code: `ms-vscode-remote.remote-containers` | 편집할 때 |
-| Go | 1.24 이상 | CLI의 감시 바이너리를 빌드할 때만 |
+| Go | 1.27 이상 | CLI의 감시 바이너리를 빌드할 때만 |
 
 ### 에디터 확장과 CLI 설치
 
@@ -293,13 +295,22 @@ pnpm --filter @sbuild/cli run pack:cli
 npm install -g packages/cli/dist/sbuild-cli-<버전>.tgz
 ```
 
-GitHub 릴리스를 게시하면 같은 두 파일 `sbuild-ui.vsix`와 `sbuild-cli-<버전>.tgz`가 그 릴리스에 올라갑니다. 릴리스가 생긴 뒤에는 두 파일을 받아, 받은 파일로 위의 두 설치 명령을 실행해도 됩니다.
+GitHub 릴리스를 게시하면 같은 두 파일 `sbuild-ui.vsix`와 `sbuild-cli-<버전>.tgz`가 그 릴리스에 올라갑니다. [Releases](https://github.com/xzawed/SchrodingerBuild/releases)에서 두 파일을 받아(v0.2.14부터), 받은 파일로 위의 두 설치 명령을 실행해도 됩니다.
+
+받은 파일은 [GitHub CLI](https://cli.github.com/)(2.68 이상, 로그인한 상태)로 확인합니다. `<태그>`는 그 릴리스의 태그입니다.
+
+```sh
+gh attestation verify sbuild-ui.vsix --repo xzawed/SchrodingerBuild --signer-workflow xzawed/SchrodingerBuild/.github/workflows/release-vsix.yml --source-ref refs/tags/<태그>
+gh attestation verify sbuild-cli-<버전>.tgz --repo xzawed/SchrodingerBuild --signer-workflow xzawed/SchrodingerBuild/.github/workflows/release-cli.yml --source-ref refs/tags/<태그>
+```
+
+성공하면 이 저장소의 릴리스 워크플로가 그 태그의 커밋으로 바로 그 파일을 만든 것입니다. 소스나 의존성에 결함이 없다는 뜻은 아니며, 저장소 자체에 해로운 변경이 들어가지 않았다는 뜻도 아닙니다. v0.2.11까지의 릴리스에는 이 출처 증명(attestation)이 없어 명령이 실패합니다.
 
 설치가 끝나면 보호된 저장소의 클론을 열고 다음 순서로 진행합니다.
 
-1. 명령 팔레트에서 **`SchrodingerBuild: 편집 시작`** 명령을 실행합니다. 처음 실행하면 서버 주소를 묻습니다. 비어 있는 새 저장소라면 먼저 **`SchrodingerBuild: 보호된 프로젝트에 연결`** 명령으로 서버 주소와 프로젝트 ID를 입력합니다.
+1. 명령 팔레트에서 **`SchrodingerBuild: 편집 시작`** 명령을 실행합니다. 처음 실행하면 서버 주소를 묻습니다. 비어 있는 새 저장소라면 먼저 **`SchrodingerBuild: 보호된 프로젝트에 연결`** 명령으로 서버 주소와 프로젝트 ID를 입력합니다. Cursor는 작업 공간 신뢰가 기본으로 꺼져 있어, 폴더에 든 작업과 설정이 폴더를 열 때 묻지 않고 적용될 수 있습니다. 확장이 신뢰를 켤지 물어보며, 보호된 클론은 신뢰하지 않아도 편집할 수 있습니다. 다만 신뢰하지 않은 클론에서는 로컬 창의 소스 제어가 꺼집니다([에디터 확장 사용법](docs/extension.md)).
 2. 비밀번호와 일회용 코드로 로그인하면 창이 개발 컨테이너 안에서 다시 열립니다.
-3. 평소처럼 편집, 실행, 테스트, 디버그를 합니다. 커밋과 push는 로컬 창이나 호스트 터미널에서 합니다.
+3. 평소처럼 편집, 실행, 테스트, 디버그를 합니다. 커밋은 컨테이너 창이나 호스트에서, push는 호스트 터미널에서 합니다. 클론을 신뢰하면 로컬 창의 소스 제어로도 push할 수 있습니다.
 4. `sbuild build <대상>`으로 빌드하고, `sbuild run <파일>.sbx`로 결과물을 실행합니다. 대상의 시험은 `sbuild test <대상>`으로 돌립니다. 고른 리포트는 출력 폴더의 `<UTC>-<8 hex>.reports`에 쓰입니다([docs/cli.md](docs/cli.md)).
 5. 사람의 로그인 없이 서버에서 봉인 파일을 계속 돌리려면, 관리자가 프로젝트의 배포 자격 증명을 만들고 서버가 systemd로 `sbuild run`을 실행합니다([docs/operations/deploy-run.md](docs/operations/deploy-run.md)). 무인 실행은 Linux에서만 지원합니다.
 
@@ -336,10 +347,10 @@ pnpm test
 4. 다른 터미널에서 첫 관리자 계정을 만듭니다.
 
    ```sh
-   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email=admin@example.com --password="<12자 이상>"
+   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email=admin@example.com
    ```
 
-   값은 옵션 뒤에 `=`로 붙여 씁니다. `-`로 시작하는 비밀번호는 이 형태로만 받습니다.
+   비밀번호(12자 이상)를 두 번 묻고, 입력하는 글자는 화면에 보이지 않습니다. 스크립트에서는 비밀번호를 파이프로 넘기고 `--password-stdin`을 붙이세요. 명령 인자로는 받지 않습니다. 그다음 `otpauth://` 주소를 한 번만 출력하므로, 그 자리에서 OTP 앱에 등록하세요.
 
 5. `curl http://localhost:8080/healthz`가 `{"ok":true}`를 반환하면 서버가 정상적으로 실행 중입니다.
 
@@ -355,12 +366,16 @@ flowchart LR
   Srv --> PG[("PostgreSQL 17<br/>pgdata 볼륨")]
 ```
 
-`docker-compose.yml`은 PostgreSQL과 서버를 실행합니다. 서버 포트는 루프백 주소에만 열고, 루트 키는 Docker secret으로 전달합니다. 서버 앞에 TLS 리버스 프록시를 두고, `.env.example`에 있는 HTTPS 전용 설정을 켜세요.
+`docker-compose.yml`은 PostgreSQL과 서버를 실행합니다. 서버 포트는 루프백 주소에만 열고, 루트 키는 Docker secret으로 전달합니다. 서버 앞에 TLS 리버스 프록시를 두고, `.env.example`에 있는 HTTPS 전용 설정을 켜세요. 설정이 틀린 서버가 끝없이 다시 뜨지 않도록 처음에는 재시작 정책이 없습니다. 서버가 제대로 뜬 것을 확인했으면 `docker-compose.yml`의 `restart: unless-stopped` 줄을 켜고 `docker compose up -d`를 다시 실행하세요. 이미 뜬 컨테이너는 옛 정책을 그대로 씁니다. 켜지 않으면 서버가 죽거나 호스트가 다시 시작한 뒤에 멈춘 채로 있습니다.
 
 > [!WARNING]
-> 루트 키와 데이터베이스는 **각각 따로**, 안전하게 백업하세요. 데이터베이스에는 키가 래핑된 상태로만 저장되며, 이를 풀 수 있는 것은 루트 키뿐입니다. 둘 중 하나라도 백업 없이 잃으면 암호화된 코드는 복구할 수 없습니다.
+> 루트 키와 데이터베이스는 **각각 따로**, 안전하게 백업하세요. 데이터베이스에는 키가 래핑된 상태로만 저장되며, 이를 풀 수 있는 것은 루트 키뿐입니다. 둘 중 하나라도 백업 없이 잃으면 암호화된 코드는 복구할 수 없습니다. 키를 교체할 때마다 새 키가 생기므로 처음 한 번의 백업으로는 모자랍니다. 매일 백업하고, 프로젝트를 만들거나 키를 교체한 뒤에는 바로 한 번 더 하세요.
 
-운영 절차(계정 복구, 퇴사자 처리, 서버에서 봉인 파일 실행, 오프라인 미러)는 [docs/operations/](docs/operations/)에 있습니다.
+관리자는 두 명을 두세요. 한 명이 비밀번호나 OTP 기기를 잃어도 다른 관리자가 관리자 API로 되살릴 수 있습니다. 한 명뿐이면 서버 셸에서 명령을 실행해야 다시 들어갈 수 있습니다([account-recovery.md](docs/operations/account-recovery.md)).
+
+처음 띄우기부터 리버스 프록시, 백업, 복원, 올리기와 되돌리기까지의 순서는 [docs/operations/deploy-server.md](docs/operations/deploy-server.md)에 있습니다. 복원하면 백업 뒤에 끊은 접근도 되살아납니다. 다시 끊는 방법도 그 문서에 있습니다.
+
+그 밖의 운영 절차(계정 복구, 퇴사자 처리, 서버에서 봉인 파일 실행, 서버 이미지 갱신, 오프라인 미러)는 [docs/operations/](docs/operations/)에 있습니다.
 
 ## 저장소 구조
 
@@ -377,6 +392,8 @@ flowchart TB
   ec --> ui
   proto --> targets["@sbuild/targets"]
   targets --> ui
+  tools["@sbuild/host-tools"] --> ui
+  tools --> cli
   targets --> cli["@sbuild/cli<br/>Go 감시 프로세스 포함"]
   ec --> cli
   ws -. "VSIX에 포함" .-> ui
@@ -394,6 +411,7 @@ packages/
   ext-ui/         sbuild-ui              호스트 확장: 로그인, 컨테이너·창 관리
   ext-workspace/  sbuild-workspace       컨테이너 확장: 동기화. sbuild-ui에 포함
   targets/        @sbuild/targets        schrodinger.yml의 targets: 파서, 규칙, glob, 환경 이미지 태그(CLI, sbuild-ui)
+  host-tools/     @sbuild/host-tools     사용자 PC의 git과 docker 찾기, git 필터 끄기, docker 클라이언트를 그것이 띄운 것까지 끝내기(CLI, sbuild-ui)
   cli/            @sbuild/cli            sbuild: 봉인 빌드와 실행. guard/는 Go로 만든 감시 프로세스
 images/                                  개발 이미지(Go, Python, Rust, Node.js, C/C++, Java, C#)와 감시 프로세스
 examples/                                Rust, Go, Python, Node.js, C/C++, Java, C# 빌드 대상을 갖춘 예제 프로젝트
@@ -414,7 +432,7 @@ spikes/                                  폐기한 프로토타입. 빌드·테�
 | `sbuild`로 어떻게 빌드하고 실행하나요? | [docs/cli.md](docs/cli.md), [examples/README.md](examples/README.md) |
 | 서버 API는 어떻게 되나요? 오류 코드와 요청 한도는? | [docs/server.md](docs/server.md) |
 | 파일 형식과 이름 암호화는 정확히 어떻게 동작하나요? | [docs/crypto.md](docs/crypto.md) |
-| 서버는 어떻게 운영하나요? PC에 평문이 남을 수 있는 곳은? | [docs/operations/](docs/operations/), [plaintext-locations.md](docs/operations/plaintext-locations.md) |
+| 서버는 어떻게 운영하나요? PC에 평문이 남을 수 있는 곳은? | [deploy-server.md](docs/operations/deploy-server.md), [docs/operations/](docs/operations/), [plaintext-locations.md](docs/operations/plaintext-locations.md) |
 | 왜 이렇게 설계했나요? | [전체 설계](docs/superpowers/specs/2026-10-26-schrodinger-build-design.md), [에디터 설계(M2)](docs/superpowers/specs/2026-10-28-m2-editor-core-design.md), [봉인 빌드와 실행(M3-A)](docs/superpowers/specs/2026-11-27-m3a-sealed-build-run-design.md), [개발 루프(M3-B)](docs/superpowers/specs/2026-11-28-m3b-dev-loop-design.md), [Git 비교·병합(M4)](docs/superpowers/specs/2026-11-29-m4-git-diff-merge-design.md), [Git 기록(M9)](docs/superpowers/specs/2026-12-16-m9-history-compare-design.md) |
 | 어떻게 검증했나요? | [docs/superpowers/reports/](docs/superpowers/reports/)의 실제 환경 검증 보고서 |
 | 어떤 설정이 있나요? | [`.env.example`](.env.example) |

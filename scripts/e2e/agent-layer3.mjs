@@ -146,7 +146,6 @@ const child = spawn(
         extensionTestsEnv: {
           SBUILD_DEV_SCRIPT: ${JSON.stringify(queue)},
           SBUILD_DEV_LOG: ${JSON.stringify(log)},
-          SBUILD_LAYER2: '1',
         },
       });
     `,

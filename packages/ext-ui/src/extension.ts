@@ -22,7 +22,7 @@ import { activateLocalWindow, connect, importCode, logoutLocal, startEditing, st
 import { failureSummary, type EndSessionReason } from './notices.js';
 import { vscodePrompter, type Prompter } from './prompts.js';
 import { TokenStore } from './secrets.js';
-import { clearWrites, updateTogether } from './state-batch.js';
+import { WindowState, clearWrites } from './state-batch.js';
 import { detachedKey } from './state-keys.js';
 
 /** True only in the dev build (esbuild.mjs --dev); the default build drops the dev harness. */
@@ -30,6 +30,8 @@ declare const __SBUILD_DEV__: boolean;
 
 export interface UiContext {
   ext: vscode.ExtensionContext;
+  /** This window's writes to `ext.globalState`; reads go to `ext.globalState` itself. */
+  state: WindowState;
   out: vscode.OutputChannel;
   status: vscode.StatusBarItem;
   tokens: TokenStore;
@@ -44,6 +46,8 @@ export interface UiContext {
   onWorkspaceStarted?: () => void;
   /** Dev harness hook: ends this container window's session. Set only in the dev build. */
   devEndSession?: (reason: EndSessionReason) => Promise<void>;
+  /** Dev builds only, set by the harness: the container's arguments with another extensions volume. */
+  devRunArgs?: (args: string[]) => string[];
   /** Container window: the end flow is about to drop this window's session record. */
   onRecordDropped?: () => void;
 }
@@ -65,6 +69,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(out, status);
   const ctx: UiContext = {
     ext: context,
+    state: new WindowState(context.globalState),
     out,
     status,
     tokens: new TokenStore(context.secrets),
@@ -82,7 +87,7 @@ export function activate(context: vscode.ExtensionContext): void {
     // A window attaching again (reload, reconnect) undoes its earlier close; it pings from now on. No write when no
     // close is stored (a new session: startStateWrites cleared it), so an install count written next follows no write
     // of this window whose late echo could undo it (state-batch.ts, follow-up e2e "후속").
-    void updateTogether(ctx.ext.globalState, clearWrites(detachedKey(name), ctx.ext.globalState.get(detachedKey(name))));
+    void ctx.state.write(clearWrites(detachedKey(name), ctx.ext.globalState.get(detachedKey(name))));
     recordDetach = () => ctx.ext.globalState.update(detachedKey(name), Date.now());
     // The session ended and its container is gone: a close time would tell the leftover check nothing, so none is
     // written, and the end flow's write stays the last one. Where the removal was not confirmed (stay) the record and

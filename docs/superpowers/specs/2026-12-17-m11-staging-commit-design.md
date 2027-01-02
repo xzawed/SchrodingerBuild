@@ -105,6 +105,8 @@ M11은 이 일을 컨테이너 창 안에서 끝내게 한다. 편집기에 익�
 
 **[M11 구현]** git 2.54부터 설정 파일에 정의한 훅(`hook.<이름>.command`·`hook.<이름>.event`)이 생겼고, 이 훅은 `core.hooksPath`와 `--no-verify`와 상관없이 돈다(2026-12-17, git 2.56.0.windows.2로 실측: 빈 `core.hooksPath`와 `--no-verify`로 한 커밋에서 `post-commit` 설정 훅이 돌았다). 그래서 쓰기 막음에 쓰기가 부를 수 있는 이벤트마다 `-c hook.<이벤트>.enabled=false`를 더한다(2.55부터 있는 설정. 같은 측정에서 이것으로 막혔다). 2.54에는 이름별 끄기(`hook.<이름>.enabled`)만 있으므로, 쓰기마다 먼저 `git config --null --name-only --get-regexp '^hook\.'`로 `hook.` 키를 모두 읽어 `.command`로 끝나는 키에서 이름을 고르고 `-c hook.<이름>.enabled=false`도 붙인다(이름까지 정규식으로 고르면 UTF-8 로케일에서 UTF-8이 아닌 이름을 놓치는데 git은 그 훅을 돌린다. 2026-12-17, Ubuntu 26.04의 git 2.56.1로 실측). 이름을 읽지 못하거나, 이름에 `=`가 있거나 UTF-8이 아니면(`-c`로 그 이름을 넘길 수 없다) 쓰지 않는다. 컨테이너는 `.git`에 쓸 수 없으므로 이 훅은 사용자 자신의 설정이지만, "훅은 돌지 않는다"(아래 커밋 확인)를 지키려는 것이다. M4의 해결 표시(`addPaths`)도 같은 쓰기 막음을 거친다. 시간 상한은 M4 그대로 30초다(컨테이너가 30초 기다린다, Bugbot). 상태 읽기와 확인 5의 `diff-index`에는 `--no-replace-objects`를 붙이고(HEAD 트리를 바꾼 replace ref가 스테이징된 변경을 화면과 요약값에서 함께 감추지 않게, Bugbot), `git commit`에는 `--quiet`를 붙인다(요약 출력이 큰 커밋에서 출력 상한을 넘지 않게, Bugbot). `git commit`에도 `--no-replace-objects`를 붙인다(replace ref가 인덱스와 같은 트리를 가리키면 "커밋할 것 없음"으로 끝나지 않게, Grok).
 
+**[2026-12-27 덧붙임]** 쓰기 막음에 `-c rerere.enabled=false`와 필터의 이름별 끄기를 더했다(`docs/extension.md` "호스트 git"의 "쓰기").
+
 **진행 중인 작업(셋 공통):** 작업이 `rebase`·`cherry-pick`·`revert`면 스테이징, 풀기, 커밋을 모두 거절한다(`operation`). 마지막 상태의 작업만 보지 않고, git 쓰기 바로 앞에 git 폴더를 다시 읽어(상태 읽기와 같은 `operationFrom`) 판단한다. 커밋은 확인 5의 인덱스 읽기와 함께 다시 읽는다. 상태를 보낸 뒤 호스트에서 rebase를 시작했어도 쓰지 않는다(Bugbot). 그 명령들이 다음에 만들 커밋을 인덱스 쓰기로 바꾸지 않기 위해서다(Grok 의견). 병합 중에는 스테이징과 커밋은 되고 풀기는 거절한다. 병합 중의 `restore --staged`는 이미 스테이징한 병합 결과를 HEAD 판으로 되돌려, 개발자가 모르게 한쪽 변경을 버리게 한다.
 
 **받는 경로(셋 공통):**
@@ -128,7 +130,7 @@ M11은 이 일을 컨테이너 창 안에서 끝내게 한다. 편집기에 익�
 5. 진행 중인 작업을 다시 읽고(2와 같은 판단), 인덱스를 빠짐없이 새로 읽는다: `git ls-files -u -z`(충돌 단계)와 `git --no-replace-objects diff-index --cached --raw -z --no-abbrev --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --ita-invisible-in-index <HEAD 또는 빈 트리>`(HEAD ↔ 인덱스의 모든 변경. `--ita-invisible-in-index`가 없으면 추가 예정 항목이 빈 blob의 `A`로 나와 상태의 `.A`와 요약값이 어긋난다. `git commit`은 추가 예정 항목을 커밋하지 않는다(2026-12-17 사전 측정, git 2.56). `--cached`는 트리와 인덱스만 견주므로 하위 모듈의 gitlink ID 변경과 링크도 나오지만 하위 모듈 안에서 git을 돌리지 않는다. S1에서 표식으로 확인한다). 충돌 단계가 있으면 `conflicts`다. 이 읽기를 확인의 맨 끝, `git commit` 바로 앞에 둔다(8장 L8의 틈을 줄인다).
 6. 그 변경 가운데 상태 목록이 담지 않는 것이 있으면 `hidden`이다: 링크와 하위 모듈(모드 `120000`·`160000`), 경로가 암호화된 이름이 아닌 것(`isEncryptedRepoPath`), 엔진 임시 이름(`.sbtmp-`). 호스트에서 스테이징해 둔 이런 항목은 컨테이너 창이 보여 줄 수 없으므로, 보여 주지 않은 것을 커밋하지 않기 위해 거절한다(3.3). 진행 중인 작업이 없는데 변경이 없으면 `nothing-staged`다.
 7. 그 변경으로 만든 `stagedDigest`가 컨테이너가 보낸 값과 같다(아니면 `changed`). 컨테이너는 화면에 보인 상태의 스테이징된 항목으로 같은 값을 만든다(5.4).
-8. `git --no-replace-objects commit --quiet --no-verify -F -`(메시지는 표준 입력, 명령 인자에 넣지 않는다)를 부른다. 메시지 정리는 git의 기본값(편집기 없이 `-F`면 `whitespace`: `#`로 시작하는 줄도 남는다)이다. 병합이고 메시지가 비었으면 `git --no-replace-objects commit --quiet --no-verify --no-edit --cleanup=strip`이다. git의 `MERGE_MSG`를 쓰되, 그 안의 `# Conflicts:` 주석 줄(암호화된 경로가 든다)을 뺀다. 시간 상한은 120초다.
+8. `git --no-replace-objects commit --quiet --no-verify -F -`(메시지는 표준 입력, 명령 인자에 넣지 않는다)를 부른다. 메시지 정리는 git의 기본값(편집기 없이 `-F`면 `whitespace`: `#`로 시작하는 줄도 남는다)이다. 병합이고 메시지가 비었으면 `git --no-replace-objects commit --quiet --no-verify --no-edit --cleanup=strip`이다. git의 `MERGE_MSG`를 쓰되, 그 안의 `# Conflicts:` 주석 줄(암호화된 경로가 든다)을 뺀다. 시간 상한은 120초다. **[2026-12-27 덧붙임]** 메시지가 있는 커밋에 `--cleanup=whitespace`와 `-c i18n.commitEncoding=UTF-8`을 붙인다. 호스트의 `commit.cleanup`이 `strip`이면 `#`로 시작하는 줄이 빠지거나 커밋이 실패하고, `i18n.commitEncoding`이 다른 값이면 UTF-8로 보낸 메시지에 그 인코딩 이름이 붙기 때문이다(git 2.56으로 실측). 메시지가 빈 병합 커밋에는 인코딩을 붙이지 않는다. `MERGE_MSG`는 호스트에서 그 설정대로 적힌 글이라, UTF-8이라고 알리면 git이 UTF-8이 아닌 바이트를 Latin-1로 여겨 다시 쓴다(같은 실측).
 9. 성공하면 `git rev-parse --verify HEAD`로 새 커밋 ID를 읽고, `git symbolic-ref -q HEAD`로 브랜치 위인지 본다. 돌려주는 것은 커밋 ID와 분리된 HEAD인지다.
 
 - 인덱스 읽기(5)와 `git commit` 사이(프로세스 하나를 띄우는 동안)에 사용자의 호스트 git이 인덱스를 바꾸는 경우는 막지 못한다(8장 L8). `git commit`은 그 틈에 더해진 링크나 평문 이름을 거절하지 않는다.
@@ -154,6 +156,7 @@ M11은 이 일을 컨테이너 창 안에서 끝내게 한다. 편집기에 익�
 - 한 호출의 경로 상한을 목록 상한(1만)과 같게 둔다. "모두 스테이징"이 한 번의 원자적 `git add`와 한 번의 로그가 된다. 1만 경로의 인자가 두 편집기의 명령 전달을 지나는지 스파이크 S2에서 재고, 지나지 못하면 지나는 크기로 낮춘다(그때 "모두 스테이징"은 여러 호출이 되고 원자성은 호출마다다).
 - `stagedDigest`: 스테이징된 변경마다 `<암호화된 경로> NUL <staged> NUL <head> NUL <headMode> NUL <index> NUL <indexMode> NUL`(없는 쪽은 빈 문자열, 칸마다 NUL로 끝나 행 경계가 모호하지 않다)를 경로 순서(바이트 순)로 이어 SHA-256한 16진이다. 컨테이너는 상태의 `staged`가 있는 `changed` 항목으로, 호스트는 `diff-index`의 행(`A`→`added`, `M`·`T`→`modified`, `D`→`deleted`, 모드는 행의 두 모드)으로 만들고, 두 확장이 `ext-protocol`의 같은 함수를 쓴다. 객체 ID와 암호화된 경로만 들어가므로 평문이 없다.
 - 컨테이너는 세 명령의 답을 `hostCall`의 기본 30초가 아니라 150초까지 기다린다(호스트 git 상한 120초에 여유를 둔다).
+  - **[구현 변경, 2026-12-27]** `markResolved`도 150초를 기다린다. 120초는 git 호출 하나가 아니라 명령 하나의 기한이고(확인하는 git 호출까지), 인덱스를 쓰는 git은 그때 끝내지 않는다. 호스트는 이유 코드 `still-running`(네 명령에 더했다)으로 답하고, 그 git이 끝날 때까지 다음 쓰기를 `busy`로 거절한 뒤 상태를 다시 읽는다. 5.3의 "시간 상한은 M4 그대로 30초다"와 5.10의 두 시간은 이것으로 바뀌었다. 읽는 명령(M4 `readObjects`, M9 기록 명령)은 차례를 기다린 시간까지 25초다. `docs/extension.md` "명령의 기한"과 "호스트 git".
 - 새 UI 명령도 명령 팔레트에 보이지 않는다(`when: false`).
 
 ### 5.5 컨테이너: 목록과 비교 (`sbuild-workspace`)
@@ -200,6 +203,7 @@ M11은 이 일을 컨테이너 창 안에서 끝내게 한다. 편집기에 익�
 ### 5.8 컨테이너: 커밋
 
 - 메시지 칸을 보인다(`inputBox.visible = true`). 안내 문구는 "메시지(Ctrl+Enter로 커밋)", 병합 중이면 "병합 커밋 메시지(비우면 git의 기본 메시지, Ctrl+Enter)"다. `acceptInputCommand`와 제목줄의 커밋 단추가 `sbuild.git.commit`을 부른다. 코드는 칸에 글을 넣지 않는다. 커밋이 되면 칸을 비운다(빈 문자열).
+  - **[2026-12-28 구현]** 안내 문구는 "메시지(커밋 단추나 Ctrl+Enter로 커밋)", 병합 중이면 "병합 커밋 메시지(비우면 git의 기본 메시지, 커밋 단추나 Ctrl+Enter)"다. S2에서 Cursor의 Ctrl+Enter를 확인하지 못했기 때문이다.
 - 커밋 전 확인(컨테이너): 세션과 상태가 있다. 잘린 상태가 아니다. 진행 중인 작업이 없거나 병합이다. 보이는 충돌이 없다. 상태의 스테이징된 항목(`staged`가 있는 `changed`) 가운데 이름을 풀지 못했거나 다른 항목과 같은 평문 경로로 풀린 것이 없다. 지금 모델은 그런 항목을 목록에서 빼고 `unreadable`만 센다(`git-model.ts`의 `decryptEntries`). 그래서 모델은 스테이징된 항목 가운데 빠진 수를 따로 세고, 하나라도 있으면 호스트를 부르지 않는다(보여 주지 못한 것을 커밋하지 않는다. 그 수를 알리고 호스트에서 커밋하라고 한다. Grok 설계 검토 MUST). 스테이징된 항목이 있다(병합이면 없어도 된다). 메시지가 비지 않았다(병합이면 비어도 된다).
 - 보인 상태의 스테이징된 항목 모두로 `stagedDigest`를 만들어 메시지와 함께 `commit`을 부른다. 위 확인으로 그 항목은 모두 목록에 보인 것이다. 짝짓기를 기다리는 동안에도 상태 항목은 같으므로 값은 같다.
 - 결과: 성공은 호스트가 알린다(5.3). `changed`면 "스테이징이 바뀌었습니다. 목록을 다시 보고 커밋하세요", `hidden`이면 "호스트에서 스테이징한 링크, 하위 모듈, 평문 이름 항목이 있어 이 창에서 커밋하지 않습니다. 호스트에서 커밋하세요", 나머지 실패는 코드마다 한 줄이다. 메시지 칸은 실패하면 그대로 둔다.
@@ -307,11 +311,11 @@ Cursor와 VS Code에서 각각, 온프레미스 서버(`onprem.mjs`)와 격리 �
 - **L4 진행 중인 작업:** rebase, cherry-pick, revert 중에는 컨테이너 창에서 스테이징도 커밋도 하지 않는다. 호스트에서 마무리한다. 병합은 컨테이너 창에서 커밋하지만, 병합 중의 스테이징 풀기는 호스트에서 한다.
 - **L5 부르는 쪽:** 컨테이너 창의 다른 확장도 세 명령을 부를 수 있다(M4 L5). 커밋은 매번 알린다. 요약값은 부르는 쪽이 만드는 것이라 막음이 아니라 "보여 준 그대로"를 위한 확인이다.
 - **L6 짝은 묶음 안에서만:** 지움과 새 파일 가운데 하나만 스테이징하면 짝이 풀려 두 묶음에 따로 보인다.
-- **L7 호스트 설정과 서명:** 작성자와 메시지 정리는 호스트 git 설정을 따른다. 서명을 켠 사용자는 컨테이너 창에서 커밋할 수 없다(`signing`). 서명 커밋은 호스트에서 한다.
+- **L7 호스트 설정과 서명:** 작성자와 메시지 정리는 호스트 git 설정을 따른다. 서명을 켠 사용자는 컨테이너 창에서 커밋할 수 없다(`signing`). 서명 커밋은 호스트에서 한다. **[2026-12-27 덧붙임]** 컨테이너 창에서 보낸 메시지의 정리와 인코딩은 이제 호스트 설정을 따르지 않는다. git의 병합 메시지는 인코딩만 호스트 설정을 따른다(5.3 커밋 8). 작성자는 그대로다. 호스트 설정의 작성자 이름이 UTF-8이 아닌 인코딩으로 적혀 있으면, 메시지를 보낸 커밋에서 그 이름이 깨진다(git 2.56으로 실측).
 - **L8 확인과 커밋 사이:** 마지막 인덱스 읽기와 `git commit` 사이(git 프로세스 하나를 띄우는 시간)에 호스트 git이 인덱스를 바꾸면 그것이 커밋된다. 잠금을 그사이 잡아 둘 방법이 git에 없다.
 - **L9 메시지 초안:** 메시지 칸의 글(커밋하지 않은 초안 포함)은 편집기가 호스트의 작업 공간 상태 DB에 남긴다. 칸을 비워도 SQLite의 옛 페이지에 남을 수 있다.
 - **L10 숨은 스테이징 항목:** 호스트에서 스테이징한 링크, 하위 모듈, 평문 이름 파일이 인덱스에 있으면 컨테이너 창에서 커밋하지 않는다(`hidden`). 호스트에서 커밋한다.
-- **L11 사용자의 속성 파일:** 사용자가 `.git/info/attributes`나 전역 `core.attributesFile`에 둔 필터·`text` 속성은 막음(`--attr-source`)이 막지 못하므로, 스테이징되는 바이트를 바꿀 수 있다(M4 7.1, `markResolved`와 사용자의 호스트 `git add`도 같다). 컨테이너는 그 파일을 쓸 수 없다. S1에서 그 경우가 나오면 멈추지 않고 이 한계로 둔다.
+- **L11 사용자의 속성 파일:** 사용자가 `.git/info/attributes`나 전역 `core.attributesFile`에 둔 필터·`text` 속성은 막음(`--attr-source`)이 막지 못하므로, 스테이징되는 바이트를 바꿀 수 있다(M4 7.1, `markResolved`와 사용자의 호스트 `git add`도 같다). 컨테이너는 그 파일을 쓸 수 없다. S1에서 그 경우가 나오면 멈추지 않고 이 한계로 둔다. **[2026-12-27 덧붙임]** 필터는 이름별로 끄므로 이 한계에서 빠진다(M4 7.1 S5의 덧붙임). `text` 같은 속성은 그대로다.
 
 ## 9. 구현자 재량
 
@@ -325,7 +329,7 @@ Cursor와 VS Code에서 각각, 온프레미스 서버(`onprem.mjs`)와 격리 �
 - 명령: 컨테이너 `sbuild.git.stage`·`unstage`·`stageAll`·`unstageAll`·`commit`(명령 팔레트에 보이지 않음), 호스트 `sbuild.ui.git.stage`·`unstage`·`commit`. 묶음 ID는 `conflicts`·`staged`·`changes`·`untracked`(이 순서).
 - 상한: 한 호출의 경로 합 `MAX_WRITE_PATHS = 10_000`, 메시지 `MAX_COMMIT_MESSAGE_BYTES = 65_536`, 호스트 쓰기의 git `WRITE_TIMEOUT_MS = 120_000`, 컨테이너의 세 명령 대기 `GIT_WRITE_TIMEOUT_MS = 150_000`. 스테이징된 짝의 읽기 상한은 지운 쪽 256, 새 쪽 1024(M10과 같음).
 - 정착: 스테이징 전에 경로마다 엔진 큐의 `settlePath`로 확인한다(지움과 짝의 옛 경로는 `absent`, 그 밖은 `file`일 때만 보냄). 저장과 확인은 경로마다 세션이 살아 있는지 본다(PR #260의 Cursor Bugbot).
-- 정리: 메시지가 있으면 `commit --no-verify -F -`(git 기본 정리), 병합이고 메시지가 공백뿐이면 `--no-edit --cleanup=strip`.
+- 정리: 메시지가 있으면 `commit --no-verify -F -`(git 기본 정리), 병합이고 메시지가 공백뿐이면 `--no-edit --cleanup=strip`. **[2026-12-27 덧붙임]** 앞의 것에도 `--cleanup=whitespace`를 적고 `-c i18n.commitEncoding=UTF-8`을 붙인다(5.3 커밋 8).
 - 알림: 호스트 `gitCommitted`(info, 분리된 HEAD면 warn), `gitCommitFailed`(warn), `gitStageIncomplete`(warn). 글은 고정 문구, 커밋 ID 7자, 개수뿐이다(`commitNotice`).
 
 ## 10. 요청자 결정

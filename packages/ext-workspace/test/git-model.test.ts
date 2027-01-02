@@ -850,6 +850,32 @@ test('mergeWithMarkers asks canWrite after the reads, right before the write, an
   expect(canWrite).not.toHaveBeenCalled();
 });
 
+test('a merge that clear overtakes writes nothing: what was read belongs to the ended session', async () => {
+  const canWrite = vi.fn(() => true);
+  // During the read from the host: nothing is decrypted any more.
+  const reading = uuSetup('a\nb\nc\n', 'a\nX\nc\n', 'a\nb\nc\nd\n');
+  const gate = deferredRead(reading.host, reading.blobs);
+  const pending = reading.model.mergeWithMarkers('src/m.txt', canWrite);
+  await vi.waitFor(() => expect(gate.release).toBeDefined());
+  reading.model.clear();
+  gate.release!();
+  expect(await pending).toBe('failed');
+  expect(reading.engine.readGitObject).not.toHaveBeenCalled();
+  expect(reading.engine.writeMergeResult).not.toHaveBeenCalled();
+
+  // During the last decryption.
+  const { model, engine } = uuSetup('a\nb\nc\n', 'a\nX\nc\n', 'a\nb\nc\nd\n');
+  const read = engine.readGitObject.getMockImplementation()!;
+  engine.readGitObject.mockImplementation((data, plainRel) => {
+    if (engine.readGitObject.mock.calls.length === 3) model.clear();
+    return read(data, plainRel);
+  });
+  expect(await model.mergeWithMarkers('src/m.txt', canWrite)).toBe('failed');
+  expect(engine.readGitObject).toHaveBeenCalledTimes(3);
+  expect(engine.writeMergeResult).not.toHaveBeenCalled();
+  expect(canWrite).not.toHaveBeenCalled();
+});
+
 test('mergeWithMarkers refuses binary, too large and too complex sides without writing', async () => {
   const cases: Array<[string, string]> = [
     ['a\0b\n', 'binary'],
@@ -1007,6 +1033,7 @@ test('resolve runs one at a time, maps the host refusals and batches large calls
   const refusals = [
     ['no-session', 'no-session'],
     ['busy', 'busy'],
+    ['still-running', 'still-running'],
     ['bad-args', 'failed'],
     ['failed', 'failed'],
   ] as const;
@@ -1039,6 +1066,15 @@ test('resolve runs one at a time, maps the host refusals and batches large calls
     refused: 0,
     unsettled: 0,
   });
+  // One whose git still runs ends the call with that answer, whichever batch it was: nothing failed, and the rest is not sent.
+  host.markResolved.mockClear();
+  host.markResolved
+    .mockResolvedValueOnce({ ok: true, resolved: MAX_MARK_RESOLVED, failed: 0, refused: 0 })
+    .mockResolvedValueOnce({ ok: false, reason: 'still-running' });
+  const three = Array.from({ length: 2 * MAX_MARK_RESOLVED + 1 }, (_, i) => conflict(`m${i}.txt`, 'UU', 1));
+  model.apply(state(3, three));
+  expect(await model.resolve(three.map((_, i) => `m${i}.txt`))).toEqual({ error: 'still-running' });
+  expect(host.markResolved).toHaveBeenCalledTimes(2);
 });
 
 test('clear stops a resolve in flight before it settles more or asks the host', async () => {
@@ -1973,7 +2009,7 @@ test('staged entries whose names do not decrypt or repeat a path are counted apa
     ]),
   );
   expect(model.status().unreadable).toBe(3);
-  expect(model.stagedHidden()).toBe(2);
+  expect(model.commitView().stagedHidden).toBe(2);
   model.apply(state(2, [entry('s.txt', { index: oid(3), indexMode: F, staged: 'added' })]));
-  expect(model.stagedHidden()).toBe(0);
+  expect(model.commitView().stagedHidden).toBe(0);
 });

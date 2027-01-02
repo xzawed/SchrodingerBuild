@@ -1,10 +1,13 @@
 import { constants, existsSync } from 'node:fs';
-import { open, utimes, writeFile } from 'node:fs/promises';
-import { posix } from 'node:path';
+import { lstat, open, readdir, utimes, writeFile } from 'node:fs/promises';
+import { join, posix } from 'node:path';
 import { KEY_LENGTH, zeroize } from '@sbuild/crypto';
 import {
   ALIVE_FILE,
   DRAFTS_ROOT,
+  END_SIGNAL_CHECK_MS,
+  END_SIGNAL_LATE_MAX_MS,
+  FLUSH_MS,
   IGNORED_ROOT,
   IMPORT_ROOT,
   MAX_DESTROYED_VERSIONS,
@@ -15,19 +18,24 @@ import {
   REPO_ROOT,
   WORKSPACE_ROOT,
   type AddKeysMeta,
+  type FlushResult,
   type GitSummary,
   type ImportCodeResult,
   type KeyBytes,
   type PingResult,
   type RekeyResult,
-  type SaveDraftsArgs,
-  type SaveDraftsResult,
   type StartMeta,
   type StartResult,
+  type StopResult,
+  isEndSignalName,
   parseProjectConfig,
 } from '@sbuild/ext-protocol';
 import {
+  type ConsumedDraft,
+  type ContentRecord,
   DEFAULT_VAULT_EXCLUDES,
+  DEFAULT_VAULT_MAX_FILES,
+  DEFAULT_VAULT_MAX_TOTAL_BYTES,
   DraftStore,
   ImportTargetNotEmptyError,
   ImportTooLargeError,
@@ -38,11 +46,12 @@ import {
   type SyncEngine,
   type SyncEngineOptions,
   type SyncIssue,
+  type Unwritten,
   type VaultSkipReason,
-  isSafeRecordPath,
   scanRepoVersions,
   sha256hex,
 } from '@sbuild/sync';
+import { type EndStepDeps, HeldDrafts, endStep } from './end-step.js';
 import { type GitHost, GitModel, emptyGitSummary } from './git-model.js';
 import { GitWriter } from './git-write.js';
 import { type HistoryHost, HistoryModel } from './history-model.js';
@@ -55,8 +64,12 @@ export interface Disposable {
 
 export type EngineLike = Pick<
   SyncEngine,
+  | 'adoptBases'
   | 'initialLoad'
   | 'fullRescan'
+  | 'flushWorkspace'
+  | 'unwritten'
+  | 'sealIgnored'
   | 'enqueueWorkspace'
   | 'enqueueRepo'
   | 'addKey'
@@ -70,6 +83,7 @@ export type EngineLike = Pick<
   | 'restoreVault'
   | 'runExclusive'
   | 'isIgnoredPath'
+  | 'contentRecord'
   | 'vaultSkipped'
   | 'rekeyRepo'
   | 'importFrom'
@@ -81,15 +95,14 @@ export type EngineLike = Pick<
   | 'settlePath'
 >;
 
-/** One deadline for the whole drain at stop: the final full rescan plus waiting for idle. Inside the UI's 8 s WS.stop limit. */
-export const STOP_DRAIN_TIMEOUT_MS = 6_000;
 export const RESCAN_INTERVAL_MS = 120_000;
 export const DEADLINE_CHECK_MS = 5_000;
 
 export const NOT_SBUILD_CONTAINER = 'not an sbuild container';
 
 export const LOCKED_MESSAGE =
-  'SchrodingerBuild: UI 확장의 응답이 290초 동안 없어 편집을 잠갔습니다. 동기화를 멈췄고 키를 지웠습니다. 컨테이너는 곧 종료됩니다.';
+  `SchrodingerBuild: UI 확장의 응답이 ${PING_DEADLINE_MS / 1000}초 동안 없어 편집을 잠갔습니다. ` +
+  '동기화를 멈췄고 키를 지웠습니다. 컨테이너는 곧 종료됩니다.';
 
 // ---- keys ----------------------------------------------------------------------------------
 
@@ -170,6 +183,7 @@ interface TakenStart {
   keys: Array<{ version: number; key: Buffer }>;
   ignoredMaxBytes: number;
   destroyedVersions: number[];
+  endSignal: string;
 }
 
 /** `WS.start(meta, nameKey, ...keys)`. */
@@ -194,6 +208,8 @@ export function takeStartArgs(args: readonly unknown[]): TakenStart {
       throw new TypeError(`destroyedVersions must be a list of at most ${MAX_DESTROYED_VERSIONS} versions`);
     }
     if (new Set(destroyed).size !== destroyed.length) throw new TypeError('destroyedVersions must not repeat');
+    const endSignal = meta.endSignal;
+    if (!isEndSignalName(endSignal)) throw new TypeError('endSignal must be the name of an end signal');
     return {
       projectId,
       nameKey,
@@ -201,6 +217,7 @@ export function takeStartArgs(args: readonly unknown[]): TakenStart {
       keys,
       ignoredMaxBytes: ignoredMaxBytes as number,
       destroyedVersions: [...destroyed],
+      endSignal,
     };
   } catch (err) {
     zeroTaken(nameKey, ...taken);
@@ -292,8 +309,7 @@ export async function touchAlive(file: string = ALIVE_FILE, now: Date = new Date
 
 const KEPT = '저장소 파일은 덮어쓰지 않았고, 이 경로의 작업 공간 변경은 저장소에 반영되지 않습니다.';
 
-function repoIssueMessage(code: SyncIssue['code'], repoRel: string): string {
-  const where = repoRel === '' ? '저장소' : `저장소 파일 ${repoRel}`;
+function repoIssueMessage(code: SyncIssue['code'], where: string): string {
   switch (code) {
     case 'WRONG_PROJECT':
       return `${where}: 다른 프로젝트의 암호문이라 작업 공간으로 가져오지 않았습니다. ${KEPT}`;
@@ -304,6 +320,8 @@ function repoIssueMessage(code: SyncIssue['code'], repoRel: string): string {
     case 'UNSUPPORTED_VERSION':
       return `${where}: 이 확장이 모르는 새 형식으로 암호화되어 작업 공간으로 가져오지 않았습니다. 확장을 업데이트하세요. ${KEPT}`;
     case 'MALFORMED_NAME':
+      // The first ones by their own name (`IssueReporter` counts the rest): it is the only way to find the entry in the
+      // clone. It is shown as text (`noticeText`).
       return `${where}: 이름을 복호화하지 못해 작업 공간으로 가져오지 않았습니다. 저장소 파일은 그대로 둡니다.`;
     case 'KEY_VERSION_UNAVAILABLE':
       return `${where}: 서버가 이 파일의 키 버전을 주지 않아 복호화할 수 없습니다. 같은 경로의 작업 공간 변경은 현재 키로 저장소에 씁니다(옛 내용은 git 이력에만 남습니다).`;
@@ -318,8 +336,7 @@ function repoIssueMessage(code: SyncIssue['code'], repoRel: string): string {
   }
 }
 
-function workspaceIssueMessage(code: SyncIssue['code'], plainRel: string): string {
-  const where = plainRel === '' ? '작업 공간' : plainRel;
+function workspaceIssueMessage(code: SyncIssue['code'], where: string): string {
   switch (code) {
     case 'CONFLICT':
       return `${where}: 저장소와 작업 공간에서 함께 바뀌었습니다. 작업 공간 내용은 충돌 사본(.sbuild-conflict-…)으로 남기고 저장소 내용을 가져왔습니다.`;
@@ -336,19 +353,48 @@ function workspaceIssueMessage(code: SyncIssue['code'], plainRel: string): strin
   }
 }
 
-/** Repo-side issues are described by their encrypted path only, even if a plaintext path came along. */
-export function issueMessage(issue: SyncIssue): string {
+/**
+ * Repo-side issues are described by their encrypted path only, even if a plaintext path came along. With `rest` the text
+ * is about that many more issues of this code and side, and names none of them.
+ */
+export function issueMessage(issue: SyncIssue, rest?: number): string {
+  const { code, repoRel, plainRel } = issue;
+  const more = rest === undefined ? undefined : `이 밖에 ${repoRel !== undefined ? '저장소' : '작업 공간'} 쪽 ${rest}개`;
   let text: string;
-  if (issue.code === 'KEYS_DISPOSED') text = '키가 지워져 동기화를 멈췄습니다.';
-  else if (issue.repoRel !== undefined) text = repoIssueMessage(issue.code, issue.repoRel);
-  else if (issue.plainRel !== undefined) text = workspaceIssueMessage(issue.code, issue.plainRel);
-  else text = `동기화 문제가 생겼습니다(${issue.code}).`;
+  if (code === 'KEYS_DISPOSED') text = '키가 지워져 동기화를 멈췄습니다.';
+  else if (repoRel !== undefined) text = repoIssueMessage(code, more ?? (repoRel === '' ? '저장소' : `저장소 파일 ${repoRel}`));
+  else if (plainRel !== undefined) text = workspaceIssueMessage(code, more ?? (plainRel === '' ? '작업 공간' : plainRel));
+  else text = `동기화 문제가 생겼습니다(${code}).`;
   return `SchrodingerBuild: ${text}`;
 }
 
-/** Shows each distinct issue once per session and counts them. Only the count leaves this extension. */
+/** Repo-side issues of one code that get a notice each. The rest share one line. */
+const ISSUE_NOTICES = 3;
+/**
+ * The same for damaged repo files, and for issues with a workspace path only: something to merge, or a file that is in
+ * this container and nowhere else, so its name is not shown again by the next session.
+ */
+const ISSUE_NOTICES_PER_FILE = 10;
+/** The line about the rest waits until no new issue of its code and side came for this long. */
+export const ISSUE_QUIET_MS = 2_000;
+
+interface IssueNotices {
+  shown: number;
+  rest: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Shows the distinct issues of a session and counts them. Only the count leaves this extension. Every conflict is one of
+ * its own, also on a path that had one before: each made another copy. The first ones of a code get a notice each, the
+ * rest one line with their number, shown again with the new number when more came. The repo side and the workspace side
+ * of a code are counted apart.
+ */
 export class IssueReporter {
   private readonly seen = new Set<string>();
+  /** Keyed by code and side. */
+  private readonly notices = new Map<string, IssueNotices>();
+  private disposed = false;
 
   constructor(private readonly show: (message: string) => void) {}
 
@@ -358,13 +404,37 @@ export class IssueReporter {
 
   report(issue: SyncIssue): void {
     const key =
-      issue.repoRel !== undefined
-        ? JSON.stringify([issue.code, 'r', issue.repoRel])
-        : JSON.stringify([issue.code, 'w', issue.plainRel ?? null]);
+      issue.code === 'CONFLICT'
+        ? JSON.stringify([issue.code, this.seen.size])
+        : issue.repoRel !== undefined
+          ? JSON.stringify([issue.code, 'r', issue.repoRel])
+          : JSON.stringify([issue.code, 'w', issue.plainRel ?? null]);
     if (this.seen.has(key)) return;
     this.seen.add(key);
+    const repoSide = issue.repoRel !== undefined;
+    const group = `${issue.code}:${repoSide ? 'r' : 'w'}`;
+    const notices = this.notices.get(group) ?? { shown: 0, rest: 0 };
+    this.notices.set(group, notices);
+    if (notices.shown < (repoSide && issue.code !== 'TAMPERED' ? ISSUE_NOTICES : ISSUE_NOTICES_PER_FILE)) {
+      notices.shown++;
+      this.tryShow(issueMessage(issue));
+      return;
+    }
+    notices.rest++;
+    clearTimeout(notices.timer);
+    if (this.disposed) return;
+    notices.timer = unref(setTimeout(() => this.tryShow(issueMessage(issue, notices.rest)), ISSUE_QUIET_MS));
+  }
+
+  /** Lines still waiting are not shown any more. */
+  dispose(): void {
+    this.disposed = true;
+    for (const notices of this.notices.values()) clearTimeout(notices.timer);
+  }
+
+  private tryShow(message: string): void {
     try {
-      this.show(issueMessage(issue));
+      this.show(message);
     } catch {
       // Showing a warning must not break the engine's queue.
     }
@@ -379,11 +449,14 @@ export interface AutoSaveSettings {
   localHistoryEnabled: unknown;
 }
 
+/** The longest `files.autoSaveDelay` that design 7 accepts. */
+const MAX_AUTO_SAVE_DELAY_MS = 1000;
+
 /** Names of the effective settings that differ from design 7 (autosave within 1 s, no local history). */
 export function autoSaveProblems(s: AutoSaveSettings): string[] {
   const problems: string[] = [];
   if (s.autoSave !== 'afterDelay') problems.push('files.autoSave');
-  if (typeof s.autoSaveDelay !== 'number' || !(s.autoSaveDelay <= 1000)) problems.push('files.autoSaveDelay');
+  if (typeof s.autoSaveDelay !== 'number' || !(s.autoSaveDelay <= MAX_AUTO_SAVE_DELAY_MS)) problems.push('files.autoSaveDelay');
   if (s.localHistoryEnabled !== false) problems.push('workbench.localHistory.enabled');
   return problems;
 }
@@ -391,8 +464,50 @@ export function autoSaveProblems(s: AutoSaveSettings): string[] {
 export function autoSaveWarning(problems: string[]): string {
   return (
     `SchrodingerBuild: 편집기 설정이 기준과 다릅니다: ${problems.join(', ')}. ` +
-    '기준은 files.autoSave=afterDelay, files.autoSaveDelay<=1000, workbench.localHistory.enabled=false입니다. ' +
+    `기준은 files.autoSave=afterDelay, files.autoSaveDelay<=${MAX_AUTO_SAVE_DELAY_MS}, workbench.localHistory.enabled=false입니다. ` +
     '편집 세션이 갑자기 끝나면 저장하지 않은 변경은 사라집니다.'
+  );
+}
+
+/** The effective `terminal.integrated.*` values, as the configuration API gives them. */
+export interface TerminalSettings {
+  enablePersistentSessions: unknown;
+  persistentSessionReviveProcess: unknown;
+  shellIntegrationHistory: unknown;
+}
+
+/**
+ * Names of the effective settings with which the editor keeps terminal text on the host (M3-B design 5.11). The
+ * container's Machine settings turn all three off, but the project's `.vscode/settings.json` comes before them. Each
+ * value is read as the editors read it (VS Code 1.144.0 and 1.151.1, Cursor 3.31.15), so `undefined`, a key the editor
+ * does not have, is never a problem:
+ * - `enablePersistentSessions` is on when truthy. Alone it already keeps the titles of terminals in the editor area.
+ * - `persistentSessionReviveProcess` counts only while sessions are on. `onExit` and `onExitAndWindowClose` keep the output;
+ *   a value this code does not know is listed too.
+ * - `shellIntegration.history` is the number of commands kept; a value that is no number means the default of 100.
+ */
+export function terminalProblems(s: TerminalSettings): string[] {
+  const problems: string[] = [];
+  if (s.enablePersistentSessions) {
+    problems.push('terminal.integrated.enablePersistentSessions');
+    if (s.persistentSessionReviveProcess !== undefined && s.persistentSessionReviveProcess !== 'never') {
+      problems.push('terminal.integrated.persistentSessionReviveProcess');
+    }
+  }
+  const history = s.shellIntegrationHistory;
+  if (history !== undefined && !(typeof history === 'number' && history <= 0)) {
+    problems.push('terminal.integrated.shellIntegration.history');
+  }
+  return problems;
+}
+
+export function terminalWarning(problems: string[]): string {
+  return (
+    `SchrodingerBuild: 터미널 설정이 기준과 다릅니다: ${problems.join(', ')}. ` +
+    '기준은 terminal.integrated.enablePersistentSessions=false, terminal.integrated.persistentSessionReviveProcess=never, ' +
+    'terminal.integrated.shellIntegration.history=0입니다. ' +
+    '이대로면 편집기가 터미널 출력이나 입력한 명령을 이 PC의 디스크에 평문으로 남길 수 있습니다. ' +
+    '프로젝트의 .vscode/settings.json에 이 설정이 있으면 지우세요.'
   );
 }
 
@@ -435,8 +550,6 @@ export function cleanRepoRels(raw: unknown): string[] {
 }
 
 // ---- drafts --------------------------------------------------------------------------------
-
-export const MAX_UNTITLED_DRAFTS = 100;
 
 /** Document URI string → sha256 hex of its text (UTF-8) when it was last clean. */
 export class CleanHashes {
@@ -494,25 +607,20 @@ export interface DocSnapshot {
 }
 
 /**
- * Dirty `file` documents inside the workspace (not the root itself) plus the untitled editors the UI
- * sent in `raw` (`SaveDraftsArgs`). Malformed entries are dropped.
+ * The dirty `file` documents inside the workspace (not the root itself) and the untitled ones that hold a text. Also
+ * those with a path the drafts do not take: `DraftStore.write` counts them as failed.
  */
-export function draftInputs(docs: readonly DocSnapshot[], hashes: CleanHashes, raw: unknown): DraftInput[] {
+export function draftInputs(docs: readonly DocSnapshot[], hashes: CleanHashes): DraftInput[] {
   const out: DraftInput[] = [];
-  for (const doc of docs) {
-    if (doc.scheme !== 'file' || !doc.isDirty) continue;
-    const rel = workspaceRel(doc.path);
-    if (rel === undefined || rel === '' || !isSafeRecordPath(rel)) continue;
-    const baseHash = hashes.baseOf(doc.uri);
-    out.push(baseHash === undefined ? { plainRel: rel, text: doc.text } : { plainRel: rel, text: doc.text, baseHash });
-  }
-  const untitled = (raw as Partial<Record<keyof SaveDraftsArgs, unknown>> | null | undefined)?.untitled;
-  if (Array.isArray(untitled)) {
-    const valid = untitled.filter(
-      (item): item is { name: string; text: string } =>
-        item !== null && typeof item === 'object' && typeof item.name === 'string' && typeof item.text === 'string',
-    );
-    for (const { name, text } of valid.slice(0, MAX_UNTITLED_DRAFTS)) out.push({ untitledName: name, text });
+  for (const { uri, scheme, path, isDirty, text } of docs) {
+    if (scheme === 'untitled' && text !== '') {
+      out.push({ untitledName: path.split('/').pop() || 'Untitled', text });
+    } else if (scheme === 'file' && isDirty) {
+      const rel = workspaceRel(path);
+      if (rel === undefined || rel === '') continue;
+      const baseHash = hashes.baseOf(uri);
+      out.push(baseHash === undefined ? { plainRel: rel, text } : { plainRel: rel, text, baseHash });
+    }
   }
   return out;
 }
@@ -561,6 +669,30 @@ export async function readProjectConfigFile(path: string): Promise<string | unde
   }
 }
 
+/**
+ * The restored drafts that `SyncEngine.contentRecord` gives one of `answers` for, once the queue is idle; none if the
+ * engine has stopped.
+ */
+async function draftsRecorded(
+  engine: Pick<EngineLike, 'idle' | 'runExclusive' | 'contentRecord'>,
+  drafts: readonly ConsumedDraft[],
+  answers: readonly ContentRecord[],
+): Promise<ConsumedDraft[]> {
+  if (drafts.length === 0) return [];
+  await engine.idle();
+  try {
+    return await engine.runExclusive(async () => {
+      const found: ConsumedDraft[] = [];
+      for (const draft of drafts) {
+        if (answers.includes(await engine.contentRecord(draft.plainRel, draft.plainHash))) found.push(draft);
+      }
+      return found;
+    });
+  } catch {
+    return [];
+  }
+}
+
 // ---- workspace-side notices ----------------------------------------------------------------
 // These carry plaintext paths and are shown by this extension only; nothing here goes back to the UI.
 
@@ -570,6 +702,9 @@ function listed(items: readonly string[]): string {
   const shown = items.slice(0, MAX_LISTED).join(', ');
   return items.length > MAX_LISTED ? `${shown} 외 ${items.length - MAX_LISTED}개` : shown;
 }
+
+export const notWrittenMessage = (plainRels: readonly string[]): string =>
+  `SchrodingerBuild: 저장소에 쓰지 못하고 있는 변경입니다: ${listed(plainRels)}`;
 
 export const NO_DRAFTS_ROOT_MESSAGE = 'SchrodingerBuild: 이 컨테이너에는 임시본 폴더가 없어 그 기능을 끕니다.';
 export const NO_IGNORED_ROOT_MESSAGE = 'SchrodingerBuild: 이 컨테이너에는 무시 파일 보관소 폴더가 없어 그 기능을 끕니다.';
@@ -584,7 +719,10 @@ export function vaultSkippedMessage(reason: VaultSkipReason, plainRel: string, m
     case 'too-large':
       return `SchrodingerBuild: 무시 파일 ${plainRel}은(는) ${maxBytes}바이트를 넘어 보관하지 않습니다. 편집 세션이 끝나면 사라집니다.`;
     case 'limit':
-      return `SchrodingerBuild: 무시 파일 보관 한도(1만 개 또는 200MiB)에 이르러 ${plainRel} 등은 보관하지 않습니다.`;
+      return (
+        `SchrodingerBuild: 무시 파일 보관 한도(${DEFAULT_VAULT_MAX_FILES / 10_000}만 개 또는 ${DEFAULT_VAULT_MAX_TOTAL_BYTES / 1024 ** 2}MiB)에 이르러 ` +
+        `${plainRel} 등은 보관하지 않습니다.`
+      );
     case 'kept-record':
       return `SchrodingerBuild: ${plainRel}는 되살리지 못한 이전 보관본이 있어 새 내용을 보관하지 않습니다.`;
   }
@@ -607,6 +745,11 @@ export function restoreNotices(
     );
   }
   if (drafts !== undefined) {
+    if (drafts.savedInPlace.length > 0) {
+      notices.info.push(
+        `SchrodingerBuild: 저장소에 쓰지 못했던 파일 ${drafts.savedInPlace.length}개를 되살렸습니다: ${listed(drafts.savedInPlace)}`,
+      );
+    }
     if (drafts.inPlace.length > 0) {
       notices.info.push(`SchrodingerBuild: 저장하지 않았던 수정 ${drafts.inPlace.length}개를 되살렸습니다: ${listed(drafts.inPlace)}`);
     }
@@ -631,8 +774,9 @@ export function restoreNotices(
   }
   if (ignored.kept > 0) {
     notices.warnings.push(
-      `SchrodingerBuild: 보관한 무시 파일 ${ignored.kept}개는 키를 받지 못했거나, 지금은 무시 대상이 아니거나, ` +
-        '같은 경로에 저장소 파일이 있어 되살리지 않았습니다.',
+      `SchrodingerBuild: 보관한 무시 파일 ${ignored.kept}개는 키를 받지 못했거나, 보관본이 손상되어 열리지 않거나, ` +
+        '지금은 무시 대상이 아니거나, 보관 제외 목록에 있거나, 크기나 개수 한도를 넘거나, ' +
+        '같은 경로에 저장소 파일이 있어 되살리지 않고 남겨 두었습니다.',
     );
   }
   return notices;
@@ -640,71 +784,12 @@ export function restoreNotices(
 
 // ---- session -------------------------------------------------------------------------------
 
-type StoppableEngine = Pick<EngineLike, 'interruptLong' | 'fullRescan' | 'stopped' | 'idle' | 'dispose'>;
-
 /** One editing session: the engine, the keys it owns and whatever feeds it. */
-export class Session<E extends StoppableEngine = EngineLike> {
-  private stopping: Promise<void> | undefined;
-
-  constructor(
-    readonly engine: E,
-    private readonly keys: Disposable,
-    readonly reporter: IssueReporter,
-    private readonly disposables: Disposable[] = [],
-    private readonly drainTimeoutMs: number = STOP_DRAIN_TIMEOUT_MS,
-  ) {}
-
-  /**
-   * Ends a running rekey or import, rescans both sides and lets queued work finish (together up to the
-   * timeout), stops the engine, and only then zeroes the keys.
-   */
-  stop(): Promise<void> {
-    this.stopping ??= this.run();
-    return this.stopping;
-  }
-
-  private async run(): Promise<void> {
-    try {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, this.drainTimeoutMs);
-      });
-      // The rescan picks up a save whose watcher event arrives after stop and a pending .gitignore reload.
-      // A long job holds the queue, so it is interrupted first or the queued writes and the rescan miss the deadline.
-      const settle = (async () => {
-        try {
-          this.engine.interruptLong();
-        } catch {
-          // Still rescan, wait for idle and dispose.
-        }
-        if (!this.engine.stopped()) {
-          try {
-            await this.engine.fullRescan();
-          } catch {
-            // Still wait for idle and dispose.
-          }
-        }
-        await this.engine.idle();
-      })().catch(() => {
-        // Dispose and zeroize regardless.
-      });
-      try {
-        await Promise.race([settle, timeout]);
-      } finally {
-        clearTimeout(timer);
-      }
-      await this.engine.dispose();
-    } finally {
-      this.keys.dispose();
-      for (const d of this.disposables) {
-        try {
-          d.dispose();
-        } catch {
-          // Keep releasing the rest.
-        }
-      }
-    }
-  }
+interface Session {
+  readonly engine: EngineLike;
+  readonly keys: Disposable;
+  readonly reporter: IssueReporter;
+  readonly feeds: Disposable[];
 }
 
 export interface ControllerDeps {
@@ -721,19 +806,25 @@ export interface ControllerDeps {
   draftsRoot?: string;
   ignoredRoot?: string;
   importRoot?: string;
+  /** The engine's folder for the record of what was last synced (`syncRecordDir`); without it no record is kept. */
+  recordRoot?: string;
   /** Default `existsSync`. A missing drafts or vault folder turns that feature off for the session; a missing import folder fails the import. */
   rootExists?(path: string): boolean;
   /** The workspace's schrodinger.yml text; undefined if there is none. */
   readProjectConfig?(): Promise<string | undefined>;
   rescanIntervalMs?: number;
   deadlineCheckMs?: number;
-  stopDrainTimeoutMs?: number;
+  /** The editors whose text is in no file, as drafts. Asked when a session ends and the window stays. */
+  editorDrafts(): readonly DraftInput[];
   /**
-   * M7: the engine writes the repo through the host (`HostRepoWriter`). With it a session needs the outbox folder and
-   * does not start without one; without it the engine writes `/repo` itself.
+   * M7: the engine writes the repo through the host (`HostRepoWriter`); `/repo` is mounted read-only. A session needs
+   * the outbox folder for it and does not start without one.
    */
-  createRepoWriter?(): RepoWriter;
+  createRepoWriter(): RepoWriter;
   outboxRoot?: string;
+  endSignalCheckMs?: number;
+  /** Looks for the end signal; tests only. */
+  lstat?(path: string): Promise<unknown>;
   /** The UI extension's git commands; without it every object read and resolve fails. */
   git?: GitHost;
   /** Called when the session's git model changes, and once more when a stopped session drops it. */
@@ -778,6 +869,11 @@ export class WorkspaceController {
   private readySession: Session | undefined;
   /** The session's drafts store; undefined without a session or a drafts folder. */
   private drafts: DraftStore | undefined;
+  private held = new HeldDrafts();
+  /** What the last complete `flush` of the session left, and what of it was named to the user. */
+  private left: { rels: ReadonlySet<string>; named: ReadonlySet<string>; from?: Unwritten } = { rels: new Set(), named: new Set() };
+  /** What the last end step answered, until the next start. */
+  private ended: StopResult | undefined;
   /** The session's git model; undefined without a session. */
   private gitModel: GitModel | undefined;
   /** The session's index writes (M11); undefined without a session. */
@@ -845,7 +941,10 @@ export class WorkspaceController {
         for (const { key } of args.keys) zeroize(key);
         throw new Error('editing is locked');
       }
-      await this.stopSession();
+      // Its editors stay in the window.
+      await this.stopSession({ host: true, editors: () => [] });
+      this.ended = undefined;
+      this.left = { rels: new Set(), named: new Set() };
       return this.startSession(args);
     });
   }
@@ -863,19 +962,6 @@ export class WorkspaceController {
       engineStopped: engine === undefined || engine.stopped(),
       ignoredSkipped: engine?.vaultSkipped() ?? 0,
     };
-  }
-
-  /** Writes the drafts with the session's keys; in the serial chain, so never after stop has zeroed them. */
-  saveDrafts(inputs: readonly DraftInput[]): Promise<SaveDraftsResult> {
-    return this.serial(async () => {
-      const store = this.isLocked ? undefined : this.drafts;
-      if (store === undefined) return { saved: 0, failed: inputs.length };
-      try {
-        return await store.write(inputs);
-      } catch {
-        return { saved: 0, failed: inputs.length };
-      }
-    });
   }
 
   /** The command's arguments as they arrived: `(meta, ...keys)`. */
@@ -903,8 +989,37 @@ export class WorkspaceController {
     for (const rel of cleanRepoRels(raw)) engine.enqueueRepo(rel);
   }
 
-  // rekey and importCode stay out of the serial chain so saveDrafts, stop and the lock never wait for
-  // them; the engine queue orders them, and a session stop interrupts them.
+  // rekey and importCode stay out of the serial chain so stop and the lock never wait for them; the engine queue orders
+  // them, and the end step interrupts them.
+
+  /**
+   * A stop that first writes what is left (session-end design 5.2): the last sync of the end step, with the session open.
+   * Also out of the chain: the end must not wait for it. The engine cuts off a rekey or an import for it.
+   */
+  async flush(): Promise<FlushResult> {
+    const session = this.isLocked ? undefined : this.readySession;
+    if (session === undefined) throw new Error('no editing session');
+    const found = await session.engine.flushWorkspace({ timeoutMs: FLUSH_MS });
+    const { files, deleted, complete } = found;
+    if (this.readySession !== session) throw new Error('no editing session');
+    if (!complete) return {};
+    const rels = [...files.map((file) => file.plainRel), ...deleted];
+    // Two calls at once get one answer of the engine: nothing had the time to be written between them.
+    if (this.left.from !== found) this.nameLeft(rels, found);
+    return { left: rels.length };
+  }
+
+  /** Names in this window what does not get written. While anything of the last answer was, the rest only waits. */
+  private nameLeft(rels: readonly string[], from: Unwritten): void {
+    const now = new Set(rels);
+    const before = this.left.rels;
+    const named = new Set([...this.left.named].filter((rel) => now.has(rel)));
+    const staying = [...before].every((rel) => now.has(rel)) ? [...before] : [];
+    this.left = { rels: now, named, from };
+    if (staying.every((rel) => named.has(rel))) return;
+    for (const rel of staying) named.add(rel);
+    this.deps.showWarning(notWrittenMessage(staying));
+  }
 
   /** Rewrites the repo files of older key versions with the active one. Rejects until a session has started. */
   async rekey(): Promise<RekeyResult> {
@@ -941,8 +1056,23 @@ export class WorkspaceController {
     }
   }
 
-  stop(): Promise<void> {
-    return this.serial(() => this.stopSession());
+  /** `WS.stop`: the end step. Once the session is over, its answer stays the same until the next start. */
+  stop(): Promise<StopResult> {
+    return this.end({ host: true, editors: () => this.deps.editorDrafts() });
+  }
+
+  /** The window closes or reloads: no host answers any more, and the editor itself keeps what was not saved (hot exit). */
+  async close(): Promise<void> {
+    await this.end({ host: false, editors: () => [] });
+  }
+
+  private end(how: Pick<EndStepDeps, 'host' | 'editors'>): Promise<StopResult> {
+    const asked = performance.now();
+    return this.serial(async () => {
+      // The start it may have waited for was on the caller's time too.
+      this.ended ??= await this.stopSession({ ...how, elapsedMs: performance.now() - asked });
+      return this.ended ?? { editors: { saved: 0, failed: how.editors().length }, files: { kept: 0 } };
+    });
   }
 
   private serial<T>(fn: () => Promise<T>): Promise<T> {
@@ -962,34 +1092,35 @@ export class WorkspaceController {
     for (const k of args.keys) if (k !== active) keys.add(k.version, k.key);
 
     const reporter = new IssueReporter((message) => this.deps.showWarning(message));
-    const disposables: Disposable[] = [];
+    const feeds: Disposable[] = [reporter];
     const workspaceRoot = this.deps.workspaceRoot ?? WORKSPACE_ROOT;
     const draftsRoot = this.deps.draftsRoot ?? DRAFTS_ROOT;
     const ignoredRoot = this.deps.ignoredRoot ?? IGNORED_ROOT;
     const rootExists = (path: string) => (this.deps.rootExists ?? existsSync)(path);
     let session: Session | undefined;
     try {
-      let repoWriter: RepoWriter | undefined;
-      if (this.deps.createRepoWriter !== undefined) {
-        // An older UI extension's container has no outbox: its /repo is writable and nothing would apply the writes.
-        if (!rootExists(this.deps.outboxRoot ?? OUTBOX_ROOT)) {
-          this.deps.showWarning(NO_OUTBOX_MESSAGE);
-          throw new NoOutboxError();
-        }
-        repoWriter = this.deps.createRepoWriter();
+      // An older UI extension's container has no outbox: its /repo is writable and nothing would apply the writes.
+      if (!rootExists(this.deps.outboxRoot ?? OUTBOX_ROOT)) {
+        this.deps.showWarning(NO_OUTBOX_MESSAGE);
+        throw new NoOutboxError();
       }
+      const repoWriter = this.deps.createRepoWriter();
       const engine = this.deps.createEngine({
         repoRoot: this.deps.repoRoot ?? REPO_ROOT,
         workspaceRoot,
         projectId,
         keys,
         onIssue: (issue) => reporter.report(issue),
+        ...(this.deps.recordRoot === undefined ? {} : { recordDir: this.deps.recordRoot }),
+        repoWriter,
         // A full rescan and a rekey send their writes in batches (M7 Task 5).
-        ...(repoWriter === undefined ? {} : { repoWriter, batch: { maxOps: REPO_BATCH_OPS, maxBytes: REPO_BATCH_BYTES } }),
+        batch: { maxOps: REPO_BATCH_OPS, maxBytes: REPO_BATCH_BYTES },
       });
-      session = new Session(engine, keys, reporter, disposables, this.deps.stopDrainTimeoutMs);
+      session = { engine, keys, reporter, feeds };
       this.session = session;
       this.lastIssues = 0;
+      // From here on: an end during the start waits for it, and that is time the end step has no more.
+      this.watchEndSignal(session, join(this.deps.outboxRoot ?? OUTBOX_ROOT, args.endSignal));
       // A destroyed key never comes. Told before the initial load, the engine reads files and git objects of
       // these versions as unavailable instead of waiting for them, and so never asks the server for them.
       // The same state the UI's WS.addKeys right after start reaches, which covers only versions in /repo.
@@ -1009,6 +1140,22 @@ export class WorkspaceController {
       const history = new HistoryModel(engine, this.deps.history ?? NO_HISTORY_HOST, () => this.deps.onHistoryChange?.(), features);
       this.historyModel = history;
       history.keysChanged(args.destroyedVersions);
+
+      const drafts = rootExists(draftsRoot)
+        ? new DraftStore({
+            draftsRoot,
+            workspaceRoot,
+            projectId,
+            keys,
+            isIgnored: (rel) => engine.isIgnoredPath(rel),
+          })
+        : undefined;
+      this.drafts = drafts;
+      // After a window reload the files are still here, also those the clone never got. The load would take each of them
+      // for a change on both sides.
+      if (drafts !== undefined && (await readdir(workspaceRoot).catch(() => [])).length > 0) {
+        await engine.adoptBases(await drafts.savedBases());
+      }
 
       const { files } = await engine.initialLoad();
 
@@ -1040,37 +1187,66 @@ export class WorkspaceController {
       }
 
       let restoredDrafts: DraftRestore | undefined;
-      if (!rootExists(draftsRoot)) {
+      if (drafts === undefined) {
         this.deps.showWarning(NO_DRAFTS_ROOT_MESSAGE);
       } else {
-        const drafts = new DraftStore({
-          draftsRoot,
-          workspaceRoot,
-          projectId,
-          keys,
-          isIgnored: (rel) => engine.isIgnoredPath(rel),
-        });
-        this.drafts = drafts;
         try {
           // Inside the engine queue, so it never overlaps a reverse write from repoChanged.
-          restoredDrafts = await engine.runExclusive(() => drafts.restore({ destroyedVersions }));
+          restoredDrafts = await engine.runExclusive(async () => {
+            const result = await drafts.restore({ destroyedVersions });
+            // Asked before anything else runs: from here on the engine remembers that such a content was held.
+            for (const { plainRel, plainHash } of result.consumed) await engine.contentRecord(plainRel, plainHash);
+            return result;
+          });
         } catch (err) {
           if (engine.stopped()) throw err;
           this.deps.showWarning(DRAFTS_RESTORE_FAILED_MESSAGE);
         }
       }
 
-      disposables.push(this.deps.watchWorkspace((rel) => engine.enqueueWorkspace(rel)));
+      // The restored files go out ahead of the rescan, which takes long on a large project. The user may go on with
+      // such a file meanwhile; once its restored content was recorded, that is an edit like any other.
+      const consumed = restoredDrafts?.consumed ?? [];
+      for (const { plainRel } of consumed) engine.enqueueWorkspace(plainRel);
+      const recorded = await draftsRecorded(engine, consumed, ['recorded']);
+
+      feeds.push(this.deps.watchWorkspace((rel) => engine.enqueueWorkspace(rel)));
       // Catches changes made while the initial load and the restores ran.
       await engine.fullRescan();
+
+      // Now a draft goes if its content is in the repo or the vault, or if neither takes such a file (it would come back
+      // at every start). One whose write failed stays: the workspace is lost with the container.
+      const spent = new Set([...recorded, ...(await draftsRecorded(engine, consumed, ['recorded', 'never']))]);
+      for (const { names } of spent) if (!engine.stopped()) await drafts?.remove(names);
+      const held = new HeldDrafts(consumed.filter((draft) => !spent.has(draft)));
+      this.held = held;
 
       const notices = restoreNotices(restoredDrafts, ignored);
       for (const message of notices.info) this.deps.showInfo(message);
       for (const message of notices.warnings) this.deps.showWarning(message);
 
+      // A rescan also sends what failed before. A kept draft goes once that has worked: if the user then went back to the
+      // text it was made on, the next start would put it into the file again.
+      const rescanOnce = async () => {
+        await engine.fullRescan();
+        for (const { plainRel, names } of await draftsRecorded(engine, held.all(), ['recorded', 'never'])) {
+          // Once the engine has stopped, the end step counts on what is held.
+          if (engine.stopped()) return;
+          held.delete(plainRel);
+          await drafts?.remove(names);
+        }
+      };
+      // One at a time: a rescan ends once the queue is empty, which it never is if others queue up behind it.
+      let rescanning = false;
+      const rescan = async () => {
+        if (rescanning) return;
+        rescanning = true;
+        await rescanOnce().finally(() => (rescanning = false));
+      };
+
       this.deadline = new PingDeadline(this.now);
       this.timers.push(
-        unref(setInterval(() => void engine.fullRescan(), this.deps.rescanIntervalMs ?? RESCAN_INTERVAL_MS)),
+        unref(setInterval(() => void rescan(), this.deps.rescanIntervalMs ?? RESCAN_INTERVAL_MS)),
         unref(
           setInterval(() => {
             if (this.deadline?.check()) void this.lock();
@@ -1083,7 +1259,7 @@ export class WorkspaceController {
         pendingVersions: engine.pendingVersions(),
         issues: reporter.count,
         drafts: {
-          restored: restoredDrafts?.inPlace.length ?? 0,
+          restored: (restoredDrafts?.inPlace.length ?? 0) + (restoredDrafts?.savedInPlace.length ?? 0),
           copies: restoredDrafts?.copies.length ?? 0,
           kept: restoredDrafts?.kept ?? 0,
           discarded: restoredDrafts?.discarded ?? 0,
@@ -1092,9 +1268,49 @@ export class WorkspaceController {
       };
     } catch (err) {
       if (session === undefined) keys.dispose();
-      else await this.stopSession().catch(() => {});
+      else await this.stopSession({ host: true, editors: () => [] }).catch(() => {});
       throw err;
     }
+  }
+
+  /**
+   * The same end as `WS.stop`, also where the window delays that command (session-end design 5.4). The name reaches no
+   * message: whatever knows it can end the session.
+   */
+  private watchEndSignal(session: Session, path: string): void {
+    const look = this.deps.lstat ?? lstat;
+    /** When the last look that found nothing began: the signal is younger, and the UI extension has waited no longer. */
+    let absentAt = -Infinity;
+    let looking = false;
+    const check = async (): Promise<void> => {
+      if (looking) return;
+      looking = true;
+      const began = performance.now();
+      try {
+        await look(path);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') absentAt = began;
+        return;
+      } finally {
+        looking = false;
+      }
+      clearInterval(timer);
+      const seenAt = performance.now();
+      const lateMs = Math.min(seenAt - absentAt, END_SIGNAL_LATE_MAX_MS);
+      await this.serial(async () => {
+        // Ended meanwhile, or even the next one: this signal was not for it.
+        if (this.session !== session) return;
+        // What it has just waited for, such as the rest of the start, counts as in `end`.
+        const elapsedMs = lateMs + performance.now() - seenAt;
+        this.ended = await this.stopSession({ host: true, editors: () => this.deps.editorDrafts(), elapsedMs });
+      }).catch(() => {
+        // As in `lock`: the keys are gone either way.
+      });
+    };
+    const timer = unref(setInterval(() => void check(), this.deps.endSignalCheckMs ?? END_SIGNAL_CHECK_MS));
+    this.timers.push(timer);
+    void check();
   }
 
   /** `ignoredVault.exclude` from schrodinger.yml; on any failure one warning (no content) and none. */
@@ -1108,9 +1324,12 @@ export class WorkspaceController {
     }
   }
 
-  private async stopSession(): Promise<void> {
+  /** Runs the end step of the session, if there is one. */
+  private async stopSession(how: Pick<EndStepDeps, 'host' | 'editors' | 'elapsedMs'>): Promise<StopResult | undefined> {
     for (const timer of this.timers.splice(0)) clearInterval(timer);
     this.deadline = undefined;
+    const { session, held } = this;
+    const drafts = session === this.readySession ? this.drafts : undefined;
     this.drafts = undefined;
     this.readySession = undefined;
     // Before the engine stops: no new state or read reaches the model, and its decrypted texts go now.
@@ -1129,20 +1348,29 @@ export class WorkspaceController {
     const features = this.featureCache;
     this.featureCache = undefined;
     features?.clear();
-    const session = this.session;
-    if (session === undefined) return;
+    if (session === undefined) return undefined;
     this.session = undefined;
     this.lastIssues = session.reporter.count;
-    await session.stop();
+    const disposeKeys = (): void => {
+      session.keys.dispose();
+      for (const feed of session.feeds) {
+        try {
+          feed.dispose();
+        } catch {
+          // Keep releasing the rest.
+        }
+      }
+    };
+    return endStep({ ...how, engine: session.engine, ...(drafts === undefined ? {} : { drafts }), held, disposeKeys });
   }
 
   private async lock(): Promise<void> {
     if (this.isLocked) return;
     this.isLocked = true;
     try {
-      await this.serial(() => this.stopSession());
+      await this.end({ host: false, editors: () => this.deps.editorDrafts() });
     } catch {
-      // Session.stop zeroes the keys even when the engine fails to stop.
+      // The end step zeroes the keys even when the engine fails to stop.
     }
     this.deps.showWarning(LOCKED_MESSAGE);
   }

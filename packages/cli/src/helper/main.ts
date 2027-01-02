@@ -5,6 +5,8 @@ import { HelperError, type HelperErrorCode } from './errors.js';
 import { InputReader, REPORTS_NAME, zeroFrameKeys, type BuildFrame, type Frame, type TestFrame, type UnsealFrame } from './frame.js';
 import { collectReports, writeReports } from './reports.js';
 import { sealTo } from './seal.js';
+import { startFolder } from './start-folder.js';
+import { isTmpfs } from './tmpfs.js';
 import { decryptTree, type SourceRecord } from './tree.js';
 import { unsealTo } from './unseal.js';
 
@@ -24,10 +26,14 @@ export interface HelperIO {
   stdin: NodeJS.ReadableStream;
   stdout: NodeJS.WritableStream;
   paths: { cipher: string; work: string; sealed: string; bundleDir: string; app: string; reports: string };
-  /** Test seams: the tree's file read, the wait for the frame, and a wait before each report is written. */
+  /**
+   * Test seams: the tree's file read, the wait for the frame, a wait before each report is written, and the
+   * check for tmpfs. entry.ts passes none, so nothing a container is started with replaces one.
+   */
   readFile?: (path: string) => Promise<Buffer>;
   frameDeadlineMs?: number;
   beforeReportWrite?: () => Promise<void>;
+  isTmpfs?: (path: string) => Promise<boolean>;
 }
 
 function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
@@ -80,7 +86,8 @@ async function untilCleanedUp<T>(promise: Promise<T>, signal: AbortSignal, grace
  * The helper's whole life: read the key frame, decrypt or unseal, report one-line JSON events, and
  * exit. `abort`, the end of stdin, and a missed ping deadline stop it in every phase, because a
  * helper left running would hold the tmpfs volume and keep the plaintext alive (design 5.5).
- * Returns the exit code. Events carry counts, codes and the bundle name, never a path or a message.
+ * Returns the exit code. Events carry counts, codes and the bundle name, never a path or a message; the
+ * `ready` of an unseal also the run section and what the bundle says about its making.
  * In test mode the helper exits right after `exported`, so an `abort` after it removes nothing.
  */
 export async function runHelper(io: HelperIO): Promise<number> {
@@ -161,6 +168,10 @@ export async function runHelper(io: HelperIO): Promise<number> {
   };
   try {
     const f = await until(frameArrived.promise, signal);
+    // Everything below is written to this folder in plaintext. The CLI mounts a tmpfs volume there; the helper
+    // looks for itself before the first byte.
+    const plain = f.mode === 'unseal' ? io.paths.app : io.paths.work;
+    if (!(await until((io.isTmpfs ?? isTmpfs)(plain), signal))) throw new HelperError('NOT_TMPFS');
     if (f.mode === 'build') await build(f, io, signal, emit, markReady, sealAsked.promise);
     else if (f.mode === 'unseal') await unseal(f, io, signal, emit, markReady, releaseAsked.promise);
     else await runTest(f, io, signal, emit, markReady, exportAsked.promise);
@@ -216,8 +227,11 @@ async function build(
     markReady();
 
     const buildImage = await until(sealAsked, signal);
+    const root = await until(startFolder(io.paths.work, f.seal.dir), signal);
+    // No folder, so not even the first pattern matches.
+    if (root === undefined) throw new HelperError('NO_MATCH', { pattern: 0 });
     const sealing = sealTo({
-      root: f.seal.dir === '' ? srcRoot : join(srcRoot, ...f.seal.dir.split('/')),
+      root,
       patterns: f.seal.artifacts,
       outDir: io.paths.sealed,
       outputName: f.seal.outputName,
@@ -327,7 +341,10 @@ async function unseal(
   });
   const result = await untilCleanedUp(unsealing, signal, CLEANUP_GRACE_MS);
   for (const k of f.artifactKeys) zeroize(k.key);
-  emit({ event: 'ready', files: result.files, bytes: result.bytes, run: result.manifest.run });
+  const { createdAt, source, run } = result.manifest;
+  // For the screen only (design 5.5). Not the target's name.
+  const bundle = { createdAt, commit: source.commit, dirty: source.dirty, keyVersion: result.keyVersion };
+  emit({ event: 'ready', files: result.files, bytes: result.bytes, run, bundle });
   markReady();
   // The helper holds the app volume until the app container has mounted it: the content of a tmpfs
   // volume is gone once no container mounts it (spike S1).

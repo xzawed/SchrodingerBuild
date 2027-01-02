@@ -30,6 +30,22 @@ export class PromptCancelled extends Error {
   }
 }
 
+/** The input ended before a question was answered: a pipe with too few lines, or Ctrl+D. */
+export class InputEnded extends Error {
+  constructor() {
+    super('input ended');
+    this.name = 'InputEnded';
+  }
+}
+
+/** The answer to the OTP question is not six digits. The server would refuse it with a code that does not say so. */
+export class OtpFormatError extends Error {
+  constructor() {
+    super('not six digits');
+    this.name = 'OtpFormatError';
+  }
+}
+
 /** Refresh when the access token has this little left. */
 const REFRESH_MARGIN_MS = 60_000;
 
@@ -71,8 +87,10 @@ export class CliSession {
     };
     const email = (await ask(prompter.line('Email: ', signal))).trim();
     const password = await ask(prompter.secret('Password: ', signal));
-    const otp = (await ask(prompter.line('OTP code: ', signal))).trim();
+    // Many authenticator apps show the code in two groups.
+    const otp = (await ask(prompter.line('OTP code: ', signal))).replace(/\s+/g, '');
     signal?.throwIfAborted();
+    if (!/^\d{6}$/.test(otp)) throw new OtpFormatError();
     return new CliSession(client, await client.login(email, password, otp), now);
   }
 
@@ -207,7 +225,7 @@ function pipePrompter(input: NodeJS.ReadStream, output: NodeJS.WritableStream): 
         const rest = buffered;
         buffered = '';
         if (rest !== '') waiting.shift()!.resolve(rest);
-        else waiting.shift()!.reject(new Error('input ended'));
+        else waiting.shift()!.reject(new InputEnded());
       } else if (buffered.length > MAX_LINE_CHARS) {
         buffered = '';
         ended = true;
@@ -302,7 +320,7 @@ function ttyPrompter(input: NodeJS.ReadStream, output: NodeJS.WriteStream): Prom
         rl.once('SIGINT', () => stop(new PromptCancelled()));
         // Ctrl+D on an empty line (or stdin ending) closes readline without calling the question back;
         // without this the login would wait for an answer that never comes. Same error as secret().
-        rl.once('close', () => stop(new Error('input ended')));
+        rl.once('close', () => stop(new InputEnded()));
         rl.question(prompt, (answer) => {
           if (settled) return;
           settled = true;
@@ -340,7 +358,7 @@ function ttyPrompter(input: NodeJS.ReadStream, output: NodeJS.WriteStream): Prom
             if (ch === '\r' || ch === '\n') return finish();
             if (ch === '\u0003') return finish(new PromptCancelled());
             if (ch === '\u007f' || ch === '\b') value = Array.from(value).slice(0, -1).join('');
-            else if (ch === '\u0004' && value === '') return finish(new Error('input ended'));
+            else if (ch === '\u0004' && value === '') return finish(new InputEnded());
             else if (ch >= ' ') value += ch;
           }
         };

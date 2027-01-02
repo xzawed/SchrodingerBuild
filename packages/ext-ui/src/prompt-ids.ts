@@ -6,7 +6,7 @@ export type InputId = (typeof INPUT_IDS)[number];
 /** Answered from the accounts file only; never logged, never accepted from a queue. */
 export const SECRET_INPUT_IDS: readonly InputId[] = ['email', 'password', 'otp'];
 
-export const PICK_IDS = ['devImage'] as const;
+export const PICK_IDS = ['devImage', 'endWritingChoice'] as const;
 export type PickId = (typeof PICK_IDS)[number];
 
 /** Folder dialogs; the answer is an absolute host path, never logged. */
@@ -22,16 +22,23 @@ export const MESSAGE_IDS = [
   'endNotice.workspace_lost',
   'endNotice.port_exposed',
   'endNotice.host_forwarding',
+  'endNotice.forwarding_unchecked',
   'leftoverContainer',
   'containerInUse',
   'stopLiveConfirm',
   'cleanupDone',
   'cleanupFailed',
+  'sessionEndedAlone',
   'detectNotice',
+  'workspaceTrustOff',
+  'workspaceTrustWriteFailed',
+  'cloneFolderTrusted',
+  'cloneEditorConfig',
   'noLocalFolder',
   'projectMismatch',
   'gitConfigWriteFailed',
   'connected',
+  'serverConfirm',
   'tokenCheckFailed',
   'loginFailed',
   'notProtected',
@@ -41,6 +48,7 @@ export const MESSAGE_IDS = [
   'gitConfigReadFailed',
   'cloneIdInUse',
   'cloneInUse',
+  'startInProgress',
   'unsupportedRepoPath',
   'unsupportedDataPath',
   'projectConfigInvalid',
@@ -79,10 +87,13 @@ export const MESSAGE_IDS = [
   'mavenProxySettingsFailed',
   'noSessionToLogout',
   'loggedOut',
+  'sessionNotEnded',
   'notEditing',
   'containerSetupFailed',
   'workspaceInstallFailed',
   'languageExtensionFailed',
+  'csharpDownloading',
+  'csharpDownloadFailed',
   'untitledClosed',
   'untitledBackup',
   'notHere',
@@ -96,6 +107,7 @@ export const MESSAGE_IDS = [
   'rekeyIncomplete',
   'rekeyDone',
   'rekeyFailed',
+  'rekeyCut',
   'importNotConnected',
   'importRepoNotEmpty',
   'importSourceInvalid',
@@ -104,11 +116,16 @@ export const MESSAGE_IDS = [
   'importNotEmpty',
   'importTooLarge',
   'importFailed',
+  'importCut',
+  // Session-end design 5.2: a stop that first writes what is left.
+  'endWriting',
+  'endWritingStuck',
   'gitMarkResolved',
   'gitMarkResolveFailed',
   'gitCommitted',
   'gitCommitFailed',
   'gitStageIncomplete',
+  'gitWriteStillRunning',
   // M13 design 5.9: every stop of a start with dev.target, each with the open-without-target button.
   'devTargetConfigInvalid',
   'devTargetNeedsLanguage',
@@ -125,9 +142,15 @@ export type MessageId = (typeof MESSAGE_IDS)[number];
 /** Button labels of the notifications that have buttons, keyed by a stable choice id. */
 export const BUTTONS = {
   detectNotice: { start: '편집 시작', later: '나중에' },
+  workspaceTrustOff: { enable: '켜기', later: '나중에', never: '다시 묻지 않기' },
+  cloneFolderTrusted: { manage: '신뢰 관리 열기' },
+  cloneEditorConfig: { confirm: '확인함' },
   leftoverContainer: { reconnect: '다시 연결', cleanup: '정리' },
   stopLiveConfirm: { stop: '끝내기' },
+  endWriting: { now: '지금 끝내기', keep: '편집 계속' },
+  endWritingStuck: { now: '지금 끝내기', keep: '편집 계속' },
   connected: { start: '편집 시작' },
+  serverConfirm: { proceed: '계속' },
   notProtected: { connect: '연결' },
   rekeyConfirm: { proceed: '진행' },
   importConfirm: { import: '가져오기' },

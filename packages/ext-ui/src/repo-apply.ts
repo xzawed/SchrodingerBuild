@@ -11,6 +11,7 @@ import {
   isWellFormedOp,
   parseRepoApplyArgs,
 } from '@sbuild/ext-protocol';
+import { TEMP_PREFIX } from './clone-check.js';
 
 /*
  * The host side of `sbuild.ui.repo.apply` (M7 design 5.4): the container writes ciphertext to the outbox and the host
@@ -47,7 +48,6 @@ const nodeFs: RepoApplyFs = {
   readdir: fsp.readdir,
 };
 
-const TEMP_PREFIX = '.sbtmp-';
 /** Header and tag: the shortest ciphertext the format allows. */
 const MIN_ENTRY_BYTES = HEADER_LENGTH + TAG_LENGTH;
 const COPY_BUFFER_BYTES = 1024 * 1024;
@@ -92,6 +92,12 @@ function countLine(results: readonly RepoOpResult[]): string | undefined {
 }
 
 /**
+ * A call this slow gets a log line of its own. The container gives a call up after 30 s and then writes again, which
+ * nothing here shows: what a slow disk or a scanner does to the clone's folder is seen in these times.
+ */
+export const SLOW_APPLY_MS = 5_000;
+
+/**
  * Applies one session's calls, one at a time and in the order they came; the ops of a call in order, each on its own
  * (an op that is not `ok` does not stop the next). `close` ends the session's writing (design 5.6).
  */
@@ -99,19 +105,21 @@ export class RepoApplier {
   private readonly fs: RepoApplyFs;
   private readonly log: (line: string) => void;
   private readonly renameRetryMs: readonly number[];
+  private readonly now: () => number;
   private chain: Promise<unknown> = Promise.resolve();
   /** Set by `close`: a call that comes after it answers `no-session` for every op. */
   private closed = false;
-  /** Set once `close` stopped waiting: no op starts and nothing is renamed into the clone. */
+  /** Set once `close` stopped waiting: no op starts, a copy stops, and nothing is renamed into the clone. */
   private cleaning = false;
 
   constructor(
     private readonly session: RepoApplySession,
-    opts: { log?(line: string): void; fs?: RepoApplyFs; renameRetryMs?: readonly number[] } = {},
+    opts: { log?(line: string): void; fs?: RepoApplyFs; renameRetryMs?: readonly number[]; now?: () => number } = {},
   ) {
     this.fs = opts.fs ?? nodeFs;
     this.log = opts.log ?? (() => undefined);
     this.renameRetryMs = opts.renameRetryMs ?? RENAME_RETRY_MS;
+    this.now = opts.now ?? (() => performance.now());
   }
 
   /** Never throws. */
@@ -122,14 +130,22 @@ export class RepoApplier {
       return Promise.resolve({ invalid: true });
     }
     if (this.closed) return Promise.resolve(this.answer(args.ops.map(() => ({ kind: 'no-session' }))));
-    const run = this.chain.then(() => this.run(args.ops));
+    const came = this.now();
+    const run = this.chain.then(async () => {
+      const result = await this.run(args.ops);
+      // From when the call came: the container's limit runs while it waits for the calls before it, too.
+      const ms = Math.round(this.now() - came);
+      if (ms >= SLOW_APPLY_MS) this.log(`repo apply: slow: ops=${args.ops.length} ms=${ms}`);
+      return result;
+    });
     this.chain = run.catch(() => undefined);
     return run;
   }
 
   /**
    * Takes no new call, waits up to `waitMs` for the calls already taken (all their ops), then marks the start of the
-   * cleanup: an op that has not started answers `no-session`, and a `put` past its copy renames nothing.
+   * cleanup: an op that has not started answers `no-session`, a `put` stops its copy at the next buffer, and one past
+   * its copy renames nothing.
    */
   async close(waitMs: number): Promise<void> {
     this.closed = true;
@@ -318,14 +334,20 @@ export class RepoApplier {
     }
   }
 
+  /**
+   * Copies at most `size` bytes, the size that was checked: the container can still write the entry, and one that has
+   * more by now ends the put. Between two buffers it also ends once `close` stopped waiting.
+   */
   private async copy(source: fsp.FileHandle, temp: string, size: number): Promise<number> {
     const out = await this.fs.open(temp, 'wx');
     try {
       const buffer = Buffer.alloc(Math.min(COPY_BUFFER_BYTES, Math.max(size, 1)));
       let position = 0;
       for (;;) {
+        if (this.cleaning) throw new Answer({ kind: 'no-session' });
         const { bytesRead } = await source.read(buffer, 0, buffer.length, position);
         if (bytesRead === 0) break;
+        if (position + bytesRead > size) throw new Answer({ kind: 'failed' });
         await out.write(buffer, 0, bytesRead, position);
         position += bytesRead;
       }

@@ -138,6 +138,7 @@ const FS_METHODS = [
   'readFile',
   'writeFile',
   'rename',
+  'link',
   'unlink',
   'mkdir',
   'rmdir',
@@ -184,6 +185,16 @@ export function faultyFs(faults: Fault[] = []) {
     };
   }
   return { fs: fs as unknown as SyncFs, calls, held, release: () => release() };
+}
+
+/** nodeFs that records, for every `writeFile`, the folder written to and whether it asked for a flush. */
+export function flushLogFs() {
+  const writes: Array<{ dir: string; flush: boolean }> = [];
+  const writeFile = async (path: string, data: Buffer, options?: { flag?: string; flush?: boolean }) => {
+    writes.push({ dir: dirname(path), flush: options?.flush === true });
+    return nodeFs.writeFile(path, data, options);
+  };
+  return { fs: { ...nodeFs, writeFile: writeFile as SyncFs['writeFile'] }, writes };
 }
 
 /**
@@ -242,15 +253,16 @@ export function readOnlyRepoFs(repoRoot: string): SyncFs {
     const rel = relative(repoRoot, p);
     return rel === '' || (!rel.startsWith('..') && !rel.startsWith(sep) && !/^[A-Za-z]:/.test(rel));
   };
-  const deny = <K extends 'writeFile' | 'rename' | 'unlink' | 'mkdir' | 'rmdir'>(method: K): SyncFs[K] =>
+  const deny = <K extends 'writeFile' | 'rename' | 'link' | 'unlink' | 'mkdir' | 'rmdir'>(method: K): SyncFs[K] =>
     (async (...args: unknown[]) => {
-      if (args.slice(0, method === 'rename' ? 2 : 1).some(under)) throw erofs(method);
+      if (args.slice(0, method === 'rename' || method === 'link' ? 2 : 1).some(under)) throw erofs(method);
       return (nodeFs[method] as (...a: unknown[]) => Promise<unknown>)(...args);
     }) as SyncFs[K];
   return {
     ...nodeFs,
     writeFile: deny('writeFile'),
     rename: deny('rename'),
+    link: deny('link'),
     unlink: deny('unlink'),
     mkdir: deny('mkdir'),
     rmdir: deny('rmdir'),

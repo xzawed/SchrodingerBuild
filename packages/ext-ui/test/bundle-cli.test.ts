@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { LANG_VSIX_IN_CONTAINER, runServerCliSteps, serverCliSteps, type CliStep } from '../src/bundle-cli.js';
+import { LANG_VSIX_IN_CONTAINER, WORKSPACE_CLI_TIMEOUT_MS, WORKSPACE_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps, workspaceCliArgs, workspaceCopyScript, type CliStep } from '../src/bundle-cli.js';
+import { ALIVE_TIMEOUT_SEC } from '../src/container.js';
 import { languageBundle } from '../src/extension-bundles.js';
 
 // M5-B4 Task 2: VS Code installs a language bundle with the editor server CLI, VSIX items from a file it copies into
@@ -28,6 +29,16 @@ test('a VSIX item is copied to /tmp then installed from the file with --force', 
   ]);
 });
 
+test('the workspace extension installs under timeout, well before the watch would end the container', () => {
+  expect(workspaceCliArgs(DIR, '/tmp/x.vsix')).toEqual(['timeout', '115', `${DIR}/bin/code-server`, '--install-extension', '/tmp/x.vsix', '--force']);
+  // A copy that outlived docker exec's limit would write into the file the next try copies.
+  expect(workspaceCopyScript('/tmp/x.vsix')).toBe('timeout 55 cat > /tmp/x.vsix');
+  expect(WORKSPACE_COPY_TIMEOUT_MS).toBe(60_000);
+  // The setup refreshes the alive file while it installs, so the install's own limits must end a hung one: together with
+  // the copy and the look for the server (60 s, docker.ts, execScript), still inside the watch's limit.
+  expect(WORKSPACE_COPY_TIMEOUT_MS + 60_000 + WORKSPACE_CLI_TIMEOUT_MS).toBeLessThan(ALIVE_TIMEOUT_SEC * 1000);
+});
+
 test('keeps the bundle order', () => {
   // The .NET runtime extension first: the fork depends on it (M5-B4 plan).
   const steps = serverCliSteps(languageBundle('csharp', 'code', 'amd64').items, DIR);
@@ -39,7 +50,7 @@ test('keeps the bundle order', () => {
 });
 
 /** Runs the steps against made-up results; records what ran. The session ends right after the call `endOn`. */
-async function run(steps: CliStep[], results: { copy?: Record<string, boolean>; install?: Record<string, boolean> }, endOn?: string) {
+async function run(steps: CliStep[], results: { copy?: Record<string, boolean | 'told'>; install?: Record<string, boolean> }, endOn?: string) {
   const calls: string[] = [];
   let ended = false;
   const counts = await runServerCliSteps(
@@ -69,7 +80,7 @@ const STEPS = serverCliSteps(languageBundle('csharp', 'code', 'amd64').items, DI
 test('a failed copy or install counts one failure and moves on', async () => {
   // Review Focus 2: an 82 MB copy that fails skips that install, removes the partial file and goes on to the next item.
   const copyFailed = await run(STEPS, { copy: { 'muhammad-sammy.csharp': false } });
-  expect(copyFailed.counts).toEqual({ installed: 2, failed: 1 });
+  expect(copyFailed.counts).toEqual({ installed: 2, failed: 1, told: 0 });
   expect(copyFailed.calls).toEqual([
     'install ms-dotnettools.vscode-dotnet-runtime',
     'copy muhammad-sammy.csharp',
@@ -77,7 +88,7 @@ test('a failed copy or install counts one failure and moves on', async () => {
     'install nifty.nifty-dotnet',
   ]);
   const installFailed = await run(STEPS, { install: { 'muhammad-sammy.csharp': false, 'nifty.nifty-dotnet': false } });
-  expect(installFailed.counts).toEqual({ installed: 1, failed: 2 });
+  expect(installFailed.counts).toEqual({ installed: 1, failed: 2, told: 0 });
   expect(installFailed.calls).toEqual([
     'install ms-dotnettools.vscode-dotnet-runtime',
     'copy muhammad-sammy.csharp',
@@ -88,7 +99,21 @@ test('a failed copy or install counts one failure and moves on', async () => {
 });
 
 test('all installed counts every step', async () => {
-  expect((await run(STEPS, {})).counts).toEqual({ installed: 3, failed: 0 });
+  expect((await run(STEPS, {})).counts).toEqual({ installed: 3, failed: 0, told: 0 });
+});
+
+test('a download that failed is counted apart: the user was told why', async () => {
+  // C# download design 4.5: not also the notice of a failed install, unless another item failed.
+  const alone = await run(STEPS, { copy: { 'muhammad-sammy.csharp': 'told' } });
+  expect(alone.counts).toEqual({ installed: 2, failed: 0, told: 1 });
+  expect(alone.calls).toEqual([
+    'install ms-dotnettools.vscode-dotnet-runtime',
+    'copy muhammad-sammy.csharp',
+    'remove muhammad-sammy.csharp',
+    'install nifty.nifty-dotnet',
+  ]);
+  const both = await run(STEPS, { copy: { 'muhammad-sammy.csharp': 'told' }, install: { 'nifty.nifty-dotnet': false } });
+  expect(both.counts).toEqual({ installed: 1, failed: 1, told: 1 });
 });
 
 test('stops once the session ends, and still removes the copied file', async () => {

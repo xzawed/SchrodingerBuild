@@ -19,6 +19,7 @@ import {
   type ReadObjectsResult,
   type StageResult,
   type UnstageResult,
+  noticeText,
 } from '@sbuild/ext-protocol';
 import { SyncEngine } from '@sbuild/sync';
 import * as vscode from 'vscode';
@@ -30,6 +31,7 @@ import { HostRepoWriter, REPO_APPLY_TIMEOUT_MS, callHost } from './host-repo-wri
 import { GLOB_EXCLUDE, GLOB_TIMEOUT_MS, activateLate, activationEventsOf, isGlobPattern } from './late-activation.js';
 import { registerGitScm } from './git-scm.js';
 import { registerHistoryView } from './history-view.js';
+import { syncRecordDir } from './record-folder.js';
 import {
   CleanHashes,
   type DocSnapshot,
@@ -45,6 +47,8 @@ import {
   parseProjectId,
   readProjectConfigFile,
   scanAllVersions,
+  terminalProblems,
+  terminalWarning,
   workspaceRel,
 } from './session.js';
 
@@ -54,11 +58,11 @@ declare const __SBUILD_DEV__: boolean;
 let controller: WorkspaceController | undefined;
 
 function warn(message: string): void {
-  void vscode.window.showWarningMessage(message);
+  void vscode.window.showWarningMessage(noticeText(message));
 }
 
 function inform(message: string): void {
-  void vscode.window.showInformationMessage(message);
+  void vscode.window.showInformationMessage(noticeText(message));
 }
 
 /**
@@ -97,9 +101,10 @@ function trackCleanHashes(hashes: CleanHashes): vscode.Disposable {
   );
 }
 
-function dirtyFileDocs(): DocSnapshot[] {
+/** Untitled editors are in the window's list, which this extension host sees too (session-end spike S2). */
+function unsavedDocs(): DocSnapshot[] {
   return vscode.workspace.textDocuments
-    .filter((doc) => doc.uri.scheme === 'file' && doc.isDirty)
+    .filter((doc) => doc.isDirty || doc.isUntitled)
     .map((doc) => ({
       uri: doc.uri.toString(),
       scheme: doc.uri.scheme,
@@ -136,7 +141,7 @@ function watchWorkspace(onChange: (plainRel: string) => void): vscode.Disposable
  * The UI extension's M9 history commands and M4's `readObjects`, for the history model. They receive commit ids the
  * host issued, encrypted repo paths and blob ids only. A command that has not answered in 30 s counts as failed.
  */
-export function historyHost(): HistoryHost {
+function historyHost(): HistoryHost {
   return {
     refs: () => hostCall(() => vscode.commands.executeCommand<unknown>(UI_GIT_HISTORY.refs)),
     log: (args) => hostCall(() => vscode.commands.executeCommand<unknown>(UI_GIT_HISTORY.log, args)),
@@ -151,7 +156,8 @@ export function historyHost(): HistoryHost {
 
 /**
  * The UI extension's git commands. They receive object ids and encrypted repo paths only; the workspace file is
- * read here in the container. A command that has not answered in 30 s counts as failed.
+ * read here in the container. A command that has not answered in time counts as failed: 30 s for a read, 150 s for an
+ * index write. The host answers each sooner (`READ_DEADLINE_MS` and `WRITE_DEADLINE_MS` in `ext-ui`).
  */
 function gitHost(): GitHost {
   return {
@@ -161,9 +167,9 @@ function gitHost(): GitHost {
     },
     markResolved: (paths) => {
       const args: MarkResolvedArgs = { paths };
-      return hostCall(() => vscode.commands.executeCommand<MarkResolvedResult>(UI_GIT.markResolved, args));
+      return hostCall(() => vscode.commands.executeCommand<MarkResolvedResult>(UI_GIT.markResolved, args), GIT_WRITE_TIMEOUT_MS);
     },
-    // M11: encrypted path groups, the digest and the message. The host's git may take up to 120 s (design 5.3).
+    // M11: encrypted path groups, the digest and the message.
     stage: (groups) => {
       const args: PathGroupsArgs = { groups };
       return hostCall(() => vscode.commands.executeCommand<StageResult>(UI_GIT.stage, args), GIT_WRITE_TIMEOUT_MS);
@@ -217,6 +223,21 @@ function checkAutoSave(): void {
   if (problems.length > 0) warn(autoSaveWarning(problems));
 }
 
+let lastTerminalWarning = '';
+
+function checkTerminal(): void {
+  const terminal = vscode.workspace.getConfiguration('terminal.integrated');
+  const problems = terminalProblems({
+    enablePersistentSessions: terminal.get('enablePersistentSessions'),
+    persistentSessionReviveProcess: terminal.get('persistentSessionReviveProcess'),
+    shellIntegrationHistory: terminal.get('shellIntegration.history'),
+  });
+  const key = problems.join(',');
+  if (key === lastTerminalWarning) return;
+  lastTerminalWarning = key;
+  if (problems.length > 0) warn(terminalWarning(problems));
+}
+
 /**
  * Starts the extensions whose workspaceContains event the extension host checked while /workspace was still empty
  * (late-activation.ts). Runs after WS.start or import has filled the folder, until `running` turns false. Nothing is
@@ -258,8 +279,11 @@ export function activate(context: vscode.ExtensionContext): void {
   // Set once the source control exists; the model only changes after WS.start, which comes later.
   let gitChanged = (): void => {};
   let historyChanged = (): void => {};
+  let headMoved = (): void => {};
+  const hashes = new CleanHashes();
   const ctl = new WorkspaceController({
     createEngine: (opts) => new SyncEngine(opts),
+    recordRoot: syncRecordDir(),
     // M7: /repo is read-only here; the UI extension applies the engine's writes to the clone.
     createRepoWriter: () =>
       new HostRepoWriter({
@@ -268,6 +292,7 @@ export function activate(context: vscode.ExtensionContext): void {
         call: (args) => callHost(() => vscode.commands.executeCommand(UI_REPO.apply, args), REPO_APPLY_TIMEOUT_MS),
       }),
     watchWorkspace,
+    editorDrafts: () => draftInputs(unsavedDocs(), hashes),
     showWarning: warn,
     showInfo: inform,
     readProjectConfig: () => readProjectConfigFile(posix.join(WORKSPACE_ROOT, PROJECT_CONFIG_FILE)),
@@ -281,6 +306,7 @@ export function activate(context: vscode.ExtensionContext): void {
     () => ctl.git,
     () => ctl.history,
     () => ctl.writer,
+    () => headMoved(),
   );
   gitChanged = () => gitScm.changed();
   const historyView = registerHistoryView(() => ctl.history, gitScm);
@@ -288,9 +314,9 @@ export function activate(context: vscode.ExtensionContext): void {
     gitScm.historyChanged();
     historyView.changed();
   };
+  headMoved = () => historyView.headMoved();
   const version = String(context.extension.packageJSON.version);
   const sessionRunning = (): boolean => ctl.active && !ctl.locked;
-  const hashes = new CleanHashes();
 
   const guarded =
     <A extends unknown[], R>(fn: (...args: A) => R, carriesKeys = false) =>
@@ -319,6 +345,8 @@ export function activate(context: vscode.ExtensionContext): void {
         const result = await ctl.start(args);
         lastAutoSaveWarning = '';
         checkAutoSave();
+        lastTerminalWarning = '';
+        checkTerminal();
         void activateLateExtensions(context.extension.id, sessionRunning).catch(() => undefined);
         return result;
       }, true),
@@ -336,11 +364,8 @@ export function activate(context: vscode.ExtensionContext): void {
         ctl.repoChanged(args);
       }),
     ),
-    vscode.commands.registerCommand(
-      WS.saveDrafts,
-      guarded((args: unknown) => ctl.saveDrafts(draftInputs(dirtyFileDocs(), hashes, args))),
-    ),
     vscode.commands.registerCommand(WS.stop, guarded(() => ctl.stop())),
+    vscode.commands.registerCommand(WS.flush, guarded(() => ctl.flush())),
     vscode.commands.registerCommand(WS.rekey, guarded(() => ctl.rekey())),
     vscode.commands.registerCommand(
       WS.importCode,
@@ -353,7 +378,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       WS.gitState,
       guarded((args: unknown) => {
-        ctl.gitState(args);
+        // A state does not say where HEAD is, but one comes after it has moved.
+        if (ctl.gitState(args)) headMoved();
       }),
     ),
     vscode.commands.registerCommand(WS.gitSummary, guarded(() => ctl.gitSummary())),
@@ -367,6 +393,13 @@ export function activate(context: vscode.ExtensionContext): void {
       ) {
         checkAutoSave();
       }
+      if (
+        e.affectsConfiguration('terminal.integrated.enablePersistentSessions') ||
+        e.affectsConfiguration('terminal.integrated.persistentSessionReviveProcess') ||
+        e.affectsConfiguration('terminal.integrated.shellIntegration.history')
+      ) {
+        checkTerminal();
+      }
     }),
   );
 }
@@ -374,5 +407,5 @@ export function activate(context: vscode.ExtensionContext): void {
 export async function deactivate(): Promise<void> {
   const ctl = controller;
   controller = undefined;
-  await ctl?.stop();
+  await ctl?.close();
 }

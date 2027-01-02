@@ -22,6 +22,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { buildRecordsText, removeBuildRecords } from './build-history.mjs';
 import {
   byProject,
   commitRepo,
@@ -147,8 +148,6 @@ export const SECRET_ROUTES = [
   'POST /build-tokens/redeem',
   'GET /projects',
   'GET /projects/:id',
-  'GET /projects/:id/keys/active',
-  'GET /projects/:id/keys/:version',
   'POST /projects/:id/build-tokens',
   'POST /projects/:id/rekey-complete',
   'POST /projects/:id/edit-sessions',
@@ -657,13 +656,9 @@ async function cleanCommand() {
   for (const id of await projectContainers(projectId)) await docker('rm', '-f', id).catch(() => undefined);
   for (const v of lines(await docker('volume', 'ls', '-q', ...byProject(projectId)))) await docker('volume', 'rm', v).catch(() => undefined);
   for (const i of lines(await docker('image', 'ls', '-q', ...byProject(projectId)))) await docker('image', 'rm', '-f', i).catch(() => undefined);
-  // Only this project's BuildKit records: `--all` would take every other project's too.
-  for (const ref of lines(await docker('buildx', 'history', 'ls', '--format', '{{.Ref}}').catch(() => ''))) {
-    if (!(await docker('buildx', 'history', 'inspect', ref).catch(() => '')).includes(projectId)) continue;
-    await docker('buildx', 'history', 'rm', ref).catch(() => undefined);
-  }
+  const records = buildRecordsText(await removeBuildRecords(docker, (text) => text.includes(projectId)));
   await rm(WORK, { recursive: true, force: true });
-  say('removed the unit, the credential file, and the e2e project containers, volumes, images and build records');
+  say(`removed the unit, the credential file, and the e2e project containers, volumes, images and ${records}`);
 }
 
 async function main() {

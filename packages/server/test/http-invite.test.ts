@@ -341,6 +341,10 @@ describe('HTTP invite flow', () => {
     ]);
     const uses = await f.t.deps.pool.query(`SELECT user_id, detail FROM audit_log WHERE action = 'link.use'`);
     expect(uses.rows).toEqual([{ user_id: id, detail: { purpose: 'invite' } }]);
+    const from = await f.t.deps.pool.query(
+      `SELECT DISTINCT ip, client FROM audit_log WHERE action IN ('credential.change', 'link.verify', 'link.use')`,
+    );
+    expect(from.rows).toEqual([{ ip: '127.0.0.1', client: 'unknown' }]);
   });
 
   test('a wrong confirmation code keeps the step token without showing the QR again', async () => {

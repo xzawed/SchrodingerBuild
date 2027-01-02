@@ -3,7 +3,19 @@ import * as cp from 'node:child_process';
 import { join } from 'node:path';
 import { envImageTag } from '@sbuild/targets';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { buildOverlayImage, buildTargetEnvImage, dockerQuiet, overlayOnEnv, runProbe } from '../src/docker.js';
+import {
+  buildOverlayImage,
+  buildTargetEnvImage,
+  cloneContainerCount,
+  containerGone,
+  containerRunning,
+  dockerQuiet,
+  overlayOnEnv,
+  removeCloneContainers,
+  removeContainer,
+  removeFailedStart,
+  runProbe,
+} from '../src/docker.js';
 import { overlayTag, probeName } from '../src/target-image.js';
 
 // A fake docker: every call is recorded with its stdin, and a script decides its exit code and output. `execFile` is
@@ -12,6 +24,10 @@ vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return { ...actual, execFile: vi.fn(), spawn: vi.fn() };
 });
+
+// The lookup is not under test: these run on a PC without docker, too.
+const DOCKER = '/found/docker';
+vi.mock('@sbuild/host-tools', async (importOriginal) => ({ ...(await importOriginal<typeof import('@sbuild/host-tools')>()), programPath: () => DOCKER }));
 
 type Answer = { code: number; stdout?: string } | 'hang';
 interface Call {
@@ -44,7 +60,8 @@ function fakeStdin(call: Call, onEnd: () => void) {
 
 beforeEach(() => {
   calls = [];
-  vi.mocked(cp.execFile).mockImplementation(((_cmd: string, args: string[], options: Record<string, unknown>, cb: Function) => {
+  vi.mocked(cp.execFile).mockImplementation(((file: string, args: string[], options: Record<string, unknown>, cb: Function) => {
+    expect(file).toBe(DOCKER);
     const call: Call = { via: 'execFile', args, options };
     calls.push(call);
     const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
@@ -57,7 +74,8 @@ beforeEach(() => {
     });
     return child;
   }) as never);
-  vi.mocked(cp.spawn).mockImplementation(((_cmd: string, args: string[], options: Record<string, unknown>) => {
+  vi.mocked(cp.spawn).mockImplementation(((file: string, args: string[], options: Record<string, unknown>) => {
+    expect(file).toBe(DOCKER);
     const call: Call = { via: 'spawn', args, options };
     calls.push(call);
     const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
@@ -181,11 +199,86 @@ test('dockerQuiet keeps the time limit and reads no output', async () => {
   script = () => ({ code: 3 });
   expect(await dockerQuiet(['version'], { timeoutMs: 1234 })).toBe(3);
   expect(calls[0]!.options).toMatchObject({ stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
-  // The limit is dockerQuiet's own timer, which ends the whole process tree (docker-quiet.test.ts), not spawn's.
+  // The limit is dockerQuiet's own timer, which ends the whole process tree (host-tools' process-tree.test.ts), not spawn's.
   expect(calls[0]!.options).not.toHaveProperty('timeout');
   expect(calls[0]!.options).not.toHaveProperty('signal');
   script = () => 'hang';
   expect(await dockerQuiet(['version'], { timeoutMs: 20 })).toBe(-1);
+});
+
+test('whether a container is gone is asked within the limit given, and docker without an answer says neither', async () => {
+  script = () => ({ code: 0, stdout: '' });
+  expect(await containerGone('c1', 1234)).toBe(true);
+  expect(calls[0]!.args).toEqual(['ps', '-a', '-q', '--filter', 'name=^/c1$']);
+  expect(calls[0]!.options.timeout).toBe(1234);
+  script = () => ({ code: 0, stdout: '0123456789ab\n' });
+  expect(await containerGone('c1', 1234)).toBe(false);
+  for (const answer of [{ code: 1 }, 'hang'] as const) {
+    script = () => answer;
+    expect(await containerGone('c1', 1234)).toBeUndefined();
+  }
+});
+
+// M3-B design 5.12: a clone is trusted only when docker itself said that no container of it is left.
+test('the containers of a clone are removed together, and none is left only when docker says so afterwards', async () => {
+  const list = ['ps', '-aq', '--filter', `label=io.sbuild.clone=${CLONE}`];
+  const run = async (before: Answer, rm: Answer, after: Answer) => {
+    calls = [];
+    let listed = 0;
+    script = (args) => (is(args, 'ps') ? (listed++ === 0 ? before : after) : rm);
+    return { result: await removeCloneContainers(CLONE), args: calls.map((c) => c.args) };
+  };
+  const done: Answer = { code: 0 };
+  const two: Answer = { code: 0, stdout: 'aaaaaaaaaaaa\nbbbbbbbbbbbb\n' };
+
+  expect(await run(two, done, done)).toEqual({
+    result: { removed: 2, gone: true },
+    args: [list, ['rm', '-f', 'aaaaaaaaaaaa', 'bbbbbbbbbbbb'], list],
+  });
+  expect(await run(done, done, done)).toEqual({ result: { removed: 0, gone: true }, args: [list] });
+  // What the removal itself says does not count: only the list after it.
+  expect((await run(two, { code: 1 }, done)).result).toEqual({ removed: 2, gone: true });
+  expect((await run(two, done, { code: 0, stdout: 'bbbbbbbbbbbb\n' })).result).toEqual({ removed: 2, gone: false });
+  for (const silent of [{ code: 1 }, 'hang'] as const) {
+    expect((await run(two, done, silent)).result).toEqual({ removed: 2, gone: false });
+    expect(await run(silent, done, done)).toEqual({ result: { removed: 0, gone: false }, args: [list] });
+  }
+});
+
+test('the containers of a clone are counted, running or not, and docker without an answer gives no count', async () => {
+  script = () => ({ code: 0, stdout: 'aaaaaaaaaaaa\nbbbbbbbbbbbb\n' });
+  expect(await cloneContainerCount(CLONE)).toBe(2);
+  expect(calls[0]!.args).toEqual(['ps', '-aq', '--filter', `label=io.sbuild.clone=${CLONE}`]);
+  script = () => ({ code: 0, stdout: '' });
+  expect(await cloneContainerCount(CLONE)).toBe(0);
+  for (const answer of [{ code: 1 }, 'hang'] as const) {
+    script = () => answer;
+    expect(await cloneContainerCount(CLONE)).toBeUndefined();
+  }
+});
+
+test('only a running container of this product with exactly the name counts as running', async () => {
+  script = () => ({ code: 0, stdout: 'aaaaaaaaaaaa\n' });
+  expect(await containerRunning('c1')).toBe(true);
+  expect(calls[0]!.args).toEqual(['ps', '-q', '--filter', 'name=^/c1$', '--filter', 'label=io.sbuild=1', '--filter', 'status=running']);
+  script = () => ({ code: 0, stdout: '\n' });
+  expect(await containerRunning('c1')).toBe(false);
+  for (const answer of [{ code: 1 }, 'hang'] as const) {
+    script = () => answer;
+    expect(await containerRunning('c1')).toBeUndefined();
+  }
+});
+
+test('a container is removed by name within the limit given, and only exit code 0 says that it was', async () => {
+  script = () => ({ code: 0 });
+  expect(await removeContainer('c1', 1234)).toBe(true);
+  expect(calls[0]!.args).toEqual(['rm', '-f', 'c1']);
+  expect(calls[0]!.options.timeout).toBe(1234);
+  for (const answer of [{ code: 1 }, 'hang'] as const) {
+    script = () => answer;
+    expect(await removeContainer('c1')).toBe(false);
+  }
+  expect(calls.every((c) => Number(c.options.timeout) > 0)).toBe(true);
 });
 
 function overlayScript(opts: { tag?: number; build?: Answer; layers?: [string[], string[]] }) {
@@ -361,4 +454,24 @@ test('a probe past its limit is removed by name even when docker exits with a co
     vi.useRealTimers();
   }
 
+});
+
+test('a failed start removes only the container with its own start label, never one of the same name', async () => {
+  const start = 'fedcba98-7654-4321-8fed-cba987654321';
+  script = (args) => (args[0] === 'ps' ? { code: 0, stdout: 'aaaa\n' } : { code: 0 });
+  expect(await removeFailedStart(start)).toBe('removed');
+  expect(calls.map((c) => c.args)).toEqual([
+    ['ps', '-aq', '--filter', `label=io.sbuild.start=${start}`],
+    ['rm', '-f', 'aaaa'],
+  ]);
+
+  calls = [];
+  script = () => ({ code: 0, stdout: '' });
+  expect(await removeFailedStart(start)).toBe('none');
+  expect(calls.map((c) => c.args[0])).toEqual(['ps']);
+
+  for (const failing of ['ps', 'rm']) {
+    script = (args) => (args[0] === failing ? { code: 1 } : { code: 0, stdout: 'aaaa\n' });
+    expect(await removeFailedStart(start), failing).toBe('failed');
+  }
 });

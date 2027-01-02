@@ -1,6 +1,6 @@
 {
   "name": "@sbuild/cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -11,7 +11,8 @@
     "dist/sbuild.mjs",
     "dist/helper",
     "dist/guard",
-    "dist/seccomp.json"
+    "dist/seccomp.json",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "publishConfig": {
     "executableFiles": [
@@ -33,6 +34,7 @@
     "@sbuild/crypto": "workspace:*",
     "@sbuild/edit-client": "workspace:*",
     "@sbuild/ext-protocol": "workspace:*",
+    "@sbuild/host-tools": "workspace:*",
     "@sbuild/targets": "workspace:*",
     "@types/node": "^22.20.5",
     "esbuild": "^0.28.2",

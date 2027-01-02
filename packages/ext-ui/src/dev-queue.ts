@@ -9,13 +9,15 @@ import {
   type HistorySummary,
   type PingResult,
   isBuiltinDevImage,
+  isEncryptedName,
   parseRepoApplyResult,
 } from '@sbuild/ext-protocol';
+import { isWriteOutChoice } from './dev-end.js';
 import { DEV_TARGET_STOP_IDS, type StopTextId } from './dev-target-notices.js';
 import { withoutGitPointers } from './host-git.js';
-import { isEndSessionReason } from './notices.js';
 import { BUTTONS, INPUT_IDS, MESSAGE_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId, type MessageId } from './prompt-ids.js';
-import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from './state-keys.js';
+import { activeKey, detectNoticeKey, installAttemptsKey, noticeCountsKey, noticeKey } from './state-keys.js';
+import type { WriteOutChoice } from './write-out.js';
 
 // ---- globalState / SecretStorage keys of the harness (never secrets, except the documented canary) ----
 
@@ -45,7 +47,6 @@ export interface Position {
   character: number;
 }
 export type Condition =
-  | { kind: 'remoteName'; equals: WindowKind }
   | { kind: 'stateCount'; family: StateFamily; count: number }
   | { kind: 'wsEngineRunning' }
   | { kind: 'command'; id: string }
@@ -124,7 +125,6 @@ export const HOST_GIT_COMMANDS = [
   'worktree',
   'restore',
 ] as const;
-export type HostGitCommand = (typeof HOST_GIT_COMMANDS)[number];
 /**
  * The counts of `WS.gitSummary` a `gitSummary` step can expect; `quickDiffServed` is a lower bound. M10: `renamed` (pairs
  * in the list) and `pairNotices` (rename-pair notices shown this session: the harness cannot see notifications). M11:
@@ -374,7 +374,7 @@ const MERGE_ACTIONS = [
   'not-applicable',
   'failed',
 ] as const;
-const RESOLVE_ERRORS = ['no-session', 'busy', 'failed'] as const;
+const RESOLVE_ERRORS = ['no-session', 'busy', 'still-running', 'failed'] as const;
 const RESOLVE_COUNTS = ['resolved', 'failed', 'refused', 'unsettled'] as const;
 export type ResolveCounts = Record<(typeof RESOLVE_COUNTS)[number], number>;
 export type GitActionOutcome = string | ResolveCounts | { error: string };
@@ -411,7 +411,7 @@ export type WriteStepGroup = (typeof WRITE_STEP_GROUPS)[number];
 export const MAX_WRITE_STEP_PATHS = 32;
 /** Characters of a `gitCommit` step's `message`. */
 export const MAX_COMMIT_STEP_MESSAGE = 4096;
-export const WRITE_STEP_ERRORS = ['no-session', 'busy', 'operation', 'failed'] as const;
+export const WRITE_STEP_ERRORS = ['no-session', 'busy', 'operation', 'still-running', 'failed'] as const;
 export type WriteStepError = (typeof WRITE_STEP_ERRORS)[number];
 /** `CommitOutcome['result']` of the workspace extension (git-write.ts). */
 export const COMMIT_STEP_RESULTS = [
@@ -427,6 +427,7 @@ export const COMMIT_STEP_RESULTS = [
   'changed',
   'no-identity',
   'signing',
+  'still-running',
   'failed',
   'empty-message',
   'unreadable-staged',
@@ -692,7 +693,7 @@ function named(name: string): Error {
 }
 
 /** Commands the harness may run. Anything else stays a `waitFor` registration check. */
-export const DEV_COMMAND_IDS = ['sbuild.rekey', 'sbuild.importCode', 'sbuild.startEditingWithoutTarget'] as const;
+export const DEV_COMMAND_IDS = ['sbuild.rekey', 'sbuild.importCode', 'sbuild.startEditingWithoutTarget', 'workbench.action.reloadWindow'] as const;
 /** The stops a start can expect (M13 design 5.9): each has a button that opens without the target or the file's settings. */
 export const EXPECTED_STOP_IDS: readonly StopTextId[] = [...DEV_TARGET_STOP_IDS, 'projectConfigUnreadable', 'projectConfigInvalid'];
 export type DevCommandId = (typeof DEV_COMMAND_IDS)[number];
@@ -741,7 +742,6 @@ export interface DebugValue {
 
 export type Step = Common &
   (
-    | { step: 'login'; account: string; server?: string; expectError?: string }
     | { step: 'connect'; server: string; projectId: string }
     | {
         step: 'startEditing';
@@ -752,8 +752,11 @@ export type Step = Common &
         /** M13: the stop this start shows. Its answer (`open` or not) decides whether the window switches. */
         expectStop?: StopTextId;
       }
-    | { step: 'stopEditing'; switchTimeoutMs?: number }
-    | { step: 'closeWindow'; switchTimeoutMs?: number }
+    /**
+     * `again`: so long after the command, the command once more, and that choice in the pick it opens. `expectKept`: the
+     * user goes on editing (`keep`), so the window stays and the session must still be there.
+     */
+    | { step: 'stopEditing'; switchTimeoutMs?: number; expectKept?: true; again?: { afterMs: number; choice: WriteOutChoice } }
     | { step: 'wait'; ms: number }
     | { step: 'mark'; label: string }
     | { step: 'writeFile'; path: string; content: string }
@@ -878,8 +881,9 @@ export type Step = Common &
     | { step: 'portCheck'; port: number; timeoutMs: number; expectBody?: string }
     /** `df -B1 --output=size /workspace` in this window's container equals `expect`. */
     | { step: 'workspaceBytes'; expect: number }
+    /** How many files below the workspace folder `dir` hold `text` (counted in the container, without the editor). */
+    | { step: 'countText'; dir: string; text: string; expect?: number }
     | { step: 'probe' }
-    | { step: 'stateCheck' }
     | { step: 'waitFor'; condition: Condition; timeoutMs: number; pollMs?: number }
     // ---- M4 (design chapter 8) ----
     /**
@@ -1033,7 +1037,6 @@ export type Step = Common &
     | { step: 'plantPlainFile' }
     | { step: 'unplantPlainFile' }
   );
-export type StepName = Step['step'];
 
 // ---- M7 (Task 10) ----
 
@@ -1091,7 +1094,6 @@ export class QueueError extends Error {
 
 export const SAFE_NAME = /^[A-Za-z0-9._-]{1,64}$/;
 const COMMAND_ID = /^[A-Za-z0-9._-]{1,128}$/;
-const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const MAX_MS = 60 * 60_000;
 const MAX_CONTENT = 1_000_000;
 /** The most bytes `writeFileBytes` writes (M10 R4's binary files are 4 KiB). */
@@ -1183,6 +1185,8 @@ function answers(v: unknown, at: string, onlyButtons: boolean): Record<string, s
       throw new QueueError(where);
     } else if (id === 'devImage') {
       if (!isDevImage(value)) throw new QueueError(where);
+    } else if (id === 'endWritingChoice') {
+      if (!isWriteOutChoice(value)) throw new QueueError(where);
     } else if (id === 'server') {
       if (!isUrlish(value)) throw new QueueError(where);
     } else if (id === 'projectId') {
@@ -1197,15 +1201,12 @@ function answers(v: unknown, at: string, onlyButtons: boolean): Record<string, s
   return out;
 }
 
-export const STATE_FAMILIES = ['active', 'notice', 'detected', 'installAttempts', 'dev'] as const;
+export const STATE_FAMILIES = ['active', 'notice', 'noticeCounts', 'detected', 'installAttempts', 'dev'] as const;
 export type StateFamily = (typeof STATE_FAMILIES)[number];
 
 function condition(v: unknown, at: string): Condition {
   if (!isObj(v)) throw new QueueError(at);
   switch (v.kind) {
-    case 'remoteName':
-      allowKeys(v, at, ['kind', 'equals']);
-      return { kind: 'remoteName', equals: str(v, 'equals', at, (x) => x === 'local' || x === 'container') as WindowKind };
     case 'stateCount':
       allowKeys(v, at, ['kind', 'family', 'count']);
       return {
@@ -1523,15 +1524,6 @@ function parseStep(v: unknown, at: string): Step {
   };
 
   switch (v.step) {
-    case 'login':
-      keys('account', 'server', 'expectError');
-      return drop({
-        ...common,
-        step: 'login',
-        account: str(v, 'account', at, (x) => SAFE_NAME.test(x)),
-        server: optStr(v, 'server', at, isUrlish),
-        expectError: optStr(v, 'expectError', at, (x) => ERROR_CODE.test(x)),
-      });
     case 'connect':
       keys('server', 'projectId');
       return { ...common, step: 'connect', server: str(v, 'server', at, isUrlish), projectId: str(v, 'projectId', at, isUuidish) };
@@ -1546,10 +1538,23 @@ function parseStep(v: unknown, at: string): Step {
         switchTimeoutMs: switchTimeoutMs(),
         expectStop: optStr(v, 'expectStop', at, (x) => (EXPECTED_STOP_IDS as readonly string[]).includes(x)) as StopTextId | undefined,
       });
-    case 'stopEditing':
-    case 'closeWindow':
-      keys('switchTimeoutMs');
-      return drop({ ...common, step: v.step, switchTimeoutMs: switchTimeoutMs() });
+    case 'stopEditing': {
+      const expectKept = optTrue(v, 'expectKept', at);
+      // A session that goes on switches no window to wait for.
+      keys(...(expectKept ? [] : ['switchTimeoutMs']), 'expectKept', 'again');
+      // A session that ended after all leaves no container window for the steps after it.
+      if (expectKept && common.continueOnFail === true) throw new QueueError(`${at}.continueOnFail`);
+      let again: { afterMs: number; choice: WriteOutChoice } | undefined;
+      if (v.again !== undefined) {
+        const where = `${at}.again`;
+        if (!isObj(v.again)) throw new QueueError(where);
+        allowKeys(v.again, where, ['afterMs', 'choice']);
+        const { choice } = v.again;
+        if (!isWriteOutChoice(choice) || (choice === 'keep') !== (expectKept === true)) throw new QueueError(`${where}.choice`);
+        again = { afterMs: int(v.again, 'afterMs', where, 0, MAX_MS), choice };
+      }
+      return drop({ ...common, step: 'stopEditing', switchTimeoutMs: switchTimeoutMs(), expectKept, again });
+    }
     case 'wait':
       keys('ms');
       return { ...common, step: 'wait', ms: int(v, 'ms', at, 0, MAX_MS) };
@@ -1744,8 +1749,19 @@ function parseStep(v: unknown, at: string): Step {
     case 'workspaceBytes':
       keys('expect');
       return { ...common, step: 'workspaceBytes', expect: int(v, 'expect', at, 1, Number.MAX_SAFE_INTEGER) };
+    case 'countText':
+      keys('dir', 'text', 'expect');
+      return drop({
+        ...common,
+        step: 'countText',
+        dir: str(v, 'dir', at, isSafeRelPath),
+        text: str(v, 'text', at, (x) => /^[ -~]{1,200}$/.test(x)),
+        expect: optInt(v, 'expect', at, 0, 1_000_000),
+      });
     case 'command':
       keys('id', 'account');
+      // `switchesWindow` knows the reload of a container window only.
+      if (v.id === 'workbench.action.reloadWindow' && common.window !== 'container') throw new QueueError(`${at}.window`);
       return drop({
         ...common,
         step: 'command',
@@ -1770,7 +1786,6 @@ function parseStep(v: unknown, at: string): Step {
     case 'untitledCount':
     case 'cleanup':
     case 'probe':
-    case 'stateCheck':
       keys();
       return { ...common, step: v.step };
     case 'waitFor':
@@ -2165,9 +2180,18 @@ export function parseQueue(raw: unknown): Queue {
 /** What the harness picks for a button prompt when neither the step nor the queue says. */
 export const BUILTIN_DEFAULTS: Readonly<Record<ButtonPromptId, string>> = {
   detectNotice: 'later',
+  // Never change the profile's settings or confirm a clone's plaintext files unless a step says so.
+  workspaceTrustOff: 'dismiss',
+  cloneFolderTrusted: 'dismiss',
+  cloneEditorConfig: 'dismiss',
   leftoverContainer: 'dismiss',
   stopLiveConfirm: 'dismiss',
+  // The stop goes on writing and ends by itself, or once it is stuck: nobody is there to fix a file.
+  endWriting: 'dismiss',
+  endWritingStuck: 'now',
   connected: 'dismiss',
+  // The driver made the clone and named its server; without this every first login of a profile would wait for a person.
+  serverConfirm: 'proceed',
   notProtected: 'dismiss',
   rekeyConfirm: 'dismiss',
   importConfirm: 'dismiss',
@@ -2197,6 +2221,8 @@ export function stepAnswers(step: Step): Record<string, string> {
   } else if (step.step === 'startEditing') {
     if (step.server !== undefined) out.server = step.server;
     if (step.devImage !== undefined) out.devImage = step.devImage;
+  } else if (step.step === 'stopEditing' && step.again !== undefined) {
+    out.endWritingChoice = step.again.choice;
   }
   return { ...out, ...step.answers };
 }
@@ -2225,13 +2251,21 @@ export function expectedStopOpens(step: Step, defaults: Readonly<Record<string, 
 /**
  * Whether a step replaces this window, so the harness records it as pending before running it and the next window
  * resumes after it. A start opens the container window, unless its expected stop is dismissed (M13); so does the start
- * without the target (M13 design 5.10). A stop opens the local window; closing a window ends this one.
+ * without the target (M13 design 5.10). A stop opens the local window, unless the user goes on editing (`expectKept`).
  */
 export function switchesWindow(step: Step, window: WindowKind | 'other', defaults: Readonly<Record<string, string>>): boolean {
   if (step.step === 'startEditing') return window === 'local' && expectedStopOpens(step, defaults) !== false;
   if (step.step === 'command' && step.id === 'sbuild.startEditingWithoutTarget') return window === 'local';
+  // The same session goes on in the window that comes back: a new engine in the same container.
+  if (step.step === 'command' && step.id === 'workbench.action.reloadWindow') return window === 'container';
+  if (step.step === 'stopEditing' && step.expectKept === true) return false;
   if (step.step === 'stopEditing' || step.step === 'endNow') return window === 'container';
-  return step.step === 'closeWindow';
+  return false;
+}
+
+/** Whether a stop should leave this window as it is. Recorded as pending too: a window that resumes it tells that it did not. */
+export function keepsWindow(step: Step, window: WindowKind | 'other'): boolean {
+  return step.step === 'stopEditing' && step.expectKept === true && window === 'container';
 }
 
 /**
@@ -2284,12 +2318,13 @@ export function parseAccount(raw: unknown, name: string): Account {
 const FAMILY_PREFIX: Readonly<Record<StateFamily, string>> = {
   active: activeKey(''),
   notice: noticeKey(''),
+  noticeCounts: noticeCountsKey(''),
   detected: detectNoticeKey(''),
   installAttempts: installAttemptsKey(''),
   dev: DEV_PREFIX,
 };
 
-export function stateFamilyOf(key: string): StateFamily | undefined {
+function stateFamilyOf(key: string): StateFamily | undefined {
   return STATE_FAMILIES.find((f) => key.startsWith(FAMILY_PREFIX[f]));
 }
 
@@ -2301,11 +2336,6 @@ export function countStateFamilies(keys: readonly string[]): Record<StateFamily,
     if (f !== undefined) counts[f] += 1;
   }
   return counts;
-}
-
-/** Notice values are end reasons; anything else is reported as `other`. */
-export function noticeReasonValue(value: unknown): string {
-  return isEndSessionReason(value) ? value : 'other';
 }
 
 // ---- step results ------------------------------------------------------------------------------
@@ -2322,12 +2352,9 @@ export function summarizePing(r: PingResult | undefined): Record<string, unknown
   };
 }
 
-/** Lowercase base32 (no padding) long enough to be an encrypted path segment. */
-export const ENCRYPTED_NAME = /^[a-z2-7]{27,255}$/;
-
 /** True when any `/`-separated segment is not an encrypted name. */
 export function pathHasPlainSegment(rel: string): boolean {
-  return rel.split('/').some((seg) => !ENCRYPTED_NAME.test(seg));
+  return rel.split('/').some((seg) => !isEncryptedName(seg));
 }
 
 export interface RepoVersionRow {

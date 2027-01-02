@@ -1,10 +1,10 @@
-import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ServerClient, type MonitorClock } from '@sbuild/edit-client';
-import { parseArgs, parseEnvFile, USAGE, UsageError } from './args.js';
+import { parseArgs, USAGE, UsageError } from './args.js';
 import { buildCommand, EXIT, type CommandDeps } from './build-command.js';
 import { SECCOMP_FILE } from './docker-args.js';
+import { readEnvFiles } from './env-files.js';
 import { signalInterrupts, watchOutput } from './job.js';
 import { systemDocker } from './docker.js';
 import { ensureHelperImage, guardMountFor } from './images.js';
@@ -32,18 +32,6 @@ const systemClock: MonitorClock = {
   },
 };
 
-/** The env files in order; a later file's key wins. */
-async function readEnvFiles(paths: string[]): Promise<Record<string, string>> {
-  const env: Record<string, string> = {};
-  for (const path of paths) {
-    const text = await readFile(path, 'utf8').catch(() => {
-      throw new UsageError(`환경 변수 파일을 읽지 못했습니다: ${path}`);
-    });
-    Object.assign(env, parseEnvFile(text, path));
-  }
-  return env;
-}
-
 function realDeps(): CommandDeps {
   return {
     docker: systemDocker,
@@ -55,7 +43,7 @@ function realDeps(): CommandDeps {
     stdout: process.stdout,
     stderr: process.stderr,
     guardMount: () => guardMountFor(systemDocker, join(distDir, 'guard')),
-    helperImage: () => ensureHelperImage(systemDocker, join(distDir, 'helper'), __SBUILD_VERSION__, process.stderr),
+    helperImage: (signal) => ensureHelperImage(systemDocker, join(distDir, 'helper'), __SBUILD_VERSION__, process.stderr, signal),
     seccompProfile: () => join(distDir, SECCOMP_FILE),
     outputFailed,
     // Docker Desktop on Windows writes bind mounts as the host user; there is no uid to give.
@@ -84,9 +72,9 @@ async function main(argv: string[]): Promise<number> {
   if (command.kind === 'test') {
     return testCommand({ cwd: process.cwd(), target: command.target, outDir: command.outDir, rebuildEnv: command.rebuildEnv }, deps);
   }
-  let env: Record<string, string>;
+  let fileEnv: Record<string, string>;
   try {
-    env = { ...(await readEnvFiles(command.envFiles)), ...command.env };
+    fileEnv = await readEnvFiles(command.envFiles);
   } catch (err) {
     process.stderr.write(`sbuild: ${describeError(err)}\n`);
     return EXIT.USAGE;
@@ -97,7 +85,8 @@ async function main(argv: string[]): Promise<number> {
       cwd: process.cwd(),
       server: command.server,
       publish: command.publish,
-      env,
+      env: command.env,
+      fileEnv,
       networks: command.networks,
       dataVolumes: command.dataVolumes,
       args: command.args,

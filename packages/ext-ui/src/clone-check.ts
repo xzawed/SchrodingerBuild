@@ -10,13 +10,14 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readdir, readlink, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isEncryptedName } from '@sbuild/ext-protocol';
 import { MAX_CLONE_BASELINE, type CloneTrust } from './state-keys.js';
 
-/** Lowercase RFC 4648 base32 of IV (16 bytes) + at least one name byte: 28 characters or more (`docs/crypto.md`). */
-export const ENCRYPTED_NAME = /^[a-z2-7]{28,255}$/;
-
-/** The sync engine's atomic-write prefix (`packages/sync/src/fs-util.ts` TEMP_PREFIX). Regular files only. */
-const TEMP_PREFIX = '.sbtmp-';
+/**
+ * The prefix of a file being written, the same as the sync engine's (`packages/sync/src/fs-util.ts` TEMP_PREFIX).
+ * Regular files only.
+ */
+export const TEMP_PREFIX = '.sbtmp-';
 
 /** Foreign files larger than this are recorded by size only; the threats here are small text files. */
 const MAX_HASHED_BYTES = 16 * 1024 * 1024;
@@ -68,8 +69,12 @@ async function contentHash(path: string, kind: 'file' | 'link' | 'dir' | 'other'
  * Walks the clone without following links. Every folder is entered, so a change inside a foreign folder that was
  * already there (a host-made `.vscode`) is seen. A folder below the root that cannot be listed makes the scan
  * `incomplete`: its contents could hide anything. Throws only when the clone root itself cannot be listed.
+ * `pick` limits the walk by path: `enter` walks a folder without counting it, `skip` leaves the entry out.
  */
-export async function scanClone(root: string, opts: { deadlineMs: number; now?: () => number }): Promise<CloneScan> {
+export async function scanClone(
+  root: string,
+  opts: { deadlineMs: number; now?: () => number; pick?: (rel: string) => 'count' | 'enter' | 'skip' },
+): Promise<CloneScan> {
   const now = opts.now ?? Date.now;
   const deadline = now() + opts.deadlineMs;
   const pastDeadline = () => now() > deadline;
@@ -91,11 +96,14 @@ export async function scanClone(root: string, opts: { deadlineMs: number; now?: 
       if (now() > deadline) return { kind: 'timeout' };
       if (dir.rel === '' && entry.name === '.git') continue;
       const rel = dir.rel === '' ? entry.name : `${dir.rel}/${entry.name}`;
+      const picked = opts.pick?.(rel) ?? 'count';
+      if (picked === 'skip') continue;
       const abs = join(dir.abs, entry.name);
       const kind = entry.isDirectory() ? 'dir' : entry.isFile() ? 'file' : entry.isSymbolicLink() ? 'link' : 'other';
-      const nameOk = ENCRYPTED_NAME.test(entry.name) || (kind === 'file' && entry.name.startsWith(TEMP_PREFIX));
+      const nameOk = (kind === 'file' && entry.name.startsWith(TEMP_PREFIX)) || isEncryptedName(entry.name);
       const foreign = dir.foreignDir || (kind !== 'dir' && kind !== 'file') || !nameOk;
-      if (foreign) {
+      // A link is not entered, so one in place of a folder to enter is recorded itself.
+      if (foreign && (picked === 'count' || kind !== 'dir')) {
         let content: string;
         try {
           content = await contentHash(abs, kind, pastDeadline);
@@ -117,15 +125,22 @@ export async function scanClone(root: string, opts: { deadlineMs: number; now?: 
  * old container wrote stays new, and `newSincePrevious` says how much there is now (undefined when unknown).
  * Without one, a fresh scan is trusted only when no container of this clone was left and none can be still running
  * (`leftover`): otherwise the scan may already hold what such a container wrote, and the baseline is unknown.
+ * `stored` is the clone's record. Where the fresh scan replaces a trusted one (`keptBaseline` gave no `previous`),
+ * `newSincePrevious` counts against that record: a file that reached the clone on the host between two sessions, by a
+ * pull for example, is reported once, before it becomes part of the baseline.
  */
 export function startBaseline(
   previous: readonly string[] | 'unknown' | undefined,
   scan: CloneScan | undefined,
   leftover: { removed: number; gone: boolean },
+  stored?: CloneTrust,
 ): { baseline: string[] | 'unknown'; newSincePrevious: number | undefined } {
   if (previous === undefined) {
     const trusted = scan?.kind === 'ok' && leftover.removed === 0 && leftover.gone;
-    return { baseline: trusted ? scan.foreign : 'unknown', newSincePrevious: undefined };
+    return {
+      baseline: trusted ? scan.foreign : 'unknown',
+      newSincePrevious: stored !== undefined && scan?.kind === 'ok' ? newForeignCount(stored.baseline, scan.foreign) : undefined,
+    };
   }
   return {
     baseline: previous === 'unknown' ? 'unknown' : [...previous],
@@ -148,6 +163,28 @@ export function keptBaseline(
   // A fresh scan that did not complete would replace a precise baseline with 'unknown': keep the stored one.
   if (stored.trusted && leftover.removed === 0 && leftover.gone && scan?.kind === 'ok') return undefined;
   return stored.baseline;
+}
+
+/**
+ * What a start stores of `startBaseline`'s answer, and the warning that is due. `kept` is `keptBaseline`'s answer. A
+ * baseline with too many entries is not kept, so nothing is adopted: the end check then asks about every entry.
+ */
+export function recordedStart(
+  start: { baseline: string[] | 'unknown'; newSincePrevious: number | undefined },
+  kept: readonly string[] | 'unknown' | undefined,
+): { baseline: string[] | 'unknown'; warning?: { count: number; baseline: 'kept' | 'adopted' } } {
+  const baseline = Array.isArray(start.baseline) && start.baseline.length > MAX_CLONE_BASELINE ? 'unknown' : start.baseline;
+  if (start.newSincePrevious === undefined || start.newSincePrevious === 0) return { baseline };
+  return { baseline, warning: { count: start.newSincePrevious, baseline: kept === undefined && baseline !== 'unknown' ? 'adopted' : 'kept' } };
+}
+
+/**
+ * The warning about foreign entries that are new when editing starts; the count only. `kept`: they stay new, so the
+ * end check asks about them. `adopted`: they are part of the new baseline, and nothing asks about them again.
+ */
+export function foreignAtStartText(count: number, baseline: 'kept' | 'adopted'): string {
+  const next = baseline === 'kept' ? '이 세션이 끝날 때 다시 묻습니다.' : '지금 상태를 새 기준으로 삼으므로 다음에는 알리지 않습니다.';
+  return `저장소 폴더에 마지막 확인 뒤 암호문이 아닌 항목이 ${count}개 새로 생기거나 바뀌어 있습니다. 직접 만든 것이 아니면 확인하세요. ${next}`;
 }
 
 /**

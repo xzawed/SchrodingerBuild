@@ -6,7 +6,11 @@
 node_modules
 dist
 *.vsix
+packages/ext-ui/LICENSE
 packages/ext-ui/resources/
 packages/ext-ui/.cache/
+packages/ext-workspace/LICENSE
 .env
+.env.*
+!.env.example
 secrets/

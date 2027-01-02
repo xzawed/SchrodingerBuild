@@ -1,16 +1,16 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { join } from 'node:path';
 import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { parseTargets, selectTarget, targetFilePath, TargetSelectError } from '@sbuild/targets';
 import { UsageError } from './args.js';
 import { sweep } from './cleanup.js';
-import { buildRunArgs, cacheVolumeName, helperRunArgs, type GuardMount } from './docker-args.js';
+import { buildMountPaths, buildRunArgs, cacheVolumeName, helperRunArgs, type GuardMount } from './docker-args.js';
 import { assertBindSource } from './docker.js';
-import { encodeFrame } from './helper/frame.js';
+import { encodeFrame, MAX_DOCKERFILE_BYTES } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
 import { Cancelled, EXIT, Job, type CommandDeps } from './job.js';
-import { describeError, sessionEnded } from './messages.js';
+import { describeError, filesAndBytes, serverLine, sessionEnded } from './messages.js';
+import { makeOutDir, recheckOutDir, resolveOutDir, sweepPartialBundles } from './report-dir.js';
 import { cloneHead, findClone, readEncryptedFile } from './repo.js';
 import { CliSession, monitorSession, PromptCancelled } from './session.js';
 import { GUARD_DEADLINE_S } from './timing.js';
@@ -20,6 +20,7 @@ export { EXIT, type CommandDeps } from './job.js';
 interface BuildContext {
   root: string;
   projectId: string;
+  /** The output folder's real path, checked to be outside the clone. */
   outDir: string;
   guard: GuardMount;
   helperImage: string;
@@ -30,6 +31,19 @@ interface BuildContext {
 /** Every key buffer of a redeem reply, of either purpose. */
 export function redeemedKeys(r: Awaited<ReturnType<ServerClient['redeemBuildToken']>>): Buffer[] {
   return r.purpose === 'build' ? [r.nameKey, ...r.keys.map((k) => k.key)] : r.artifactKeys.map((k) => k.key);
+}
+
+/** The keys of a job. Ones that arrive after the job stopped are zeroed: nothing will use them. */
+export async function redeemKeys<T>(job: Job, redeeming: Promise<T>, keysOf: (reply: T) => Buffer[]): Promise<T> {
+  try {
+    return await job.until(redeeming);
+  } catch (err) {
+    void redeeming.then(
+      (reply) => keysOf(reply).forEach((k) => k.fill(0)),
+      () => undefined,
+    );
+    throw err;
+  }
 }
 
 /** How long the helper may take to exit after `sealed` (or, for a test, after `exported`). */
@@ -45,26 +59,21 @@ export function bundleFileName(nowMs: number): string {
   return `${utcStamp(nowMs)}-${randomBytes(4).toString('hex')}.sbx`;
 }
 
-function isInside(path: string, root: string): boolean {
-  const rel = relative(root, path);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-}
-
 /** Docker Desktop binds a missing source as a new empty folder (S4), so each one is checked first. */
 export async function assertBinds(dirs: string[], guard: GuardMount): Promise<void> {
   for (const dir of dirs) await assertBindSource(dir, 'dir');
-  if (guard.kind === 'bind') await assertBindSource(guard.source, 'file');
+  await assertBindSource(guard.source, 'file');
 }
 
 /**
  * The login of a job. The first Ctrl+C ends a question (`CliSession.login` races each against the
  * job's signal) but lets a request in flight finish, so the session it made is logged out again. The
  * second ends the request too: a session the server may have made then stays until it expires.
+ * The server's address comes before the questions and is itself none: with a piped stdin every answer is the next line.
  */
 export function loginForJob(client: ServerClient, deps: CommandDeps, job: Job): Promise<CliSession> {
-  const loggingIn = CliSession.login(client, deps.prompter, () => deps.clock.now(), job.signal);
-  loggingIn.catch(() => undefined);
-  return Promise.race([loggingIn, job.forced.then(() => Promise.reject(new Cancelled('interrupt')))]);
+  deps.stderr.write(`${serverLine(client.baseUrl)}\n`);
+  return job.untilForced(CliSession.login(client, deps.prompter, () => deps.clock.now(), job.signal));
 }
 
 /** Writes what went wrong. A stopped job has already said why. */
@@ -91,17 +100,22 @@ export async function buildCommand(p: { cwd: string; target?: string; outDir: st
   let ctx: BuildContext;
   try {
     const clone = await findClone(p.cwd);
-    const outDir = resolve(p.cwd, p.outDir === '' ? `${clone.root}-sbuild-out` : p.outDir);
-    // In the clone, the host watcher would see a file that is not ciphertext, and it could be committed.
-    if (isInside(outDir, clone.root)) throw new UsageError('출력 폴더는 클론 밖이어야 합니다');
-    await mkdir(outDir, { recursive: true });
+    // Checked by real path before the folder is made, so a link into the clone never gets a folder there.
+    const made = await resolveOutDir({ cwd: p.cwd, cloneRoot: clone.root, out: p.outDir });
+    await makeOutDir(made);
     const guard = await deps.guardMount();
-    await assertBinds([clone.root, outDir], guard);
+    await assertBinds([clone.root, made], guard);
     const client = deps.client(clone.server);
-    ctx = { root: clone.root, projectId: clone.projectId, outDir, guard, helperImage: await deps.helperImage(), seccompProfile: deps.seccompProfile(), client };
+    // Before the helper image, so the first Ctrl+C ends a build of it instead of leaving it to run on.
     job = new Job(deps, clone.projectId);
+    const helperImage = await job.untilForced(deps.helperImage(job.signal));
+    // Making the helper image can take minutes: checked again before the sweep deletes in the folder and before the login.
+    const outDir = await job.until(recheckOutDir(made, clone.root));
+    ctx = { root: clone.root, projectId: clone.projectId, outDir, guard, helperImage, seccompProfile: deps.seccompProfile(), client };
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, clone.projectId, job.ids.createdAtSec));
+    // A .partial left by a helper that was killed while it sealed.
+    await job.until(sweepPartialBundles(outDir, deps.clock.now()));
     session = await loginForJob(client, deps, job);
   } catch (err) {
     return failure(err, deps);
@@ -144,23 +158,31 @@ async function runBuild(
   const keyBuffers: Buffer[] = [];
   try {
     const issued = await job.until(ctx.client.issueBuildToken(session.accessToken, ctx.projectId, 'build'));
-    const redeemed = await job.until(ctx.client.redeemBuildToken(issued.token));
+    const redeemed = await redeemKeys(job, ctx.client.redeemBuildToken(issued.token), redeemedKeys);
     // Every key the reply carried is zeroed in finally, whatever the purpose turned out to be.
     keyBuffers.push(...redeemedKeys(redeemed));
     if (redeemed.purpose !== 'build') throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
     const getKey = (projectId: string, version: number) =>
       projectId === ctx.projectId ? redeemed.keys.find((k) => k.version === version)?.key : undefined;
+    // Raced against the signal: a clone on a folder that does not answer must not outlast Ctrl+C.
+    const read = async (path: string) => (await job.until(readEncryptedFile(ctx.root, redeemed.nameKey, path, getKey))).toString('utf8');
 
     // The configuration is read in memory only (design 5.1: the CLI's only plaintext).
-    const config = (await readEncryptedFile(ctx.root, redeemed.nameKey, 'schrodinger.yml', getKey)).toString('utf8');
+    const config = await read('schrodinger.yml');
     const target = selectTarget(parseTargets(config), p.target);
-    const buildDockerfile = (await readEncryptedFile(ctx.root, redeemed.nameKey, targetFilePath(target, target.build.dockerfile), getKey)).toString('utf8');
-    const runDockerfile = (await readEncryptedFile(ctx.root, redeemed.nameKey, targetFilePath(target, target.run.dockerfile), getKey)).toString('utf8');
+    const buildDockerfile = await read(targetFilePath(target, target.build.dockerfile));
+    const runDockerfile = await read(targetFilePath(target, target.run.dockerfile));
+    // The frame would refuse it too, but without a name and after the volume was made.
+    if (Buffer.byteLength(runDockerfile, 'utf8') > MAX_DOCKERFILE_BYTES) {
+      throw new UsageError(`run.dockerfile의 파일이 ${MAX_DOCKERFILE_BYTES / 1024} KiB를 넘었습니다`);
+    }
     const source = await cloneHead(ctx.root);
     deps.stderr.write(`빌드 대상: ${target.name}\n`);
 
     const volume = await job.createVolume('build', target.build.memoryBytes);
-    await assertBinds([ctx.root, ctx.outDir], ctx.guard);
+    // Login and the questions can take long: the folder is checked again right before it is bound.
+    const outDir = await job.until(recheckOutDir(ctx.outDir, ctx.root));
+    await assertBinds([ctx.root, outDir], ctx.guard);
     const helper = job.spawn(
       'helper',
       helperRunArgs({
@@ -169,7 +191,7 @@ async function runBuild(
         image: ctx.helperImage,
         volume,
         cipherDir: ctx.root,
-        sealedDir: ctx.outDir,
+        sealedDir: outDir,
         seccompProfile: ctx.seccompProfile,
       }),
     );
@@ -195,10 +217,12 @@ async function runBuild(
     job.startPings();
 
     // The helper unpacks while the environment image builds.
-    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, p.rebuildEnv, deps.stderr));
+    const caches = target.build.caches.map((path) => ({ volume: cacheVolumeName(ctx.projectId, path), path }));
+    const mounted = buildMountPaths({ caches, writable: target.build.writable });
+    const imageId = await ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, mounted, p.rebuildEnv, deps.stderr, job.signal);
     const ready = await job.helperEvent('ready');
     const skipped = Number(ready.skipped ?? 0);
-    deps.stderr.write(`소스를 풀었습니다: 파일 ${ready.files}개, ${ready.bytes}바이트${skipped > 0 ? `(심볼릭 링크 등 ${skipped}개는 건너뜀)` : ''}\n`);
+    deps.stderr.write(`소스를 풀었습니다: ${filesAndBytes(ready)}${skipped > 0 ? `(심볼릭 링크 등 ${skipped}개는 건너뜀)` : ''}\n`);
 
     await assertBinds([], ctx.guard);
     const build = job.spawn(
@@ -208,7 +232,7 @@ async function runBuild(
         image: imageId,
         volume,
         workdir: target.dir === '' ? '/work/src' : `/work/src/${target.dir}`,
-        caches: target.build.caches.map((path) => ({ volume: cacheVolumeName(ctx.projectId, path), path })),
+        caches,
         writable: target.build.writable,
         network: target.build.network,
         guard: ctx.guard,
@@ -225,7 +249,7 @@ async function runBuild(
     job.send('helper', `seal ${imageId}`);
     const sealed = await job.helperEvent('sealed');
     await job.settle('helper', HELPER_SETTLE_MS);
-    deps.stdout.write(`봉인 파일: ${join(ctx.outDir, String(sealed.file))} (파일 ${sealed.files}개, ${sealed.bytes}바이트)\n`);
+    deps.stdout.write(`봉인 파일: ${join(outDir, String(sealed.file))} (${filesAndBytes(sealed)})\n`);
     return EXIT.OK;
   } finally {
     for (const k of keyBuffers) k.fill(0);

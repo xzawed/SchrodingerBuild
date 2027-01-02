@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest';
+import { encryptFile } from '@sbuild/crypto';
 import { MAX_OBJECT_BYTES, MAX_READ_OBJECTS } from '@sbuild/ext-protocol';
 import { type GitObjectRead, type PairFeatures, pairFeatures } from '@sbuild/sync';
 import type { Fetched } from '../src/git-model.js';
@@ -68,7 +69,7 @@ const blobs = (count: number, from = 1) => Array.from({ length: count }, (_, i) 
 const never = () => false;
 const noSleep = { sleep: async () => {} };
 
-const features = (memory: number, sha = 'x'): PairFeatures => ({ sha256: sha, size: 0, text: false, memory });
+const features = (memory: number, sha = 'x'): PairFeatures => ({ sha256: sha, size: 0, memory });
 
 // ---- blobs -----------------------------------------------------------------------------------
 
@@ -298,6 +299,9 @@ test('workspace files are keyed by size and mtime', async () => {
 
 test('workspace files larger than any readable blob are not read', async () => {
   expect(MAX_WORKSPACE_CANDIDATE_BYTES).toBe(MAX_OBJECT_BYTES - 53);
+  // What encryption adds to a file: the largest one read is a blob of exactly the host's cap.
+  const empty = { key: Buffer.alloc(32, 1), projectId: '7a1b2c3d-0000-4000-8000-000000000000', dekVersion: 1, relPath: 'a', plaintext: Buffer.alloc(0) };
+  expect(MAX_OBJECT_BYTES - MAX_WORKSPACE_CANDIDATE_BYTES).toBe(encryptFile(empty).length);
   const { files, reads } = fakeFiles({
     'big.log': { size: MAX_WORKSPACE_CANDIDATE_BYTES + 1 },
     'small.txt': { data: Buffer.alloc(16, 'a'), size: 16 },

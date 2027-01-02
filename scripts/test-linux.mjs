@@ -77,7 +77,8 @@ const t0 = Date.now();
 console.log(`running in ${IMAGE}${proxy ? ' (proxy from SBUILD_BUILD_PROXY)' : ''}`);
 const run = docker(
   [
-    'run', '--rm', '--init',
+    // A test ends a process with SIGQUIT, and WSL sends a core dump to the host unless the limit is 1.
+    'run', '--rm', '--init', '--ulimit', 'core=1',
     '--mount', `type=bind,"source=${ROOT.replaceAll('"', '""')}",target=/src,readonly`,
     '-e', 'CI=1', '-e', 'NO_COLOR=1', '-e', 'COREPACK_ENABLE_DOWNLOAD_PROMPT=0',
     ...(proxy ? PROXY_NAMES.flatMap((n) => ['-e', n]) : []),

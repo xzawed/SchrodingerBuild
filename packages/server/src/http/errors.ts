@@ -1,5 +1,6 @@
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { AuditRowNotFoundError } from '../audit/audit-service.js';
 import { AuthError } from '../auth/auth-service.js';
 import { BuildTokenError } from '../build-tokens/build-token-service.js';
 import {
@@ -8,7 +9,7 @@ import {
   DeployCredentialNotFoundError,
 } from '../deploy-credentials/deploy-credential-service.js';
 import { EditSessionError, SessionEpochError } from '../edit-sessions/edit-session-service.js';
-import { KeyActiveError, KeyDestroyedError, KeyNotFoundError } from '../keys/key-service.js';
+import { KeyActiveError, KeyDestroyedError, KeyNotFoundError, RekeyRequiredError } from '../keys/key-service.js';
 import {
   MemberNotFoundError,
   ProjectAccessDeniedError,
@@ -44,7 +45,6 @@ export class HttpError extends Error {
 const CLIENT_ERROR_CODES: Record<number, string> = {
   400: 'BAD_REQUEST',
   404: 'NOT_FOUND',
-  405: 'METHOD_NOT_ALLOWED',
   413: 'PAYLOAD_TOO_LARGE',
   415: 'UNSUPPORTED_MEDIA_TYPE',
   429: 'RATE_LIMITED',
@@ -67,6 +67,9 @@ export function toHttpError(err: unknown): { statusCode: number; body: ErrorBody
   if (err instanceof EditSessionError) return { statusCode: 401, body: { error: `EDIT_SESSION_${err.code}` } };
   if (err instanceof DeployCredentialError) return { statusCode: 401, body: { error: `DEPLOY_CREDENTIAL_${err.code}` } };
   if (err instanceof z.ZodError) return { statusCode: 400, body: { error: 'BAD_REQUEST', message: describeZodError(err) } };
+  if (err instanceof AuditRowNotFoundError) {
+    return { statusCode: 400, body: { error: 'BAD_REQUEST', message: `before: ${err.message}` } };
+  }
   if (
     err instanceof KeyNotFoundError ||
     err instanceof UserNotFoundError ||
@@ -82,6 +85,7 @@ export function toHttpError(err: unknown): { statusCode: number; body: ErrorBody
   if (err instanceof RekeyLeaseRequiredError) return { statusCode: 409, body: { error: 'REKEY_LEASE_REQUIRED' } };
   if (err instanceof DeployCredentialLimitError) return { statusCode: 409, body: { error: 'DEPLOY_CREDENTIAL_LIMIT' } };
   if (err instanceof KeyActiveError) return { statusCode: 409, body: { error: 'KEY_ACTIVE' } };
+  if (err instanceof RekeyRequiredError) return { statusCode: 409, body: { error: 'REKEY_REQUIRED' } };
   if (err instanceof EmailTakenError) return { statusCode: 409, body: { error: 'EMAIL_TAKEN' } };
   if (err instanceof UserDisabledError) return { statusCode: 409, body: { error: 'USER_DISABLED' } };
   if (err instanceof CredentialMissingError) return { statusCode: 409, body: { error: 'USE_REINVITE' } };

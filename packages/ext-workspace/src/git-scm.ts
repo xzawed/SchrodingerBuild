@@ -8,7 +8,7 @@
  * never go to a log, a return value for the UI extension or the host. Editor and model errors are swallowed here
  * without their message, which can name a plaintext path.
  */
-import { WORKSPACE_ROOT } from '@sbuild/ext-protocol';
+import { WORKSPACE_ROOT, noticeText } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { type GitItem, type GitModel, type ItemGroup, type MergeAction, type ObjectView, type ResolveOutcome, workspaceFilePath } from './git-model.js';
 import type { CommitOutcome, GitWriter, StageOutcome, UnstageOutcome, WriteTarget } from './git-write.js';
@@ -58,6 +58,7 @@ import {
   tooltipOf,
   viewText,
 } from './git-scm-rules.js';
+import { mergeViewNotice, showsMerged } from './merge-view.js';
 import { workspaceRel } from './session.js';
 
 export interface GitScm extends vscode.Disposable {
@@ -77,13 +78,13 @@ export interface GitScm extends vscode.Disposable {
 const MAX_PROVIDE_ATTEMPTS = 3;
 
 function warn(message: string): void {
-  vscode.window.showWarningMessage(message).then(undefined, () => {});
+  vscode.window.showWarningMessage(noticeText(message)).then(undefined, () => {});
 }
 
 /** A modal question; undefined when dismissed or when the editor refuses to ask. */
 async function ask(message: string, button: string): Promise<string | undefined> {
   try {
-    return await vscode.window.showWarningMessage(message, { modal: true }, button);
+    return await vscode.window.showWarningMessage(noticeText(message), { modal: true }, button);
   } catch {
     return undefined;
   }
@@ -107,12 +108,13 @@ const OPERATION_CONTEXT = 'sbuild.git.operation';
 /**
  * Registers the provider, the document scheme and the commands. `model` is read on every use: it is replaced at each
  * `WS.start` and undefined without a session, when the groups are empty and the commands do nothing. `history` (M9)
- * serves the history documents the same way, and `writer` (M11) the index writes.
+ * serves the history documents the same way, and `writer` (M11) the index writes. `onCommitted`: a commit was made.
  */
 export function registerGitScm(
   model: () => GitModel | undefined,
   history: () => HistoryModel | undefined = () => undefined,
   writer: () => GitWriter | undefined = () => undefined,
+  onCommitted: () => void = () => {},
 ): GitScm {
   const docs = new GitDocTable<GitModel>();
   const notices = new StatusNotices<GitModel>();
@@ -409,6 +411,44 @@ export function registerGitScm(
     return showDiff(docUri(item.plainRel, plan.left), docUri(item.plainRel, plan.right), plan.title, item.plainRel);
   };
 
+  /** The editor of a file just written with markers shows them, or the user is told that it does not. */
+  const showMerged = async (plainRel: string): Promise<void> => {
+    const uri = fileUri(plainRel);
+    if (uri === undefined) return;
+    const outcome = await showsMerged({
+      text: () => openDocument(plainRel)?.getText(),
+      dirty: () => isDirty(plainRel),
+      active: () => {
+        const doc = openDocument(plainRel);
+        return doc !== undefined && vscode.window.activeTextEditor?.document === doc;
+      },
+      disk: async () => {
+        try {
+          return Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
+        } catch {
+          // The error names the plaintext path; unreadable is all that is needed.
+          return undefined;
+        }
+      },
+      focus: async () => vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup'),
+      revert: async () => vscode.commands.executeCommand('workbench.action.files.revert'),
+      changed: (ms) =>
+        new Promise((resolve) => {
+          const done = (): void => {
+            clearTimeout(timer);
+            changes.dispose();
+            resolve();
+          };
+          const timer = setTimeout(done, ms);
+          const changes = vscode.workspace.onDidChangeTextDocument((e) => {
+            if (e.contentChanges.length > 0 && e.document === openDocument(plainRel)) done();
+          });
+        }),
+    });
+    const line = mergeViewNotice(outcome, plainRel);
+    if (line !== undefined) warn(line);
+  };
+
   const merge = async (args: unknown[]): Promise<MergeAction> => {
     const target = targetOf(args);
     const m = model();
@@ -430,7 +470,7 @@ export function registerGitScm(
     }
     const line = mergeNotice(action, plainRel);
     if (line !== undefined) warn(line);
-    if (action === 'written' && model() === m) await showFile(plainRel);
+    if (action === 'written' && model() === m && (await showFile(plainRel))) await showMerged(plainRel);
     return action;
   };
 
@@ -533,6 +573,7 @@ export function registerGitScm(
     const message = fromHarness ?? sc.inputBox.value;
     const outcome = await w.commit(message);
     if (clearsCommitBox(outcome, { fromHarness: fromHarness !== undefined, sent: message, boxNow: sc.inputBox.value })) sc.inputBox.value = '';
+    if (outcome.result === 'committed') onCommitted();
     return outcome;
   };
 

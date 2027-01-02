@@ -1,17 +1,19 @@
-import { open, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { BUNDLE_HEADER_LENGTH, parseBundleHeader } from '@sbuild/crypto';
-import { type KeyVersion, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
+import { type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { isCommandArg, isEnvKey, isEnvValue, isMountPath, LIMITS } from '@sbuild/targets';
 import { UsageError, type CredentialSource } from './args.js';
-import { assertBinds, failure, loginForJob, reportFailure } from './build-command.js';
+import { assertBinds, failure, loginForJob, redeemKeys, reportFailure } from './build-command.js';
+import { bundleInfo, bundleLine } from './bundle-info.js';
 import { sweep } from './cleanup.js';
 import { readCredentialFile, readCredentialStdin } from './credential.js';
-import { appRunArgs, DEFAULT_PORT_BIND, helperRunArgs, type GuardMount } from './docker-args.js';
+import { appEnv, appMountPaths, appRunArgs, DEFAULT_PORT_BIND, helperRunArgs, type GuardMount } from './docker-args.js';
 import { encodeFrame, isBundleName, isRunManifest, type RunManifest } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
 import { AppNotStarted, EXIT, Job, type CommandDeps } from './job.js';
-import { appExited, credentialEnded, sessionEnded } from './messages.js';
+import { appExited, credentialEnded, filesAndBytes, keyVersionRotated, serverLine, sessionEnded } from './messages.js';
 import { findClone } from './repo.js';
 import { CredentialAccess, expiryWarner, LoginAccess, type RunAccess } from './run-access.js';
 import { credentialAppExit, credentialFailure } from './run-exit.js';
@@ -20,6 +22,11 @@ import { GUARD_DEADLINE_S } from './timing.js';
 
 const DOCKER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const MIB = 1024 * 1024;
+/**
+ * The size of the tmpfs a bundle is unsealed into; an upper bound, no memory is set aside. tmpfs charges whole pages
+ * (4 KiB), and the list of a bundle (MAX_MANIFEST_BYTES) can name fewer than 32,768 files: 34 bytes is its shortest entry.
+ */
+export const runVolumeBytes = (bundleBytes: number): number => bundleBytes + Math.max(bundleBytes, 128 * MIB);
 /** How long to wait for the app container to be running before the helper lets the volume go. */
 const APP_START_WAIT_MS = 60_000;
 
@@ -28,7 +35,10 @@ export interface RunParams {
   cwd: string;
   server?: string;
   publish: { host: number; container: number; bind: string }[];
+  /** The values of -e. They win over `fileEnv`, which wins over the bundle's. */
   env: Record<string, string>;
+  /** The values of --env-file. */
+  fileEnv: Record<string, string>;
   networks: string[];
   dataVolumes: { source: string; target: string }[];
   args: string[];
@@ -47,12 +57,24 @@ interface RunContext {
   volumeBytes: number;
 }
 
-/** The header only: project and key version. The CLI never opens the body (5.7: that would put artifacts in host memory). */
+/**
+ * The header only: project and key version. The CLI never opens the body (5.7: that would put artifacts in host memory).
+ * A link is refused here, before the login, because the helper would refuse it after (unseal.ts).
+ */
 async function readHeader(path: string): Promise<{ projectId: string; size: number }> {
-  const st = await stat(path).catch(() => undefined);
-  if (st === undefined || !st.isFile()) throw new UsageError('봉인 파일이 없습니다');
-  const fh = await open(path, 'r');
+  const unopened = () => new UsageError('봉인 파일을 열 수 없습니다. 이 계정에 읽기 권한이 있는지 확인하세요');
+  const notRegular = () => new UsageError('봉인 파일이 일반 파일이 아닙니다(심볼릭 링크는 원본의 경로로 주세요)');
+  const entry = await lstat(path).catch((err: NodeJS.ErrnoException) => {
+    throw err.code === 'ENOENT' || err.code === 'ENOTDIR' ? new UsageError('봉인 파일이 없습니다') : unopened();
+  });
+  if (!entry.isFile()) throw notRegular();
+  // It may change after lstat: a link is not followed, and a FIFO does not block. Windows has neither flag.
+  const fh = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(() => {
+    throw unopened();
+  });
   try {
+    const st = await fh.stat();
+    if (!st.isFile()) throw notRegular();
     const head = Buffer.alloc(BUNDLE_HEADER_LENGTH);
     const { bytesRead } = await fh.read(head, 0, head.length, 0);
     if (bytesRead < head.length) throw new UsageError('봉인 파일이 아닙니다');
@@ -78,6 +100,7 @@ async function chooseServer(p: RunParams, projectId: string): Promise<string> {
 
 /** Reads the credential and asks the server about it. Both end at the first Ctrl+C: there is no session to log out. */
 async function openCredential(source: CredentialSource, cwd: string, client: ServerClient, projectId: string, deps: CommandDeps, job: Job): Promise<RunAccess> {
+  deps.stderr.write(`${serverLine(client.baseUrl)}\n`);
   const host = { platform: process.platform, uid: process.getuid?.(), credentialsDirectory: process.env.CREDENTIALS_DIRECTORY };
   const secret = await job.until(
     source.kind === 'file' ? readCredentialFile(resolve(cwd, source.path), host) : readCredentialStdin(deps.prompter, job.signal),
@@ -108,7 +131,7 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
     if (new Set(p.dataVolumes.map((v) => v.target)).size !== p.dataVolumes.length) throw new UsageError('같은 경로에 데이터 볼륨을 둘 붙일 수 없습니다');
     if (p.dataVolumes.length > LIMITS.mounts) throw new UsageError(`데이터 볼륨은 ${LIMITS.mounts}개까지입니다`);
     if (p.publish.length > LIMITS.ports) throw new UsageError(`포트는 ${LIMITS.ports}개까지입니다`);
-    const env = Object.entries(p.env);
+    const env = Object.entries({ ...p.fileEnv, ...p.env });
     if (env.length > LIMITS.env || !env.every(([k, v]) => isEnvKey(k) && isEnvValue(v))) throw new UsageError(`환경 변수는 ${LIMITS.env}개까지이고 SBUILD_로 시작할 수 없습니다`);
     if (p.args.length > LIMITS.commandArgs - 1 || !p.args.every(isCommandArg)) throw new UsageError('-- 뒤의 인자는 빈 문자열이나 NUL을 담을 수 없습니다');
     const bundlePath = resolve(p.cwd, p.bundlePath);
@@ -118,9 +141,9 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
     const guard = await deps.guardMount();
     await assertBinds([dirname(bundlePath)], guard);
     const client = deps.client(server);
-    const volumeBytes = Math.max(64 * MIB, 2 * header.size);
-    ctx = { bundlePath, projectId: header.projectId, guard, helperImage: await deps.helperImage(), seccompProfile: deps.seccompProfile(), volumeBytes };
     job = new Job(deps, header.projectId);
+    const helperImage = await job.untilForced(deps.helperImage(job.signal));
+    ctx = { bundlePath, projectId: header.projectId, guard, helperImage, seccompProfile: deps.seccompProfile(), volumeBytes: runVolumeBytes(header.size) };
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, header.projectId, job.ids.createdAtSec));
     access =
@@ -163,24 +186,10 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
   }
 }
 
-/** The artifact keys. Ones that arrive after the job stopped are zeroed: nothing will use them. */
-async function redeemKeys(job: Job, access: RunAccess, projectId: string): Promise<KeyVersion[]> {
-  const redeeming = access.artifactKeys(projectId, job.signal);
-  try {
-    return await job.until(redeeming);
-  } catch (err) {
-    void redeeming.then(
-      (keys) => keys.forEach((k) => k.key.fill(0)),
-      () => undefined,
-    );
-    throw err;
-  }
-}
-
 async function runApp(p: RunParams, deps: CommandDeps, job: Job, access: RunAccess, ctx: RunContext, ended: (code: number) => number): Promise<number> {
   const keyBuffers: Buffer[] = [];
   try {
-    const artifactKeys = await redeemKeys(job, access, ctx.projectId);
+    const artifactKeys = await redeemKeys(job, access.artifactKeys(ctx.projectId, job.signal), (keys) => keys.map((k) => k.key));
     keyBuffers.push(...artifactKeys.map((k) => k.key));
 
     const volume = await job.createVolume('run', ctx.volumeBytes);
@@ -209,10 +218,16 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, access: RunAcce
     const ready = await job.helperEvent('ready');
     if (!isRunManifest(ready.run)) throw new UsageError('봉인 파일의 실행 설정이 올바르지 않습니다');
     const run: RunManifest = ready.run;
-    deps.stderr.write(`봉인 파일을 풀었습니다: 파일 ${ready.files}개, ${ready.bytes}바이트\n`);
-    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, run.dockerfile, p.rebuildEnv, deps.stderr));
+    deps.stderr.write(`봉인 파일을 풀었습니다: ${filesAndBytes(ready)}\n`);
+    const about = bundleInfo(ready.bundle);
+    deps.stderr.write(`${bundleLine(about)}\n`);
+    // A notice only: what was sealed before a rotation keeps starting (M14 design 5.3).
+    if (artifactKeys.some((k) => k.version === about.keyVersion && k.status === 'readonly')) deps.stderr.write(`${keyVersionRotated()}\n`);
+    const mounted = appMountPaths({ writable: run.writable, dataVolumes: p.dataVolumes });
+    const imageId = await ensureEnvImage(deps.docker, ctx.projectId, run.dockerfile, mounted, p.rebuildEnv, deps.stderr, job.signal);
 
     await assertBinds([], ctx.guard);
+    const { env, envFile } = appEnv({ bundle: run.env, files: p.fileEnv, flags: p.env }, deps.platform ?? process.platform);
     const app = job.spawn(
       'app',
       appRunArgs({
@@ -221,7 +236,8 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, access: RunAcce
         volume,
         // -p replaces the bundle's ports; the bundle's are published on 127.0.0.1 only.
         ports: p.publish.length > 0 ? p.publish : run.ports.map((port) => ({ host: port, container: port, bind: DEFAULT_PORT_BIND })),
-        env: { ...run.env, ...p.env },
+        env,
+        envFile: envFile !== undefined,
         writable: run.writable,
         networks: p.networks,
         dataVolumes: p.dataVolumes,
@@ -230,6 +246,7 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, access: RunAcce
         command: p.args.length > 0 ? [run.command[0]!, ...p.args] : run.command,
         seccompProfile: ctx.seccompProfile,
       }),
+      envFile,
     );
     // The volume must always have a container: the helper lets go only once the app holds it (5.7).
     const state = await waitRunning(deps, job, app.name, () => app.done);

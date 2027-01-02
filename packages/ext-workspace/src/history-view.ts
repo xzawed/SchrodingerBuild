@@ -6,8 +6,9 @@
  * Plaintext paths, subjects and author names are shown here, in this (container) window only. Nothing is logged, tree
  * item ids and command URIs carry ids and indexes only, and `WS.historySummary` returns counts and codes.
  */
-import type { CommitInfo, CompareMode, GitRef, HistorySummary } from '@sbuild/ext-protocol';
+import { type CommitInfo, type CompareMode, type HistorySummary, noticeText } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
+import { HeadCheck, isBehindHead, replacesLines, walkInTurn } from './blame-head.js';
 import { BlameRunner, type BlameResult, type BlameTarget } from './blame-run.js';
 import { workspaceFilePath } from './git-model.js';
 import type { GitScm } from './git-scm.js';
@@ -25,9 +26,11 @@ import {
   bufferOwners,
   changesNote,
   commitLabel,
+  commitViewNote,
   commitViewRefusal,
   commitViewTitle,
   diffTitle,
+  fewestFiles,
   fileDescription,
   fileTooltip,
   formatWhen,
@@ -39,6 +42,7 @@ import {
   isCurrentList,
   nextRev,
   pairedLoad,
+  REFS_TRUNCATED_LINE,
   refLabel,
   remapDelay,
   requestLine,
@@ -49,11 +53,14 @@ import {
 } from './history-rules.js';
 import { workspaceRel } from './session.js';
 
+/** The host's ref list. Names given to commands are looked up in it, never sent to the host. */
+type RefList = Exclude<Awaited<ReturnType<HistoryModel['refs']>>, HistoryError>;
+
 const NO_SESSION: HistoryError = { error: 'no-session' };
 const WAITING_KEYS = 'SchrodingerBuild: 옛 키 판을 받는 중입니다';
 
 function warn(message: string): void {
-  vscode.window.showWarningMessage(message).then(undefined, () => {});
+  vscode.window.showWarningMessage(noticeText(message)).then(undefined, () => {});
 }
 
 const isError = (value: unknown): value is HistoryError => typeof value === 'object' && value !== null && 'error' in value;
@@ -73,10 +80,13 @@ function uriArg(arg: unknown): vscode.Uri | undefined {
   return vscode.Uri.from({ scheme: parts.scheme, authority: text(parts.authority), path: parts.path, query: text(parts.query), fragment: text(parts.fragment) });
 }
 
-/** A file node carries its list's revision: the menu commands get the node, and a stale one must not open another file. */
+/**
+ * A commit or file node carries its view's generation, a file node its list's revision too: the menu commands get the
+ * node, and a stale one must not open another commit or file.
+ */
 type Node =
   | { kind: 'h' }
-  | { kind: 'c'; commit: number }
+  | { kind: 'c'; commit: number; gen: number }
   | { kind: 'f'; commit: number; file: number; rev: number; gen: number }
   | { kind: 'm' }
   | { kind: 'e'; scope: string; index: number; text: string };
@@ -124,26 +134,35 @@ const raceWait = <T>(work: Promise<T>, ms: number): Promise<T | 'waited'> => {
 };
 
 interface Blame {
-  readonly target: BlameTarget;
+  /** What `result` is of, or what the first walk is for; another HEAD's once that has been walked. */
+  target: BlameTarget;
   /** A workspace file: its buffer is mapped onto HEAD's version. Both kinds are re-mapped when their text changes. */
   readonly workspace: boolean;
   result?: BlameResult;
   owners: BufferOwner[];
+  /** Mapping the buffer onto `result` ran out of time: not tried again on this result. */
+  slow: boolean;
+  /** One walk at a time. `behind`: HEAD was seen to have moved during it. */
+  walking: boolean;
+  behind: boolean;
   waitingKeys: boolean;
+  /** The status bar's line while the walk waits for keys. */
+  status?: vscode.Disposable;
   lastEdit: number;
   timer?: ReturnType<typeof setTimeout>;
 }
 
 /** Wires the history view; `model` is read on every use (replaced at each session, undefined without one). */
-export function registerHistoryView(model: () => HistoryModel | undefined, scm: GitScm): vscode.Disposable & { changed(): void; summary(): HistorySummary } {
+export function registerHistoryView(
+  model: () => HistoryModel | undefined,
+  scm: GitScm,
+): vscode.Disposable & { changed(): void; headMoved(): void; summary(): HistorySummary } {
   let bound: HistoryModel | undefined;
   let runner: BlameRunner | undefined;
   let view: View | undefined;
   let generation = 0;
   /** A log or comparison is dropped once a newer one has been shown. */
   const requests = requestLine();
-  /** The last ref list: names given to commands are looked up here, never sent to the host. */
-  let refs: { head?: { commit: string; ref?: string }; refs: GitRef[] } | undefined;
   const blames = new Map<string, Blame>();
   const tree = new vscode.EventEmitter<Node | undefined>();
 
@@ -155,14 +174,21 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
 
   // ---- session ---------------------------------------------------------------------------------
 
+  /** Takes a blame away with what it still has going; its walk's answer is not shown. */
+  const dropBlame = (key: string): void => {
+    const blame = blames.get(key);
+    if (blame?.timer !== undefined) clearTimeout(blame.timer);
+    blame?.status?.dispose();
+    blames.delete(key);
+  };
+
   const reset = (): void => {
     view?.retire();
     view = undefined;
-    refs = undefined;
     runner?.clear();
     runner = undefined;
-    for (const blame of blames.values()) if (blame.timer !== undefined) clearTimeout(blame.timer);
-    blames.clear();
+    headCheck.clear();
+    for (const key of [...blames.keys()]) dropBlame(key);
     for (const editor of vscode.window.visibleTextEditors) {
       editor.setDecorations(labelType, []);
       editor.setDecorations(hoverType, []);
@@ -186,12 +212,10 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     return m;
   };
 
-  const loadRefs = async (m: HistoryModel): Promise<typeof refs | HistoryError> => {
+  const loadRefs = async (m: HistoryModel): Promise<RefList | HistoryError> => {
     const answer = await m.refs();
     if (isError(answer)) return answer;
-    if (model() !== m) return NO_SESSION;
-    refs = answer;
-    return answer;
+    return model() === m ? answer : NO_SESSION;
   };
 
   // ---- tree ------------------------------------------------------------------------------------
@@ -338,7 +362,9 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
           return item;
         }
         case 'c': {
-          const info = v.commits[node.commit];
+          // Like a file's row: one from a view since replaced shows nothing.
+          const info = isCurrentList(node, v.generation, 0) ? v.commits[node.commit] : undefined;
+          if (info === undefined) return new vscode.TreeItem('', vscode.TreeItemCollapsibleState.None);
           const label = commitLabel(info);
           const item = new vscode.TreeItem(label.label, vscode.TreeItemCollapsibleState.Collapsed);
           item.id = treeItemId(v.generation, 'c', info.id, node.commit);
@@ -384,11 +410,11 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
           }
           return top;
         }
-        top.push(...v.commits.map((_, commit): Node => ({ kind: 'c', commit })));
+        top.push(...v.commits.map((_, commit): Node => ({ kind: 'c', commit, gen: v.generation })));
         if (v.more) top.push({ kind: 'm' });
         return top;
       }
-      if (node.kind !== 'c') return [];
+      if (node.kind !== 'c' || !isCurrentList(node, v.generation, 0)) return [];
       const info = v.commits[node.commit];
       if (info === undefined) return [];
       const changes = await loadChanges(v, info);
@@ -439,7 +465,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
 
   type Pick = vscode.QuickPickItem & { commit: string; ref?: string; name: string };
 
-  const refPicks = (list: NonNullable<typeof refs>, extra: readonly CommitInfo[] = []): Pick[] => {
+  const refPicks = (list: RefList, extra: readonly CommitInfo[] = []): Pick[] => {
     const picks: Pick[] = [];
     if (list.head !== undefined) {
       const head = list.head;
@@ -450,8 +476,14 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     return picks;
   };
 
+  /** The picks as a list to choose from; the first line says when the host left refs out. */
+  const pickRef = (list: RefList, picks: readonly Pick[], placeHolder: string): Thenable<Pick | undefined> => {
+    const line: Pick = { label: REFS_TRUNCATED_LINE, kind: vscode.QuickPickItemKind.Separator, commit: '', name: '' };
+    return vscode.window.showQuickPick(list.truncated ? [line, ...picks] : picks, { placeHolder });
+  };
+
   /** A ref by its full or short name (or `HEAD`) from the last ref list; the host never sees the name. */
-  const byName = (list: NonNullable<typeof refs>, name: string): Pick | undefined => {
+  const byName = (list: RefList, name: string): Pick | undefined => {
     const picks = refPicks(list);
     if (name === 'HEAD') return picks.find((pick) => pick.name === 'HEAD');
     const named = picks.filter((pick) => pick.name !== 'HEAD');
@@ -464,7 +496,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     const m = current();
     if (m === undefined) return warn(historyErrorText(NO_SESSION));
     const list = await loadRefs(m);
-    if (isError(list) || list === undefined) return warn(historyErrorText(isError(list) ? list : { error: 'failed' }));
+    if (isError(list)) return warn(historyErrorText(list));
     let pick: Pick | undefined;
     if (typeof ref === 'string') {
       pick = byName(list, ref);
@@ -472,7 +504,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     } else {
       const picks = refPicks(list);
       if (picks.length === 0) return warn('SchrodingerBuild: 커밋이 없어 기록이 없습니다.');
-      pick = await vscode.window.showQuickPick(picks, { placeHolder: '기록을 볼 브랜치나 태그' });
+      pick = await pickRef(list, picks, '기록을 볼 브랜치나 태그');
       if (pick === undefined) return;
     }
     const header: HistoryHeader = pick.ref === undefined ? { kind: 'branch', commit: pick.commit } : { kind: 'branch', ref: pick.ref, commit: pick.commit };
@@ -495,7 +527,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     const plainRel = plainRelOf(uri);
     if (plainRel === undefined) return warn('SchrodingerBuild: 작업 공간의 파일에서 여세요.');
     const list = await loadRefs(m);
-    if (isError(list) || list === undefined) return warn(historyErrorText(isError(list) ? list : { error: 'failed' }));
+    if (isError(list)) return warn(historyErrorText(list));
     if (list.head === undefined) return warn('SchrodingerBuild: 커밋이 없어 기록이 없습니다.');
     // The new path of a rename pair is not in HEAD: its history is the old path's (M10 design 5.3).
     const old = scm.renamedFrom(plainRel);
@@ -507,7 +539,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     const m = current();
     if (m === undefined) return warn(historyErrorText(NO_SESSION));
     const list = await loadRefs(m);
-    if (isError(list) || list === undefined) return warn(historyErrorText(isError(list) ? list : { error: 'failed' }));
+    if (isError(list)) return warn(historyErrorText(list));
     let a: Pick | undefined;
     let b: Pick | undefined;
     let mode: CompareMode | undefined;
@@ -519,9 +551,9 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       if (a === undefined || b === undefined || mode === undefined) return warn('SchrodingerBuild: 그 브랜치를 찾을 수 없습니다.');
     } else {
       const picks = refPicks(list, view?.kind === 'compare' ? [] : (view?.commits ?? []));
-      a = await vscode.window.showQuickPick(picks, { placeHolder: '비교할 옛 쪽(A)' });
+      a = await pickRef(list, picks, '비교할 옛 쪽(A)');
       if (a === undefined) return;
-      b = await vscode.window.showQuickPick(picks, { placeHolder: '비교할 새 쪽(B)' });
+      b = await pickRef(list, picks, '비교할 새 쪽(B)');
       if (b === undefined) return;
       const how = await vscode.window.showQuickPick(
         [
@@ -660,16 +692,23 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     await vscode.window.showTextDocument(old ? left : right, { preview: true });
   };
 
+  /** `{ commit, gen }` as a tree node has them; the e2e harness gives the index alone. */
   const openCommit = async (arg?: unknown): Promise<void> => {
     const m = current();
-    const index = (arg as { commit?: unknown } | undefined)?.commit;
-    const info = Number.isSafeInteger(index) && view?.kind !== 'compare' ? view?.commits[index as number] : undefined;
-    if (m === undefined || info === undefined) return;
+    const v = view;
+    const given = arg as { commit?: unknown; gen?: unknown } | undefined;
+    if (m === undefined || v === undefined || given === undefined || !Number.isSafeInteger(given.commit)) return;
+    if (!isCurrentList({ gen: given.gen }, v.generation, 0)) return warn(STALE_LIST_NOTICE);
+    const info = v.kind === 'compare' ? undefined : v.commits[given.commit as number];
+    if (info === undefined) return;
     // Not the files the tree loaded: the whole commit, also in a file's history.
     const answer = await m.changes([info.id]);
     if (isError(answer)) return warn(historyErrorText(answer));
     const raw = answer[0];
     let files: readonly HistoryFile[] = raw?.files ?? [];
+    // Too many whatever pairs up: said before the reads of pairing.
+    const early = commitViewRefusal(fewestFiles(files));
+    if (early !== undefined) return warn(early);
     // Opened once pairing has ended; a pair is one entry, also under the cap (M10 design 5.4). The view is not updated
     // later, so a key that came during the reads is used at once.
     if (raw !== undefined && shouldPair(raw, false)) {
@@ -681,6 +720,10 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     }
     const refusal = commitViewRefusal(files.length);
     if (refusal !== undefined) return warn(refusal);
+    const note = raw === undefined ? undefined : commitViewNote(raw);
+    if (note !== undefined) warn(note);
+    // Nothing but what is left out: the notice alone, not an empty view.
+    if (note !== undefined && files.length === 0) return;
     const resources = files.map((f) => {
       const { left, right } = sides(f);
       return [workspaceUri(f.plainRel), left, right];
@@ -747,40 +790,103 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     const blame = blames.get(key);
     const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
     if (blame === undefined || doc === undefined || blame.result === undefined) return;
-    blame.owners = bufferOwners(blame.result, bufferLines(doc.getText()));
+    ({ owners: blame.owners, slow: blame.slow } = bufferOwners(blame.result, bufferLines(doc.getText()), { slow: blame.slow }));
     render(key);
   };
 
-  const runBlame = async (key: string, blame: Blame, walk: (r: BlameRunner) => Promise<BlameResult | HistoryError>): Promise<void> => {
+  /** No commit yet: every line is uncommitted. */
+  const showUncommitted = (key: string, blame: Blame): void => {
+    const text = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key)?.getText() ?? '';
+    blame.owners = bufferLines(text).map(() => ({ kind: 'uncommitted' }));
+    render(key);
+  };
+
+  /** `next`: a walk for another HEAD, over lines already shown. They stay when the host fails it, and the next sign of a move asks again. */
+  const runBlame = async (key: string, blame: Blame, walk: (r: BlameRunner) => Promise<BlameResult | HistoryError>, next?: BlameTarget): Promise<void> => {
     const r = runner;
     if (r === undefined) return warn(historyErrorText(NO_SESSION));
-    const answer = await walk(r);
+    blame.walking = true;
+    let answer: BlameResult | HistoryError;
+    try {
+      answer = await walk(r);
+    } finally {
+      // The line in the status bar lasts as long as this walk (or its blame, `dropBlame`).
+      blame.walking = false;
+      blame.waitingKeys = false;
+      blame.status?.dispose();
+      blame.status = undefined;
+    }
     if (blames.get(key) !== blame) return;
-    blame.waitingKeys = false;
-    if (isError(answer)) {
-      blames.delete(key);
+    if (next === undefined && isError(answer)) {
+      dropBlame(key);
       render(key);
       return warn(historyErrorText(answer));
     }
-    blame.result = answer;
-    remap(key);
+    if (!isError(answer) && (next === undefined || replacesLines(answer))) {
+      if (next !== undefined) blame.target = next;
+      blame.result = answer;
+      blame.slow = false;
+      remap(key);
+    }
+    if (blame.behind) {
+      blame.behind = false;
+      headCheck.moved();
+    }
   };
 
   const onWaiting = (key: string, blame: Blame) => (): void => {
     if (blames.get(key) !== blame || blame.waitingKeys) return;
     blame.waitingKeys = true;
-    vscode.window.setStatusBarMessage(WAITING_KEYS, 10_000);
+    blame.status = vscode.window.setStatusBarMessage(WAITING_KEYS);
     render(key);
   };
+
+  /**
+   * Brings a workspace file's blame to the HEAD of now; its lines stay as they are until the walk has ended. `pass` is
+   * called when it waits for keys.
+   */
+  const followHead = async (key: string, blame: Blame, head: string | undefined, pass: () => void): Promise<void> => {
+    // Switched off or closed before its turn.
+    if (blames.get(key) !== blame) return;
+    if (blame.walking) {
+      blame.behind = true;
+      return;
+    }
+    const next: BlameTarget = { plainRel: blame.target.plainRel, commit: head ?? '' };
+    if (head !== undefined) {
+      const waiting = onWaiting(key, blame);
+      const waits = (): void => {
+        pass();
+        waiting();
+      };
+      return runBlame(key, blame, (r) => r.run(next, waits, { follow: true }), next);
+    }
+    blame.target = next;
+    blame.result = undefined;
+    showUncommitted(key, blame);
+  };
+
+  const headCheck = new HeadCheck({
+    open: () => [...blames.values()].some((blame) => blame.workspace),
+    check: async () => {
+      const m = current();
+      if (m === undefined) return;
+      // Through the one place of the host's reads. Without an answer the blames stay as they are.
+      const list = await loadRefs(m);
+      if (isError(list) || current() !== m) return;
+      const head = list.head?.commit;
+      const behind = [...blames].filter(([, blame]) => isBehindHead(blame, head));
+      const visible = ([key]: [string, Blame]): boolean => vscode.window.visibleTextEditors.some((editor) => editor.document.uri.toString() === key);
+      await walkInTurn(behind, visible, ([key, blame], pass) => followHead(key, blame, head, pass));
+    },
+  });
 
   const toggleBlame = async (arg?: unknown): Promise<void> => {
     const uri = uriArg(arg) ?? vscode.window.activeTextEditor?.document.uri;
     if (uri === undefined) return;
     const key = uri.toString();
-    const shown = blames.get(key);
-    if (shown !== undefined) {
-      if (shown.timer !== undefined) clearTimeout(shown.timer);
-      blames.delete(key);
+    if (blames.has(key)) {
+      dropBlame(key);
       render(key);
       return;
     }
@@ -788,6 +894,11 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     if (m === undefined) return warn(historyErrorText(NO_SESSION));
     let target: BlameTarget;
     let workspace = false;
+    const blameOf = (of: BlameTarget): Blame => {
+      const blame: Blame = { target: of, workspace, owners: [], slow: false, walking: false, behind: false, waitingKeys: false, lastEdit: 0 };
+      blames.set(key, blame);
+      return blame;
+    };
     const doc = scm.target(uri);
     if (doc !== undefined) {
       if (doc.commit === undefined || doc.oid === undefined) return warn('SchrodingerBuild: 기록에서 연 판에서만 blame을 봅니다.');
@@ -796,19 +907,12 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       const plainRel = plainRelOf(uri);
       if (plainRel === undefined) return warn('SchrodingerBuild: 작업 공간의 파일에서 여세요.');
       const list = await loadRefs(m);
-      if (isError(list) || list === undefined) return warn(historyErrorText(isError(list) ? list : { error: 'failed' }));
+      if (isError(list)) return warn(historyErrorText(list));
       workspace = true;
-      if (list.head === undefined) {
-        // No commit yet: every line is uncommitted.
-        const lines = bufferLines(vscode.workspace.textDocuments.find((d) => d.uri.toString() === key)?.getText() ?? '');
-        blames.set(key, { target: { plainRel, commit: '' }, workspace, owners: lines.map(() => ({ kind: 'uncommitted' })), waitingKeys: false, lastEdit: 0 });
-        render(key);
-        return;
-      }
+      if (list.head === undefined) return showUncommitted(key, blameOf({ plainRel, commit: '' }));
       target = { plainRel, commit: list.head.commit };
     }
-    const blame: Blame = { target, workspace, owners: [], waitingKeys: false, lastEdit: 0 };
-    blames.set(key, blame);
+    const blame = blameOf(target);
     await runBlame(key, blame, (r) => r.run(target, onWaiting(key, blame)));
   };
 
@@ -816,6 +920,8 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     if (!Number.isSafeInteger(resultKey)) return;
     for (const [key, blame] of blames) {
       if (blame.result?.key !== resultKey) continue;
+      // The walk going on ends in a result with its own link.
+      if (blame.walking) return;
       await runBlame(key, blame, (r) => r.continue(resultKey as number, onWaiting(key, blame)));
       return;
     }
@@ -851,11 +957,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       blame.timer = undefined;
       if (blames.get(key) !== blame) return;
       if (blame.result !== undefined) remap(key);
-      else if (blame.target.commit === '') {
-        // No commit yet: every line stays uncommitted.
-        blame.owners = bufferLines(e.document.getText()).map(() => ({ kind: 'uncommitted' }));
-        render(key);
-      }
+      else if (blame.target.commit === '') showUncommitted(key, blame);
       // Otherwise the walk is still going; it maps onto the buffer as it is when it ends.
     };
     if (blame.timer === undefined) blame.timer = setTimeout(schedule, remapDelay(blame.lastEdit, Date.now()));
@@ -876,7 +978,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   const retryOnCollapse = treeView.onDidCollapseElement((e) => {
     const node = e.element;
     const v = view;
-    if (node.kind !== 'c' || v === undefined || v.kind === 'compare') return;
+    if (node.kind !== 'c' || v === undefined || v.kind === 'compare' || !isCurrentList(node, v.generation, 0)) return;
     const info = v.commits[node.commit];
     if (info !== undefined && !v.changes.has(info.id)) tree.fire(node);
   });
@@ -899,12 +1001,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     command(HISTORY_COMMANDS.blameMore, blameMore),
     command(HISTORY_COMMANDS.blameShowCommit, blameShowCommit),
     vscode.workspace.onDidChangeTextDocument(onEdit),
-    vscode.workspace.onDidCloseTextDocument((doc) => {
-      const key = doc.uri.toString();
-      const blame = blames.get(key);
-      if (blame?.timer !== undefined) clearTimeout(blame.timer);
-      blames.delete(key);
-    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => dropBlame(doc.uri.toString())),
     vscode.window.onDidChangeVisibleTextEditors(() => {
       for (const key of blames.keys()) render(key);
     }),
@@ -915,6 +1012,8 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     changed: () => {
       current();
     },
+    /** A commit was made or a git state came: HEAD may be another commit than the open blames'. */
+    headMoved: () => headCheck.moved(),
     summary: () => {
       const v = view;
       let files = 0;

@@ -9,7 +9,8 @@ import { buildApp } from '../src/http/app.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
 import { MemoryNotifier } from '../src/mail/notifier.js';
 import { UserDisabledError } from '../src/users/user-service.js';
-import { createTestApp, totpCode, type TestApp, type TestUser } from './helpers/app.js';
+import { createTestApp, openEditSession, totpCode, type TestApp, type TestUser } from './helpers/app.js';
+import { writerOf } from './helpers/db.js';
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 const NEW_PASSWORD = 'long enough password';
@@ -52,6 +53,9 @@ describe('HTTP admin API', () => {
 
   const projectName = () => `p-${randomBytes(4).toString('hex')}`;
 
+  const memberIds = async (f: Fixture, projectId: string) =>
+    (await f.t.deps.projectService.listMembers(projectId)).map((m) => m.userId);
+
   async function memberOf(f: Fixture, user: TestUser, count: number): Promise<string[]> {
     const ids: string[] = [];
     for (let i = 0; i < count; i++) {
@@ -88,6 +92,9 @@ describe('HTTP admin API', () => {
       { method: 'POST', url: '/admin/master-key/rotate' },
       { method: 'POST', url: '/admin/root-key/rewrap' },
       { method: 'GET', url: '/admin/audit?limit=10' },
+      { method: 'POST', url: `/admin/projects/${projectId}/deploy-credentials`, payload: { label: 'by-dev' } },
+      { method: 'GET', url: `/admin/projects/${projectId}/deploy-credentials` },
+      { method: 'POST', url: `/admin/projects/${projectId}/deploy-credentials/${randomUUID()}/revoke` },
     ];
     for (const r of routes) {
       const res = await f.t.app.inject({ ...r, headers: bearer(accessToken) });
@@ -99,7 +106,7 @@ describe('HTTP admin API', () => {
 
     const { pool, projectService } = f.t.deps;
     expect(await projectService.get(projectId)).toMatchObject({ activeVersion: 1, rekeyRequired: false });
-    expect(await projectService.isMember(projectId, dev.id)).toBe(true);
+    expect(await memberIds(f, projectId)).toEqual([dev.id]);
     const { rows } = await pool.query(
       `SELECT (SELECT count(*)::int FROM users) AS users, (SELECT count(*)::int FROM projects) AS projects,
               (SELECT count(*)::int FROM master_keys) AS masters,
@@ -108,6 +115,75 @@ describe('HTTP admin API', () => {
     expect(rows[0]).toEqual({ users: 2, projects: 1, masters: 1, disabled: 0 });
     const links = await pool.query('SELECT count(*)::int AS n FROM account_links');
     expect(links.rows[0].n).toBe(0);
+
+    // One row per refusal, with the route's template. The requests without a token left none.
+    const denied = await pool.query(
+      `SELECT user_id, project_id, result, ip, client, detail FROM audit_log WHERE action = 'admin.denied' ORDER BY id`,
+    );
+    expect(denied.rows).toEqual(
+      routes.map((r) => ({
+        user_id: dev.id,
+        project_id: null,
+        result: 'denied',
+        ip: '127.0.0.1',
+        client: 'unknown',
+        detail: { method: r.method, route: templateOf(r.url) },
+      })),
+    );
+  });
+
+  // The path as the server registered it: no id and no query.
+  function templateOf(url: string): string {
+    return url
+      .replace(/\?.*$/, '')
+      .replace(/(\/users)\/[0-9a-f-]{36}/, '$1/:id')
+      .replace(/(\/projects)\/[0-9a-f-]{36}/, '$1/:id')
+      .replace(/(\/members)\/[0-9a-f-]{36}/, '$1/:userId')
+      .replace(/(\/deploy-credentials)\/[0-9a-f-]{36}/, '$1/:credentialId')
+      .replace(/(\/keys)\/\d+/, '$1/:version');
+  }
+
+  test('refused admin requests are recorded up to a limit per user, and are refused past it too', async () => {
+    const f = await setup({ config: { tokenRateLimitPerMin: 3 } });
+    const [one, two] = [await f.t.createUser('developer'), await f.t.createUser('developer')];
+    const tokens = [(await f.t.loginAs(one)).accessToken, (await f.t.loginAs(two)).accessToken];
+    const rows = async (userId: string) => {
+      const { rows } = await f.t.deps.pool.query(
+        `SELECT count(*)::int AS n FROM audit_log WHERE action = 'admin.denied' AND user_id = $1`,
+        [userId],
+      );
+      return rows[0].n;
+    };
+    for (let i = 0; i < 5; i++) {
+      const res = await f.t.app.inject({ method: 'GET', url: '/admin/users', headers: bearer(tokens[0]!) });
+      expect(res.statusCode).toBe(403);
+    }
+    expect(await rows(one.id)).toBe(3);
+    const other = await f.t.app.inject({ method: 'GET', url: '/admin/projects', headers: bearer(tokens[1]!) });
+    expect(other.statusCode).toBe(403);
+    expect(await rows(two.id)).toBe(1);
+    // The administrator's own requests do not count.
+    for (let i = 0; i < 5; i++) expect((await f.req('GET', '/admin/users')).statusCode).toBe(200);
+  });
+
+  test('user emails and project names with control characters are 400', async () => {
+    const f = await setup();
+    for (const c of ['\u0000', '\u0007', '\n', '\u007f', '\u009b']) {
+      const label = `U+${c.charCodeAt(0).toString(16)}`;
+      const user = await f.req('POST', '/admin/users', { email: `a${c}b@test.local`, role: 'developer' });
+      expect(user.statusCode, label).toBe(400);
+      const project = await f.req('POST', '/admin/projects', { name: `a${c}b` });
+      expect(project.statusCode, label).toBe(400);
+      expect(project.json().error, label).toBe('BAD_REQUEST');
+    }
+    const { rows } = await f.t.deps.pool.query(
+      'SELECT (SELECT count(*)::int FROM users) AS users, (SELECT count(*)::int FROM projects) AS projects',
+    );
+    expect(rows[0]).toEqual({ users: 1, projects: 0 });
+    // Whitespace around the name is cut off first, as before.
+    expect((await f.req('POST', '/admin/projects', { name: '\t이름 하나\n' })).statusCode).toBe(201);
+    const listed = await f.req('GET', '/admin/projects');
+    expect(listed.json<Array<{ name: string }>>().map((p) => p.name)).toEqual(['이름 하나']);
   });
 
   test('create user returns an invite url and lists the user as pending', async () => {
@@ -229,13 +305,9 @@ describe('HTTP admin API', () => {
     const dev = await f.t.createUser('developer');
     const [projectId] = await memberOf(f, dev, 1);
     const { accessToken } = await f.t.loginAs(dev);
-    const fetched = await f.t.app.inject({
-      method: 'GET',
-      url: `/projects/${projectId}/keys/active`,
-      headers: bearer(accessToken),
-    });
-    expect(fetched.json().version).toBe(1);
-    const oldKey = Buffer.from(fetched.json().key, 'base64');
+    const session = await openEditSession(f.t, projectId!, accessToken);
+    expect(session.dek.version).toBe(1);
+    const oldKey = Buffer.from(session.dek.key, 'base64');
 
     expect((await f.req('POST', `/admin/users/${dev.id}/disable`)).statusCode).toBe(200);
 
@@ -254,11 +326,7 @@ describe('HTTP admin API', () => {
       'pub fn secret() {}',
     );
 
-    const refetch = await f.t.app.inject({
-      method: 'GET',
-      url: `/projects/${projectId}/keys/2`,
-      headers: bearer(accessToken),
-    });
+    const refetch = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/2', headers: bearer(session.token) });
     expect(refetch.statusCode).toBe(401);
   });
 
@@ -286,7 +354,7 @@ describe('HTTP admin API', () => {
     const res = await f.req('POST', `/admin/projects/${projectId}/members`, { userId: dev.id });
     expect(res.statusCode).toBe(409);
     expect(res.json()).toEqual({ error: 'USER_DISABLED' });
-    expect(await f.t.deps.projectService.isMember(projectId, dev.id)).toBe(false);
+    expect(await memberIds(f, projectId)).toEqual([]);
   });
 
   test('addMember waits for an in-flight disable and then refuses the disabled user', async () => {
@@ -321,7 +389,84 @@ describe('HTTP admin API', () => {
     } finally {
       disabling.release();
     }
-    expect(await projectService.isMember(projectId, dev.id)).toBe(false);
+    expect(await memberIds(f, projectId)).toEqual([]);
+  });
+
+  test('destroy is refused until the project is re-encrypted, or forced', async () => {
+    const f = await setup();
+    const dev = await f.t.createUser('developer');
+    const [projectId] = await memberOf(f, dev, 1);
+    const { accessToken } = await f.t.loginAs(dev);
+    const destroy = (version: number, payload?: unknown) =>
+      f.req('POST', `/admin/projects/${projectId}/keys/${version}/destroy`, payload);
+    const complete = (version: number) =>
+      f.t.app.inject({
+        method: 'POST',
+        url: `/projects/${projectId}/rekey-complete`,
+        headers: bearer(accessToken),
+        payload: { version },
+      });
+
+    expect((await f.req('POST', `/admin/projects/${projectId}/keys/rotate`)).statusCode).toBe(200);
+    for (const payload of [undefined, {}, { force: false }]) {
+      const refused = await destroy(1, payload);
+      expect(refused.statusCode, JSON.stringify(payload)).toBe(409);
+      expect(refused.json()).toEqual({ error: 'REKEY_REQUIRED' });
+    }
+    for (const payload of [{ force: 'true' }, { force: 1 }, { force: true, version: 1 }, { Force: true }, [], 'true']) {
+      const bad = await destroy(1, payload);
+      expect(bad.statusCode, JSON.stringify(payload)).toBeGreaterThanOrEqual(400);
+      expect([400, 415]).toContain(bad.statusCode);
+    }
+    const { rows: kept } = await f.t.deps.pool.query('SELECT status, wrapped IS NOT NULL AS wrapped FROM data_keys WHERE version = 1');
+    expect(kept).toEqual([{ status: 'readonly', wrapped: true }]);
+
+    expect((await complete(2)).statusCode).toBe(204);
+    expect((await destroy(1)).statusCode).toBe(204);
+
+    expect((await f.req('POST', `/admin/projects/${projectId}/keys/rotate`)).statusCode).toBe(200);
+    expect((await destroy(3, { force: true })).json()).toEqual({ error: 'KEY_ACTIVE' });
+    expect((await destroy(2)).statusCode).toBe(409);
+    expect((await destroy(2, { force: true })).statusCode).toBe(204);
+    // Destroying a destroyed version stays a silent 204, also while re-encryption is required.
+    expect((await destroy(2)).statusCode).toBe(204);
+
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT user_id, project_id, result, ip, detail FROM audit_log WHERE action = 'dek.destroy' ORDER BY id`,
+    );
+    const base = { user_id: f.admin.id, project_id: projectId, ip: '127.0.0.1' };
+    const refusedRow = (version: number, reason: string) => ({ ...base, result: 'denied', detail: { version, reason } });
+    expect(rows).toEqual([
+      refusedRow(1, 'rekey_required'),
+      refusedRow(1, 'rekey_required'),
+      refusedRow(1, 'rekey_required'),
+      { ...base, result: 'ok', detail: { version: 1 } },
+      refusedRow(3, 'active'),
+      refusedRow(2, 'rekey_required'),
+      { ...base, result: 'ok', detail: { version: 2, forced: true } },
+    ]);
+  });
+
+  test('an admin session revocation and its audit row are one transaction', async () => {
+    const f = await setup();
+    const dev = await f.t.createUser('developer');
+    const session = await f.t.loginAs(dev);
+    const { pool } = f.t.deps;
+    const epoch = async () => (await pool.query('SELECT session_epoch FROM users WHERE id = $1', [dev.id])).rows[0].session_epoch;
+    const before = await epoch();
+
+    await pool.query('ALTER TABLE audit_log RENAME TO audit_log_moved');
+    expect((await f.req('POST', `/admin/users/${dev.id}/sessions/revoke`)).statusCode).toBe(500);
+    await pool.query('ALTER TABLE audit_log_moved RENAME TO audit_log');
+    expect(await epoch()).toBe(before);
+    const me = await f.t.app.inject({ method: 'GET', url: '/me', headers: bearer(session.accessToken) });
+    expect(me.statusCode).toBe(200);
+
+    expect((await f.req('POST', `/admin/users/${dev.id}/sessions/revoke`)).statusCode).toBe(200);
+    expect(await epoch()).not.toBe(before);
+    expect(await writerOf(pool, `audit_log WHERE action = 'session.revoke'`)).toBe(
+      await writerOf(pool, 'users WHERE id = $1', [dev.id]),
+    );
   });
 
   test('destroy active key returns 409; destroy readonly then fetch returns 410', async () => {
@@ -338,12 +483,12 @@ describe('HTTP admin API', () => {
     expect(active.statusCode).toBe(409);
     expect(active.json()).toEqual({ error: 'KEY_ACTIVE' });
 
-    const destroyed = await f.req('POST', `/admin/projects/${projectId}/keys/1/destroy`);
+    const destroyed = await f.req('POST', `/admin/projects/${projectId}/keys/1/destroy`, { force: true });
     expect(destroyed.statusCode).toBe(204);
     expect(destroyed.body).toBe('');
 
-    const { accessToken } = await f.t.loginAs(dev);
-    const fetch = await f.t.app.inject({ method: 'GET', url: `/projects/${projectId}/keys/1`, headers: bearer(accessToken) });
+    const { token } = await openEditSession(f.t, projectId!, (await f.t.loginAs(dev)).accessToken);
+    const fetch = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/1', headers: bearer(token) });
     expect(fetch.statusCode).toBe(410);
     expect(fetch.json()).toEqual({ error: 'KEY_DESTROYED' });
 
@@ -355,7 +500,8 @@ describe('HTTP admin API', () => {
     );
     expect(rows).toEqual([
       { action: 'dek.rotate', user_id: f.admin.id, project_id: projectId, detail: { version: 2, reason: 'manual' } },
-      { action: 'dek.destroy', user_id: f.admin.id, project_id: projectId, detail: { version: 1 } },
+      { action: 'dek.destroy', user_id: f.admin.id, project_id: projectId, detail: { version: 2, reason: 'active' } },
+      { action: 'dek.destroy', user_id: f.admin.id, project_id: projectId, detail: { version: 1, forced: true } },
     ]);
   });
 
@@ -456,10 +602,16 @@ describe('HTTP admin API', () => {
       const { rows } = await f.t.deps.pool.query(
         `SELECT user_id, detail FROM audit_log WHERE action = 'root_key.rewrap' ORDER BY id`,
       );
-      expect(rows).toEqual([
-        { user_id: f.admin.id, detail: { rewrapped: 1, resealed: 2, resealedPending: 1 } },
-        { user_id: f.admin.id, detail: { rewrapped: 0, resealed: 0, resealedPending: 0 } },
+      // One row for each step: each reseals in its own transaction.
+      expect(rows.map((r) => r.detail)).toEqual([
+        { rewrapped: 1 },
+        { resealed: 2 },
+        { resealedPending: 1 },
+        { rewrapped: 0 },
+        { resealed: 0 },
+        { resealedPending: 0 },
       ]);
+      expect(new Set(rows.map((r) => r.user_id))).toEqual(new Set([f.admin.id]));
     } finally {
       for (const o of opened) {
         await o.app.close();
@@ -562,12 +714,7 @@ describe('HTTP admin API', () => {
     const dev = await f.t.createUser('developer');
     const [projectId] = await memberOf(f, dev, 1);
     const { accessToken } = await f.t.loginAs(dev);
-    const fetched = await f.t.app.inject({
-      method: 'GET',
-      url: `/projects/${projectId}/keys/active`,
-      headers: bearer(accessToken),
-    });
-    const oldKey = fetched.json().key as string;
+    const oldKey = (await openEditSession(f.t, projectId!, accessToken)).dek.key;
     expect((await f.req('POST', `/admin/users/${dev.id}/disable`)).statusCode).toBe(200);
     const newKey = (await f.t.deps.keyService.getActiveProjectKey(projectId!)).key.toString('base64');
 
@@ -602,13 +749,66 @@ describe('HTTP admin API', () => {
 
   test('audit query is validated', async () => {
     const f = await setup();
-    const bad = ['limit=0', 'limit=1001', 'limit=abc', 'limit=1.5', 'limit=-1', 'since=yesterday', 'since=2026-13-01T00:00:00Z'];
+    const bad = [
+      'limit=0',
+      'limit=1001',
+      'limit=abc',
+      'limit=1.5',
+      'limit=-1',
+      'since=yesterday',
+      'since=2026-13-01T00:00:00Z',
+      'before=',
+      'before=0',
+      'before=-1',
+      'before=1.5',
+      'before=abc',
+      'before=9223372036854775808',
+      'before=99999999999999999999',
+      'before=1&before=2',
+      'action=',
+      'action=Login',
+      'action=login%00',
+      "action=login'--",
+      `action=${'a'.repeat(65)}`,
+    ];
     for (const q of bad) {
       const res = await f.req('GET', `/admin/audit?${q}`);
       expect(res.statusCode, q).toBe(400);
       expect(res.json().error).toBe('BAD_REQUEST');
     }
     expect((await f.req('GET', '/admin/audit?limit=1000&since=2026-01-01T00:00:00.000Z')).statusCode).toBe(200);
+  });
+
+  test('audit pages with before, filters by action and refuses an unknown id', async () => {
+    const f = await setup();
+    const projectId = await f.t.deps.projectService.create(projectName());
+    for (let i = 0; i < 3; i++) {
+      expect((await f.req('POST', `/admin/projects/${projectId}/keys/rotate`)).statusCode).toBe(200);
+    }
+    type Entry = { id: string; action: string; detail: { version?: number } };
+    const page = async (q: string): Promise<Entry[]> => {
+      const res = await f.req('GET', `/admin/audit?${q}`);
+      expect(res.statusCode, q).toBe(200);
+      return res.json<Entry[]>();
+    };
+    const all = await page('limit=1000');
+    const paged: Entry[] = [];
+    let q = 'limit=2';
+    for (let entries = await page(q); entries.length > 0 && paged.length <= all.length; entries = await page(q)) {
+      paged.push(...entries);
+      q = `limit=2&before=${entries.at(-1)!.id}`;
+    }
+    expect(paged).toEqual(all);
+
+    const rotations = await page('action=dek.rotate&limit=2');
+    expect(rotations.map((e) => [e.action, e.detail.version])).toEqual([['dek.rotate', 4], ['dek.rotate', 3]]);
+    const older = await page(`action=dek.rotate&limit=2&before=${rotations[1]!.id}`);
+    expect(older.map((e) => e.detail.version)).toEqual([2]);
+    expect(await page('action=no.such')).toEqual([]);
+
+    const unknown = await f.req('GET', '/admin/audit?before=9223372036854775807');
+    expect(unknown.statusCode).toBe(400);
+    expect(unknown.json()).toEqual({ error: 'BAD_REQUEST', message: 'before: no such audit id' });
   });
 
   test('sessions revoke ends every session of the user', async () => {
@@ -641,7 +841,7 @@ describe('HTTP admin API', () => {
 
     const added = await f.req('POST', `/admin/projects/${id}/members`, { userId: dev.id });
     expect(added.statusCode).toBe(204);
-    expect(await f.t.deps.projectService.isMember(id, dev.id)).toBe(true);
+    expect(await memberIds(f, id)).toEqual([dev.id]);
     expect((await f.req('POST', `/admin/projects/${randomUUID()}/members`, { userId: dev.id })).statusCode).toBe(404);
     expect((await f.req('POST', `/admin/projects/${id}/members`, { userId: randomUUID() })).statusCode).toBe(404);
 

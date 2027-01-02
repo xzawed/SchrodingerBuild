@@ -63,7 +63,7 @@ export class HostRepoWriter implements RepoWriter {
   private readonly visibleWaitMs: number;
   private readonly visiblePollMs: number;
   private aborted = false;
-  /** Ends the call in flight (its answer or its wait to show) with `no-session`. */
+  /** Ends the wait for the call in flight: for its answer, or for its writes to show. */
   private interrupt: (() => void) | undefined;
 
   constructor(private readonly deps: HostRepoWriterDeps) {
@@ -87,9 +87,10 @@ export class HostRepoWriter implements RepoWriter {
   }
 
   /**
-   * The session is ending: the call in flight answers `no-session` without waiting for the host, and so does every
-   * later one, which never calls the host. Outbox entries already written stay: the host may be applying them, and
-   * its cleanup removes them once the container is gone.
+   * The session is ending: the call in flight does not wait for the host any more. Without its answer it is `no-session`;
+   * with it, what the host has written is `unconfirmed`. One still writing its outbox entries stops and removes them, and
+   * every later one is `no-session`: neither calls the host. The entries of a call the host has stay: it may be applying
+   * them, and its cleanup removes them once the container is gone.
    */
   abort(): void {
     this.aborted = true;
@@ -98,6 +99,7 @@ export class HostRepoWriter implements RepoWriter {
 
   private async applyCall(writes: readonly RepoWrite[]): Promise<RepoWriteResult[]> {
     const ops = await this.stage(writes);
+    if (ops === undefined) return writes.map(() => NO_SESSION);
     const answer = await this.untilAborted(this.deps.call({ ops }).catch((): HostAnswer => ({ kind: 'error' })));
     if (answer === undefined) return writes.map(() => NO_SESSION);
     if (answer.kind === 'timeout') return writes.map(() => ({ kind: 'unanswered' }));
@@ -106,20 +108,26 @@ export class HostRepoWriter implements RepoWriter {
     if (parsed === undefined) return writes.map(() => ({ kind: 'failed' }));
     if ('invalid' in parsed) return writes.map(() => ({ kind: 'rejected' }));
     const visible = await this.untilAborted(this.waitVisible(writes, parsed.results.map((r) => (r.kind === 'ok' ? r.levels ?? 0 : undefined))));
-    if (visible === undefined) return writes.map(() => NO_SESSION);
     return parsed.results.map((r, i): RepoWriteResult => {
       if (r.kind !== 'ok') return r;
-      const kind = visible[i] ? 'ok' : 'unconfirmed';
+      const kind = visible?.[i] ? 'ok' : 'unconfirmed';
       return r.levels === undefined ? { kind } : { kind, levels: r.levels };
     });
   }
 
-  /** Writes each put's ciphertext to its own new outbox entry; on a failure removes those written and throws. */
-  private async stage(writes: readonly RepoWrite[]): Promise<RepoOp[]> {
+  /**
+   * Writes each put's ciphertext to its own new outbox entry. Removes those written again and throws on a failure, or
+   * gives undefined once `abort` was called.
+   */
+  private async stage(writes: readonly RepoWrite[]): Promise<RepoOp[] | undefined> {
     const written: string[] = [];
+    const unstage = async () => {
+      for (const abs of written) await this.fs.unlink(abs).catch(() => undefined);
+    };
     try {
       const ops: RepoOp[] = [];
       for (const w of writes) {
+        if (this.aborted) break;
         switch (w.op) {
           case 'put': {
             const entry = randomBytes(16).toString('hex');
@@ -144,11 +152,13 @@ export class HostRepoWriter implements RepoWriter {
             break;
         }
       }
-      return ops;
+      if (!this.aborted) return ops;
     } catch (err) {
-      for (const abs of written) await this.fs.unlink(abs).catch(() => undefined);
+      await unstage();
       throw err;
     }
+    await unstage();
+    return undefined;
   }
 
   /** The value, or undefined once `abort` came first. */

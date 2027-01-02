@@ -2,7 +2,8 @@ import { loadConfig } from './config.js';
 import { createDeps } from './deps.js';
 import { buildApp } from './http/app.js';
 import { EnvKeyProvider } from './keys/key-provider.js';
-import { startLockSweeper, startScheduler } from './scheduler.js';
+import { startCleanup, startLockSweeper, startScheduler } from './scheduler.js';
+import { logStartupWarnings } from './startup-warnings.js';
 
 // Never print an error object or stack: pg errors reference the client config, including DATABASE_URL.
 const errorSummary = (err: unknown): string => (err instanceof Error ? `${err.name}: ${err.message}` : 'unknown error');
@@ -16,6 +17,7 @@ async function main(): Promise<void> {
   mailLog = (line) => app.log.info(line);
   let stopScheduler = (): void => {};
   let stopLockSweeper = (): void => {};
+  let stopCleanup = async (): Promise<void> => {};
 
   let shutdown: Promise<void> | undefined;
   const onSignal = (signal: NodeJS.Signals): void => {
@@ -23,8 +25,10 @@ async function main(): Promise<void> {
       app.log.info(`${signal} received, shutting down`);
       stopScheduler();
       stopLockSweeper();
+      const cleanupEnded = stopCleanup();
       await app.close();
       await deps.mail.idle();
+      await cleanupEnded;
       await deps.pool.end();
     })().catch((err: unknown) => {
       console.error(`shutdown failed: ${errorSummary(err)}`);
@@ -40,6 +44,9 @@ async function main(): Promise<void> {
     err === undefined ? app.log.info(msg) : app.log.error(`${msg}: ${errorSummary(err)}`);
   stopScheduler = startScheduler(deps.keyService, { rotationDays: config.masterKeyRotationDays, log: schedulerLog });
   stopLockSweeper = startLockSweeper(deps.lockout, { log: schedulerLog });
+  stopCleanup = startCleanup(deps.cleanup, { log: schedulerLog });
+  // Not awaited: it asks the mail server, which can take as long as a mail.
+  void logStartupWarnings(config, (line) => app.log.warn(line));
 }
 
 main().catch((err: unknown) => {

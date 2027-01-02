@@ -46,7 +46,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - `images/dev-<id>/Dockerfile`(라벨 `io.sbuild.lang=<id>`), `images/image-checks.mjs`의 `TOOL_CHECKS[<id>]`.
 - `languages.json` 항목, `project-config.ts`의 두 튜플, `languages.ts`의 `LANGUAGES[<id>]`(고르기 설명, 캐시 경로, 접두사, 설정, 묶음, 함께 설치되는 확장).
 - **`dev-queue.ts`의 `CANARY_FIXTURES[<id>]`와 `CANARY_SUFFIXES`.** `Record<FixtureLang, …>`이라 목록에 ID를 더하면 타입 검사가 그 항목을 요구한다. 그래서 canary 모양은 7장 n.4(실측 예제)가 아니라 등록 PR에 들어간다. n.4 행의 "언어 항목의 canary 모양"은 [로드맵] 6.2 `[M5-A 구현]`으로 자리가 바뀐 것이다.
-- 시험의 기대값: `languages.test.ts`의 고르기 목록(지금 세 항목을 정확히 비교한다), `extension-bundles.test.ts`(두 편집기 묶음, 아키텍처별 생략, 안내 문구), `languages.test.ts`의 `devCacheTarget keeps the cache paths`(캐시 이름 → 경로)와 `container.test.ts`(볼륨 마운트), C#은 `pinned.test.mjs`와 `packages/ext-ui/.vscodeignore`의 `!resources/csharp-linux-x64.vsix`(그 시험이 요구한다. 없으면 vsce가 파일을 뺀다).
+- 시험의 기대값: `languages.test.ts`의 고르기 목록(지금 세 항목을 정확히 비교한다), `extension-bundles.test.ts`(두 편집기 묶음, 아키텍처별 생략, 안내 문구), `languages.test.ts`의 `devCacheTarget keeps the cache paths`(캐시 이름 → 경로)와 `container.test.ts`(볼륨 마운트), C#은 `pinned.test.mjs`와 `packages/ext-ui/.vscodeignore`의 `!resources/csharp-linux-x64.vsix`(그 시험이 요구한다. 없으면 vsce가 파일을 뺀다). **[2026-12-27 바뀜]** C# 확장은 이제 넣지 않으므로 그 줄이 없어야 한다(7장).
 - 문서: `docs/extension.md`(이미지 표, `dev.caches` 목록, 묶음 표), `docs/operations/offline-mirror.md`(이미지 이름, C#은 고정 VSIX).
 - **판 올림(AGENTS.md):** `images/`를 바꾸므로 `packages/ext-ui/package.json`, `ext-protocol`의 `src`를 바꾸므로 `packages/ext-workspace/package.json`을 그때 `master`에서 하나씩 올린다(2026-12-12 `origin/master` `f0f5b71`: `sbuild-ui` 0.2.1, `sbuild-workspace` 0.3.18). M5-B2와 M5-B4는 `sync`(3.7)도 바꾼다. 같은 PR이면 올림은 한 번이다.
 - 언어끼리 등록 PR이 겹칠 수 있다([로드맵] 7.1). 같은 판으로 올린 두 PR을 막는 필수 상태 검사(WBS 1.2)가 켜졌는지는 각 언어 계획에서 확인한다.
@@ -259,6 +259,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   - **스파이크:** 2회차부터 실행 설정에 `disableASLR: false`가 있었고, 5회차에 `initCommands`를 더하자 됐다([스파이크] 104–107행). 그때 된 것도 둘이 함께 있어서였다.
   - **판단:** 위의 "2번은 건너뛴다"와 "ASLR 키는 1번 하나만"은 통과가 어느 키 덕인지 가리려던 것이다. DAP 요청으로 둘 다 필요함을 가렸으므로 함께 둔다. `lldb-dap.disableASLR`의 확장 기본값은 `true`라서 `false`는 실행 설정으로 복사된다(위 2번 판단). 3번(`launch.json`의 `initCommands`)은 1번과 같은 모양이라 되지 않는다. 사용자의 `launch.json`에는 ASLR 줄이 필요 없다. 자기 `initCommands`나 `disableASLR`을 두면 그 키가 Machine 설정을 덮으므로, `docs/extension.md`가 같은 값을 넣으라고 안내한다. 디버거(9장 Q2 `lldb-dap`)와 컨테이너 권한은 그대로다.
 - **[설계자 판단] 기반은 trixie다.** 다른 이미지는 bookworm이다. 스파이크가 trixie의 LLVM 19로 `lldb-dap`과 clangd를 쟀고, 도구 판을 이미지 하나에서 맞춘다.
+  - **[M8 구현]** Rust 이미지도 `rust:1.88-trixie`로 옮겼다(M8 설계 5.1). 지금 bookworm은 Go, Python, Node.js 이미지이고, Java와 C# 이미지는 Ubuntu 24.04(noble)다.
 - **시험:** GoogleTest와 C++ TestMate다. TestMate는 빌드 폴더의 시험 실행 파일을 찾는다([스파이크] 101행). CMake가 `tests/*.cpp`를 `file(GLOB … CONFIGURE_DEPENDS)`로 모아야 하네스의 canary 시험이 빌드에 들어간다. 큐는 `languageCheck` 전(clangd가 `build/compile_commands.json`을 찾게)과 `canaryFixture` 뒤에 빌드 작업 `m3b-build`를 돌린다.
 - `.c`와 `.cpp`를 한 예제에 둔다([로드맵] 3.2). `languageCheck`와 `debugRun`을 각각 한 번씩 잰다([스파이크] 66–67행처럼).
 - **예제 `examples/cpp`:** 빌드·실행 모두 `debian:trixie-slim`(위 다이제스트)이고, 빌드 이미지는 `clang`, `cmake`, `ninja-build`를 넣는다. `command: [sh, -c, "cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build out"]`, `artifacts: [out/sbuild-example-cpp]`, `network: false`, 실행 `[./out/sbuild-example-cpp]`, 포트 8085. 서버는 POSIX 소켓만 쓴다. `network`는 빌드 명령의 컨테이너에만 걸린다(`build-command.ts`의 `buildRunArgs`). 빌드 이미지는 `docker build -`(빈 컨텍스트, 기본 네트워크)로 따로 만들어지므로 `build.Dockerfile`의 `apt-get`은 된다.
@@ -346,6 +347,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   }
   ```
   SHA-256은 Open VSX의 `.sha256` 파일, 크기는 내려받기 주소의 `Content-Length`(HEAD)다. 둘 다 2026-12-12 조회값이다. 스파이크가 받은 VSIX의 SHA-256도 Open VSX 값과 같았다([스파이크] 150행). 패키징 때 `pinned.mjs`가 크기와 해시를 다시 확인한다.
+  - **[2026-12-27 바뀜]** 아래 판단은 Q3의 새 답으로 바뀌었다. 처음 쓸 때 받고, 위 항목의 `env`는 없어지고 `"bundled": false`가 붙었다(`2026-12-26-csharp-vsix-download-design.md`).
   - **[설계자 판단, 요청자 확인 9장 Q3] VSIX를 `sbuild-ui`에 넣는다.** `sbuild-ui.vsix`가 약 82 MB 커진다(rust-analyzer는 16.9 MB, `pinned-resources.json`). 대신 오프라인 빌드(`SBUILD_CSHARP_VSIX`)와 해시 고정이 rust-analyzer와 같은 방법으로 된다. 처음 쓸 때 받는 방법은 프록시 환경과 공급망 검사를 하나 더 만든다.
 - **아키텍처 생략 알림:** 지금 생략 알림은 하나(`rustAnalyzerUnsupportedArch`, `container-window.ts`)이고 문구가 rust-analyzer와 CodeLLDB를 말한다. C#을 생략할 때 같은 문구가 뜨지 않도록, M5-B4가 생략된 언어를 말하는 알림으로 나누거나 문구가 생략된 확장을 말하게 바꾼다(메시지 ID와 하네스 목록 포함).
 - **VS Code의 VSIX 설치 경로를 더한다**(3.4). 작업 공간 VSIX처럼(`installWithServerCli`) 컨테이너에 복사한 뒤 `code-server --install-extension <파일>`로 설치한다. 의존 확장(`vscode-dotnet-runtime`)을 서버 CLI가 마켓에서 받는지는 재지 않았다([스파이크] 150행은 다른 명령으로 설치했고 `Failed to fetch`로 끝났다). B10처럼 설치된 판이 고정 판인지 검사한다(`m3b.mjs`의 `rustAnalyzerPin`과 같은 틀).
@@ -424,6 +426,8 @@ Q1–Q4의 답에 따라 해당 언어 계획(M5-B2: Q2·Q4, M5-B4: Q1·Q3·Q4)�
 
 - (가) `lldb-dap`(기본값): 이미지의 바이너리를 쓰고 실행 중에 받지 않는다. 기본 seccomp 때문에 ASLR 설정이 필요하다(M5-B2 실측으로 Machine 설정 둘, 5장).
 - (나) CodeLLDB: Rust와 같은 확장이다. 처음 쓸 때 플랫폼 패키지를 받고, Cursor 첫 디버그가 멈춘 기록이 둘이다.
+
+**[요청자 결정 2026-12-27] Q3의 답을 바꿨다.** 처음 쓸 때 받는다(`2026-12-26-csharp-vsix-download-design.md`). 아래는 처음의 질문과 답이다.
 
 **Q3. C# 고정 VSIX를 `sbuild-ui`에 넣을지(7장).** 기본값은 넣는 것이다. `sbuild-ui.vsix`가 약 82 MB 커진다(지금 약 17 MB).
 

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { DEFAULT_IGNORED_MAX_BYTES, MAX_IGNORED_MAX_BYTES } from '@sbuild/ext-protocol';
+import { DEFAULT_IGNORED_MAX_BYTES, DEV_CACHE_NAMES, MAX_IGNORED_MAX_BYTES, isRepoPath } from '@sbuild/ext-protocol';
 import {
   DataDirOverlapError,
   FIXED_PATH,
@@ -37,6 +37,10 @@ import {
   hostForwardCleanupCount,
   hostForwardCheck,
   HOST_FORWARD_MAX_FAILURES,
+  WATCH_NOT_SEEN_LINE,
+  WATCH_SEEN_LINE,
+  hostForwardResult,
+  watchStatus,
   DOT_GIT_ALIAS_CANDIDATES,
   dotGitAliases,
   isDotGitAlias,
@@ -45,7 +49,6 @@ import {
   containerProxySetting,
   devImageBuildArgs,
   proxyEnvArgs,
-  DEFAULT_WORKSPACE_BYTES,
   UnsupportedDotGitError,
   devCacheTarget,
   devCacheVolume,
@@ -54,6 +57,7 @@ import {
   dotGitKind,
   parseImageFacts,
   parseLabels,
+  planTargetTmpfs,
   reloadCanceled,
   dataDirsOverlapById,
   resolveDataDirsApart,
@@ -71,7 +75,10 @@ const DRAFTS = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\drafts\\p\\c';
 const IGNORED = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\ignored\\p\\c';
 const OUTBOX = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\outbox\\p\\c';
 const SECCOMP = 'C:\\ext\\resources\\seccomp.json';
-const DATA = { draftsPath: DRAFTS, ignoredPath: IGNORED, outboxPath: OUTBOX, seccompProfile: SECCOMP };
+const START = 'fedcba98-7654-4321-8fed-cba987654321';
+const DATA = { startId: START, draftsPath: DRAFTS, ignoredPath: IGNORED, outboxPath: OUTBOX, seccompProfile: SECCOMP };
+/** What each is for: docs/extension.md "컨테이너의 권한과 작업 수". */
+const KEPT_CAPABILITIES = ['AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'NET_BIND_SERVICE', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT'];
 
 test('attachedContainerUri hex-encodes {"containerName":"/name"} and round-trips through containerNameFromAuthority', () => {
   const name = 'sbuild-0123456789ab';
@@ -99,12 +106,19 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
   });
   expect(args).toEqual([
     'run', '-d',
-    '--rm', '--read-only',
+    '--rm', '--read-only', '--no-healthcheck',
+    '--cap-drop', 'ALL',
+    ...KEPT_CAPABILITIES.flatMap((name) => ['--cap-add', name]),
+    '--security-opt', 'no-new-privileges',
+    '--pids-limit', '16384',
     '--ulimit', 'core=1',
     '--tmpfs', '/workspace:exec,size=2g',
     '--tmpfs', '/root:exec,size=2g',
     '--tmpfs', '/tmp:exec,size=1g',
     '--tmpfs', '/run/sbuild:size=1m',
+    // Agent host block design 4: the editor reads the watch's status lines with `docker logs`, whatever the engine's default.
+    '--log-driver', 'json-file', '--log-opt', 'max-size=1g', '--log-opt', 'max-file=1',
+    '--label', 'devcontainer.metadata=[{"remoteUser":"root"}]',
     '--security-opt', `seccomp=${SECCOMP}`,
     '--entrypoint', '/usr/bin/tini',
     '--user', '0:0',
@@ -113,6 +127,7 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
     '--label', 'io.sbuild=1',
     '--label', `io.sbuild.project=${PROJECT}`,
     '--label', `io.sbuild.clone=${CLONE}`,
+    '--label', `io.sbuild.start=${START}`,
     '--mount', `type=bind,source=${repoPath},target=/repo,readonly`,
     '--mount', `type=bind,source=${join(repoPath, '.git')},target=/repo/.git,readonly`,
     '--mount', `type=bind,source=${DRAFTS},target=/drafts`,
@@ -156,7 +171,19 @@ test('runArgs puts the seccomp profile right after the fixed flags', () => {
   expect(args.slice(0, 2)).toEqual(['run', '-d']);
   expect(args.slice(2, 2 + n)).toEqual(runFlags);
   expect(args.slice(2 + n, 4 + n)).toEqual(['--security-opt', `seccomp=${SECCOMP}`]);
-  expect(args.filter((a) => a === '--security-opt')).toHaveLength(1);
+  expect(args.filter((a) => a.startsWith('seccomp='))).toHaveLength(1);
+});
+
+// images/test-images.mjs item 15 measures the same in a running container.
+test('runArgs drops every capability except the kept ones, forbids new privileges and limits the number of tasks', () => {
+  const args = runArgs({ name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code' });
+  const options = args.slice(0, args.lastIndexOf('i'));
+  const values = (flag: string) => options.flatMap((a, i) => (a === flag ? [options[i + 1]] : []));
+  expect(values('--cap-drop')).toEqual(['ALL']);
+  expect(values('--cap-add')).toEqual(KEPT_CAPABILITIES);
+  expect(values('--security-opt')).toEqual(['no-new-privileges', `seccomp=${SECCOMP}`]);
+  expect(values('--pids-limit')).toEqual(['16384']);
+  expect(args).not.toContain('--privileged');
 });
 
 // M13 design 5.7: the chosen target's caches and writable paths as tmpfs, between the fixed flags and the profile.
@@ -191,6 +218,27 @@ test('runArgs refuses a relative, unconfined or NUL seccomp path', () => {
   }
 });
 
+// The container extensions take the login user, and VS Code more extensions, from this label, which an image can carry too.
+// Docker keeps the container's own value of a label the image has as well.
+test('runArgs sets the container extensions metadata label to the root user alone', () => {
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA };
+  for (const kind of ['cursor', 'code'] as const) {
+    const args = runArgs({ ...base, kind });
+    const labels = args.filter((_, i) => args[i - 1] === '--label').filter((label) => label.startsWith('devcontainer.metadata='));
+    expect(labels).toHaveLength(1);
+    // Cursor reads an array only (anysphere.remote-containers 1.0.42).
+    expect(JSON.parse(labels[0]!.slice('devcontainer.metadata='.length))).toEqual([{ remoteUser: 'root' }]);
+  }
+});
+
+// Docker keeps the output of an image's HEALTHCHECK in the container's state, whatever the log driver.
+test('runArgs turns the health check of an image off', () => {
+  const args = runArgs({ name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code' });
+  expect(args.filter((a) => a.includes('health'))).toEqual(['--no-healthcheck']);
+  // An option of `docker run`, so before the image.
+  expect(args.indexOf('--no-healthcheck')).toBeLessThan(args.indexOf('i'));
+});
+
 test('runArgs sets the core size limit to 1 so a crashing process leaves no dump on the host', () => {
   const args = runArgs({ name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code' });
   const at = args.flatMap((a, i) => (a === '--ulimit' ? [i] : []));
@@ -206,6 +254,17 @@ test('isDotGitAlias accepts the case variants of .git and of its 8.3 names, noth
   // Grok review: the host folds git~1 onto GIT~1 too, and the number can go past 4.
   for (const n of ['.git', 'git', '.git.', '.git ', '.gıt', 'GIT~10', 'GIT~0', 'GITX~1', '.GIT/x', '../.GIT', '']) expect(isDotGitAlias(n)).toBe(false);
   expect(DOT_GIT_ALIAS_CANDIDATES).toHaveLength(7 + 9 * 8);
+});
+
+test('the paths of git states and histories refuse the same other names of .git as the mounts', () => {
+  for (const name of DOT_GIT_ALIAS_CANDIDATES) {
+    expect(isRepoPath(name), name).toBe(false);
+    expect(isRepoPath(`a/${name}/config`), name).toBe(false);
+  }
+  for (const name of ['git', 'git~', 'git~0', 'GIT~10', 'GITX~1', '.gıt', '.github']) {
+    expect(isDotGitAlias(name), name).toBe(false);
+    expect(isRepoPath(name), name).toBe(true);
+  }
 });
 
 test('runArgs mounts every .git alias read-only, like .git itself', () => {
@@ -252,7 +311,7 @@ test('runArgs rejects a repoPath with a comma or a double quote', () => {
 });
 
 test('runArgs rejects a data folder with a comma, a double quote or a line break', () => {
-  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: 'D:\\r', kind: 'cursor' as const, seccompProfile: SECCOMP };
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, startId: START, repoPath: 'D:\\r', kind: 'cursor' as const, seccompProfile: SECCOMP };
   for (const bad of ['C:\\a,b\\d', 'C:\\a"b\\d', 'C:\\a\nb\\d']) {
     expect(() => runArgs({ ...base, draftsPath: bad, ignoredPath: IGNORED, outboxPath: OUTBOX })).toThrow(UnsupportedDataPathError);
     expect(() => runArgs({ ...base, draftsPath: DRAFTS, ignoredPath: bad, outboxPath: OUTBOX })).toThrow(UnsupportedDataPathError);
@@ -374,7 +433,7 @@ test.runIf(process.platform === 'win32')('resolveDataDirsApart refuses a clone r
     const data = join(base, 'outbox');
     await mkdir(join(data, 'proj'), { recursive: true });
     const unc = `\\\\localhost\\${base[0]!.toLowerCase()}$${join(data, 'proj').slice(2)}`;
-    if (!(await stat(unc).then(() => true, () => false))) ctx.skip();
+    if (!(await stat(unc).then(() => true, () => false))) ctx.skip('the administrative share of this drive is not reachable through localhost');
     await expect(resolveDataDirsApart({ repoPath: unc, dataDirs: [data] })).rejects.toBeInstanceOf(DataDirOverlapError);
     await mkdir(join(base, 'drafts'));
     await expect(resolveDataDirsApart({ repoPath: unc, dataDirs: [join(base, 'drafts')] })).resolves.toBeUndefined();
@@ -622,22 +681,74 @@ test('checkImportSource (POSIX): absolute only, dot segments resolved', () => {
   expect(code('/')).toBe('overlap');
 });
 
-// Seccomp plan Task 2: Docker's error for a profile it cannot open names the path, and the path holds the user name.
-test('a docker run failure log hides the seccomp profile path', () => {
-  const profile = 'C:\\Users\\홍 길동\\x\\seccomp.json';
-  const stderr = `docker: opening seccomp profile (${profile}) failed: open ${profile}: The system cannot find the file specified.`;
-  const line = dockerRunFailureLog({ code: 125, stderr, custom: false, importing: false, seccompProfile: profile });
-  expect(line).not.toContain(profile);
-  expect(line).not.toContain('홍 길동');
-  expect(line).toContain('<seccomp profile>');
-  expect(line.startsWith('docker run exited 125: ')).toBe(true);
+// Docker's own text names folders of this host, and those hold the user name: the log gets fixed words only.
+const DAEMON = 'docker: Error response from daemon: ';
+const HELP = "\n\nRun 'docker run --help' for more information\n";
+const runLog = (stderr: string, code = 125) => dockerRunFailureLog({ code, stderr, custom: false, importing: false });
+const MOUNT_REASON = 'docker run exited 125: a folder to mount is missing or not shared with Docker';
+
+test('a failed mount is logged in fixed words, whichever mount and whichever form of its path Docker names', () => {
+  const data = (kind: string) => ['Users', '홍 길동', 'AppData', 'Local', 'SchrodingerBuild', kind, PROJECT, CLONE];
+  const mounts = [['work', '내 저장소'], ['work', '내 저장소', '.git'], data('drafts'), data('ignored'), data('outbox')];
+  for (const parts of mounts) {
+    const tail = parts.join('/');
+    for (const path of ['C:\\' + parts.join('\\'), 'C:/' + tail, '/c/' + tail, '/mnt/c/' + tail, '/run/desktop/mnt/host/c/' + tail, '/host_mnt/c/' + tail]) {
+      const said = [
+        `invalid mount config for type "bind": bind source path does not exist: ${path}`,
+        `Mounts denied: \nThe path ${path} is not shared from the host and is not known to Docker.`,
+        `error while creating mount source path '${path}': mkdir ${path}: file exists`,
+        `failed to create task for container: runc create failed: error mounting "/run/desktop/mnt/host/c/${tail}" to rootfs at "/repo": not a directory`,
+      ];
+      // Docker Desktop 29 tries to make a missing Windows source itself.
+      if (path.includes(':')) said.push(`mkdir ${path}: Access is denied.`, `mkdir ${path}: The system cannot find the path specified.`);
+      for (const line of said) expect(runLog(DAEMON + line + HELP), line).toBe(MOUNT_REASON);
+    }
+  }
 });
 
-test('dockerRunFailureLog keeps stderr only for a built-in image without an import source', () => {
-  expect(dockerRunFailureLog({ code: 125, stderr: ' boom \n', custom: false, importing: false })).toBe('docker run exited 125: boom');
-  expect(dockerRunFailureLog({ code: 125, stderr: 'D:\\old code\\app', custom: false, importing: true })).toBe('docker run exited 125');
-  expect(dockerRunFailureLog({ code: 1, stderr: 'registry/x', custom: true, importing: false })).toBe('docker run exited 1');
-  expect(dockerRunFailureLog({ code: 1, stderr: 'x', custom: true, importing: true })).toBe('docker run exited 1');
+test('a clone on a network or WSL path that Docker cannot mount is the same reason', () => {
+  const said = [
+    DAEMON + '\\\\server\\share\\홍 길동 is not a valid Windows path',
+    DAEMON + 'accessing specified distro mount service: stat /run/guest-services/distro-services/ubuntu.sock: no such file or directory',
+  ];
+  for (const line of said) expect(runLog(line + HELP), line).toBe(MOUNT_REASON);
+});
+
+test('the other docker failures a user can act on have fixed words too', () => {
+  const pipe = 'npipe:////./pipe/dockerDesktopLinuxEngine';
+  const cases: Array<[stderr: string, reason: string]> = [
+    [`failed to connect to the docker API at ${pipe}; check if the path is correct and if the daemon is running: open //./pipe/x`, 'Docker is not reachable'],
+    ['error during connect: Get "http://127.0.0.1:1/_ping": dial tcp 127.0.0.1:1: connection refused', 'Docker is not reachable'],
+    ['docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?', 'Docker is not reachable'],
+    [DAEMON + 'mkdir /var/lib/docker/overlay2/x: no space left on device', 'no space left for Docker'],
+    // A full disk, not a missing mount source.
+    [DAEMON + 'mkdir C:\\Users\\홍 길동\\x: There is not enough space on the disk.', 'no space left for Docker'],
+    [
+      DAEMON + `Conflict. The container name "/sbuild-0123456789ab" is already in use by container "${'1'.repeat(64)}". You have to remove (or rename) that container.`,
+      'the container name is in use',
+    ],
+    [DAEMON + 'ports are not available: exposing port TCP 127.0.0.1:135 -> 127.0.0.1:0: listen tcp4 127.0.0.1:135: bind: An attempt', 'a port is in use or not allowed'],
+    [DAEMON + 'driver failed: Bind for 0.0.0.0:80 failed: port is already allocated', 'a port is in use or not allowed'],
+    [DAEMON + 'Minimum memory limit allowed is 6MB', 'not enough memory'],
+    [DAEMON + 'OCI runtime create failed: fork/exec /proc/self/exe: cannot allocate memory', 'not enough memory'],
+    ['docker: opening seccomp profile (C:\\Users\\홍 길동\\x\\seccomp.json) failed: open C:\\Users\\홍 길동\\x\\seccomp.json: gone', 'the seccomp profile could not be read'],
+  ];
+  for (const [stderr, reason] of cases) expect(runLog(stderr + HELP), stderr).toBe(`docker run exited 125: ${reason}`);
+});
+
+test('a docker failure without known words is logged as its exit code', () => {
+  expect(runLog(DAEMON + 'boom at C:\\Users\\홍 길동\\x and /run/desktop/mnt/host/c/Users/홍 길동/x' + HELP)).toBe('docker run exited 125');
+  // Not a mount: a program the image lacks.
+  expect(runLog(DAEMON + 'exec: "/usr/bin/tini": stat /usr/bin/tini: no such file or directory' + HELP, 127)).toBe('docker run exited 127');
+  // Docker could not be started, or was stopped at the time limit.
+  expect(runLog('', -1)).toBe('docker run exited -1');
+});
+
+test('dockerRunFailureLog gives a custom image or an import source the exit code only', () => {
+  const stderr = DAEMON + 'invalid mount config for type "bind": bind source path does not exist: D:\\old code\\app';
+  expect(dockerRunFailureLog({ code: 125, stderr, custom: false, importing: true })).toBe('docker run exited 125');
+  expect(dockerRunFailureLog({ code: 125, stderr, custom: true, importing: false })).toBe('docker run exited 125');
+  expect(dockerRunFailureLog({ code: 125, stderr, custom: true, importing: true })).toBe('docker run exited 125');
 });
 
 test('the rekey and import commands are contributed', () => {
@@ -822,6 +933,7 @@ test('machineSettings has the three autosave values from design 7', () => {
     'go.toolsManagement.autoUpdate': false,
     'basedpyright.importStrategy': 'useBundled',
     'python.languageServer': 'None',
+    'python.useEnvironmentsExtension': false,
     'cursorpyright.disableLanguageServices': true,
     'rust-analyzer.debug.engine': 'llvm-vs-code-extensions.lldb-dap',
     'clangd.path': '/usr/bin/clangd',
@@ -922,7 +1034,6 @@ test('runArgs sizes /workspace from dev.memory', () => {
   expect(sized).toEqual(['/workspace:exec,size=4294967296']);
   const plain = tmpfs(runArgs(base())).filter((t) => t.startsWith('/workspace:'));
   expect(plain).toEqual(['/workspace:exec,size=2g']);
-  expect(DEFAULT_WORKSPACE_BYTES).toBe(2 * 1024 ** 3);
 });
 
 test('runArgs mounts each dev cache volume at its fixed path', () => {
@@ -1056,6 +1167,14 @@ test('machineSettings turns the pulled-along Python language servers off', () =>
   expect(s['cursorpyright.disableLanguageServices']).toBe(true);
 });
 
+// Joined measurement 2026-12-28 (VS Code 1.151.1): ms-python.python's pack brings ms-python.vscode-python-envs, a smaller
+// download that arrives and activates first. It then finds no ms-python.python, gives up for the rest of the window, and
+// the first session has no interpreter: no tests, and a debug start that never answers.
+test('machineSettings keeps ms-python.python finding the interpreter itself', () => {
+  // An explicit false: the editor turns the unset default on for some users (an experiment).
+  expect(machineSettings()['python.useEnvironmentsExtension']).toBe(false);
+});
+
 // M5-B2: the image's clangd and lldb-dap, and ASLR left on for the default seccomp profile (M5 language design 5).
 test('machineSettings carries the C/C++ keys', () => {
   const s = machineSettings();
@@ -1111,7 +1230,22 @@ test('the host forwarding cleanup removes the copied files and the forwarded age
   expect(HOST_FORWARD_CLEANUP_SCRIPT).toContain('rm -f -- "$v"');
   expect(HOST_FORWARD_CLEANUP_SCRIPT).not.toContain('for v in $(socks)');
   // It prints only counts: what it removed and what is still there afterwards (fail closed on the second).
-  expect(HOST_FORWARD_CLEANUP_SCRIPT.trimEnd().endsWith('echo "$n $left"')).toBe(true);
+  // The third says whether a credential folder was there when it started, removed or not.
+  expect(HOST_FORWARD_CLEANUP_SCRIPT.trimEnd().endsWith('echo "$n $left $fwd"')).toBe(true);
+});
+
+// Where no process can be started (--pids-limit), the shell gives an empty list and goes on. That is no clean result:
+// images/test-images.mjs item 16 runs the script there.
+test('the host forwarding cleanup answers only when it read the sockets of every process, twice', () => {
+  const lines = HOST_FORWARD_CLEANUP_SCRIPT.split('\n');
+  const socks = lines.find((l) => l.startsWith('socks() {'));
+  expect(socks).toMatch(/done; echo end; \}$/);
+  // The names stay on the lines, so no value of an environment entry reads as the last line.
+  expect(socks).not.toContain('cut');
+  const reads = lines.filter((l) => l.startsWith('while IFS= read -r v; do'));
+  expect(reads).toHaveLength(2);
+  for (const line of reads) expect(line).toContain('do if [ "$v" = end ]; then lists=$((lists+1)); continue; fi; v=${v#*=}; ');
+  expect(lines.at(-2)).toBe('[ "$lists" = 2 ] || exit 1');
 });
 
 // Agent host forwarding plan, Task 2: VS Code 1.149.0+ opens git.sock and ssh-agent.sock in /tmp/vscode-ah-fwd-* and
@@ -1127,6 +1261,11 @@ test('the host forwarding cleanup removes and counts the agent host paths', () =
   expect(fwd).toBeGreaterThan(gnupg);
   expect(rest).toBeGreaterThan(fwd);
   for (const at of [gnupg, fwd, rest]) expect(lines[at]).toContain('if [ -e "$p" ] || [ -L "$p" ]; then');
+  // Only the credential folders are the channel, and they are noted before their removal (agent host block design 4).
+  expect(lines[fwd]).toContain('then fwd=1; rm -rf');
+  expect(lines.filter((l) => l.includes('fwd=1'))).toHaveLength(1);
+  expect(lines.indexOf('fwd=0')).toBeGreaterThan(-1);
+  expect(lines.indexOf('fwd=0')).toBeLessThan(fwd);
   // GnuPG's sockets without -r: a linked /root/.gnupg must not lose a folder in its target (Grok review of PR #151).
   expect(lines[gnupg]).toContain('rm -f -- "$p" 2>/dev/null && n=$((n+1))');
   // rm -r for the folders; its errors would name the path.
@@ -1137,13 +1276,84 @@ test('the host forwarding cleanup removes and counts the agent host paths', () =
   expect(HOST_FORWARD_CLEANUP_SCRIPT).not.toMatch(/\bls\b/);
 });
 
-test('hostForwardCleanupCount reads the removed and left counts the cleanup prints', () => {
-  expect(hostForwardCleanupCount('0 0\n')).toEqual({ removed: 0, left: 0 });
-  expect(hostForwardCleanupCount('3 1\n')).toEqual({ removed: 3, left: 1 });
+test('hostForwardCleanupCount reads the removed and left counts and the channel the cleanup prints', () => {
+  expect(hostForwardCleanupCount('0 0 0\n')).toEqual({ removed: 0, left: 0, channel: false });
+  expect(hostForwardCleanupCount('3 1 1\n')).toEqual({ removed: 3, left: 1, channel: true });
   expect(hostForwardCleanupCount('')).toBeUndefined();
-  expect(hostForwardCleanupCount('3\n')).toBeUndefined();
-  expect(hostForwardCleanupCount('x 0\n')).toBeUndefined();
-  expect(hostForwardCleanupCount('1 0\n2 0\n')).toBeUndefined();
+  expect(hostForwardCleanupCount('3 0\n')).toBeUndefined();
+  expect(hostForwardCleanupCount('3 0 2\n')).toBeUndefined();
+  expect(hostForwardCleanupCount('x 0 0\n')).toBeUndefined();
+  expect(hostForwardCleanupCount('1 0 0\n2 0 0\n')).toBeUndefined();
+});
+
+// Agent host block design 4: what the watch says about VS Code's credential channels, read with `docker logs -t`.
+const at = (sec: number) => `2026-12-27T01:02:${String(sec).padStart(2, '0')}.123456789Z`;
+const logs = (stderr: string, more: { code?: number; stdout?: string } = {}) => ({ code: 0, stdout: '', ...more, stderr });
+
+test('watchStatus reads the watch\'s status lines', () => {
+  const not = (sec: number) => `${at(sec)} ${WATCH_NOT_SEEN_LINE}\n`;
+  const seen = (sec: number) => `${at(sec)} ${WATCH_SEEN_LINE}\n`;
+  expect(watchStatus(logs(not(1) + not(6)))).toEqual({ state: 'notSeen', last: at(6) });
+  // Seen once is enough, wherever it stands: a reloaded window reads the whole log again.
+  expect(watchStatus(logs(not(1) + seen(6) + seen(11)))).toEqual({ state: 'seen', last: at(11) });
+  expect(watchStatus(logs(seen(1) + not(6)))).toEqual({ state: 'seen', last: at(6) });
+  expect(watchStatus(logs(not(1) + `${at(2)} sbuild-watch: removed 1 forwarding path(s)\n`))).toEqual({ state: 'notSeen', last: at(1) });
+});
+
+test('watchStatus does not take silence, a failed read or other output for an answer', () => {
+  const not = `${at(1)} ${WATCH_NOT_SEEN_LINE}\n`;
+  expect(watchStatus(logs(''))).toEqual({ state: 'none' });
+  expect(watchStatus(logs(`${at(1)} sbuild-watch: removed 2 forwarding path(s)\n`))).toEqual({ state: 'none' });
+  // docker() gives -1 and a cut output past its 64 MiB, whatever it holds.
+  expect(watchStatus(logs(not, { code: -1 }))).toEqual({ state: 'failed' });
+  expect(watchStatus(logs(not, { code: 1 }))).toEqual({ state: 'failed' });
+  // A channel in the part that was read is an answer all the same.
+  expect(watchStatus(logs(`${not}${at(2)} ${WATCH_SEEN_LINE}\n`, { code: -1 })).state).toBe('seen');
+  // The watch writes to stderr only.
+  expect(watchStatus(logs('', { stdout: not }))).toEqual({ state: 'none' });
+  for (const line of [`${at(1)} x ${WATCH_NOT_SEEN_LINE}`, `${at(1)} ${WATCH_NOT_SEEN_LINE} x`, `${at(1)}  ${WATCH_NOT_SEEN_LINE}`, WATCH_NOT_SEEN_LINE, `x ${WATCH_NOT_SEEN_LINE}`]) {
+    expect(watchStatus(logs(`${line}\n`)), line).toEqual({ state: 'none' });
+  }
+});
+
+test('watchStatus counts only lines after the last one read', () => {
+  const not = (sec: number) => `${at(sec)} ${WATCH_NOT_SEEN_LINE}\n`;
+  // `docker logs --since` gives the line of that very time again: a stopped watch must not look alive.
+  expect(watchStatus(logs(not(6)), at(6))).toEqual({ state: 'none' });
+  expect(watchStatus(logs(not(1) + not(6)), at(6))).toEqual({ state: 'none' });
+  expect(watchStatus(logs(not(6) + not(11)), at(6))).toEqual({ state: 'notSeen', last: at(11) });
+  expect(watchStatus(logs(not(6) + `${at(11)} ${WATCH_SEEN_LINE}\n`), at(6))).toEqual({ state: 'seen', last: at(11) });
+});
+
+test('the watch writes the lines the editor reads', () => {
+  const watch = readFileSync(join(__dirname, '..', '..', '..', 'images', 'common', 'sbuild-watch'), 'utf8').replaceAll('\r\n', '\n');
+  const prefix = /^\s*echo "(sbuild-watch: agent host channel )\$channel" >&2$/m.exec(watch)?.[1];
+  expect(prefix).toBeDefined();
+  const values = [...watch.matchAll(/\bchannel=(?:'([^']*)'|(\w+))/g)].map((m) => m[1] ?? m[2]);
+  expect(values).toEqual(['not seen', 'seen']);
+  expect(values.map((v) => `${prefix}${v}`)).toEqual([WATCH_NOT_SEEN_LINE, WATCH_SEEN_LINE]);
+});
+
+test('hostForwardResult: a channel that was there is never clean, and no answer is a failure', () => {
+  const counts = (removed: number, left: number, channel = false) => ({ removed, left, channel });
+  expect(hostForwardResult(counts(0, 0), 'notSeen')).toBe('clean');
+  // Copied settings and forwarded agents that are gone again: as before.
+  expect(hostForwardResult(counts(3, 0), 'notSeen')).toBe('clean');
+  expect(hostForwardResult(counts(3, 1), 'notSeen')).toBe('left');
+  // Removed, but it was there: a connection made before stays open.
+  expect(hostForwardResult(counts(1, 0, true), 'notSeen')).toBe('left');
+  expect(hostForwardResult(counts(0, 0), 'seen')).toBe('left');
+  expect(hostForwardResult(counts(0, 0), 'none')).toBe('failed');
+  expect(hostForwardResult(counts(0, 0), 'failed')).toBe('failed');
+  expect(hostForwardResult(undefined, 'notSeen')).toBe('failed');
+  // What is known to be there wins over what could not be asked.
+  expect(hostForwardResult(undefined, 'seen')).toBe('left');
+  expect(hostForwardResult(counts(0, 1), 'none')).toBe('left');
+  expect(hostForwardResult(counts(1, 0, true), 'failed')).toBe('left');
+  // Cursor has no agent host: its log is not read, and the cleanup counts as before.
+  expect(hostForwardResult(counts(0, 0), undefined)).toBe('clean');
+  expect(hostForwardResult(counts(0, 1), undefined)).toBe('left');
+  expect(hostForwardResult(undefined, undefined)).toBe('failed');
 });
 
 // Cursor Security Agent on PR #109: container code could keep the periodic cleanup failing (kill it, time it out)
@@ -1215,6 +1425,36 @@ test('editorWritablePaths lists every place the editor container can write', () 
     devCacheTarget('pip'),
     '/cache/deps',
   ]);
+});
+
+// `planTargetTmpfs` and `editorWritablePaths` know the container's mounts from lists of their own. What `runArgs` mounts
+// is read from its arguments, so a mount added there alone fails here.
+test('the lists of the mounts and of the writable places cover everything runArgs mounts', () => {
+  const caches = [...DEV_CACHE_NAMES];
+  const targetTmpfs = ['/cache/deps', '/srv/out'];
+  const atOrUnder = (path: string, base: string) => path === base || path.startsWith(`${base}/`);
+  for (const kind of ['cursor', 'code'] as const) {
+    const args = runArgs({ ...base(), kind, repoPath: HOST_REPO, importPath: HOST_IMPORT, dotGitAliases: ['.GIT', 'GIT~1'], caches, targetTmpfs });
+    const mounted = [
+      ...tmpfs(args).map((t) => ({ path: t.slice(0, t.indexOf(':')), writable: true })),
+      ...mounts(args).map((m) => {
+        const fields = m.split(',');
+        return { path: fields.find((f) => f.startsWith('target='))!.slice('target='.length), writable: !fields.includes('readonly') };
+      }),
+    ];
+    // Nothing mounts in the container by another flag.
+    expect(args.filter((a) => /^(?:-v|--volume|--volumes-from|--device)(?:=|$)/.test(a))).toEqual([]);
+
+    // No target path may be put at one of them (its own tmpfs are the plan itself).
+    for (const { path } of mounted.filter((m) => !targetTmpfs.includes(m.path))) {
+      expect(planTargetTmpfs({ caches: [path], writable: [], devCaches: caches }).kind, path).toBe('clash');
+    }
+
+    const writable = editorWritablePaths({ devCaches: caches, targetTmpfs });
+    for (const { path } of mounted.filter((m) => m.writable)) expect(writable.some((w) => atOrUnder(path, w)), path).toBe(true);
+    // And the list names no place that is not there.
+    for (const path of writable) expect(mounted.map((m) => m.path)).toContain(path);
+  }
 });
 
 test('loader verdict', () => {

@@ -10,6 +10,8 @@ export const ACTIVE_PREFIX = 'sbuild.active/';
 
 export const activeKey = (containerName: string) => `${ACTIVE_PREFIX}${containerName}`;
 export const noticeKey = (clonePath: string) => `sbuild.notice/${normalizeClonePath(clonePath)}`;
+/** `EndCounts` of the end whose reason is under `noticeKey`. */
+export const noticeCountsKey = (clonePath: string) => `sbuild.noticeCounts/${normalizeClonePath(clonePath)}`;
 export const installAttemptsKey = (containerName: string) => `sbuild.installAttempts/${containerName}`;
 /** Epoch ms when this profile's container window on that container last closed. */
 export const detachedKey = (containerName: string) => `sbuild.detached/${containerName}`;
@@ -20,6 +22,18 @@ export const noticeShownKey = (id: RustDebugNotice) => `sbuild.noticeShown/${id}
 /** Once per profile, language and set of missing tools (M13 design 5.8): fixed names only. */
 export const toolsNoticeKey = (lang: BuiltinDevImage, missing: readonly string[]) =>
   `sbuild.noticeShown/languageToolsMissing/${lang}/${missing.join(',')}`;
+
+/** Workspace trust offer (`workspace-trust.ts`): the editor start it was last shown in, or that it must not be shown again. */
+export const workspaceTrustAskedKey = 'sbuild.workspaceTrustAsked';
+/** `true` once the note that this clone need not be trusted was shown. */
+export const folderTrustedNoticeKey = (clonePath: string) => `sbuild.folderTrusted/${normalizeClonePath(clonePath)}`;
+/** The editor configuration of the clone's root the user confirmed: one SHA-256 hex digest, never a name. */
+export const editorConfigSeenKey = (clonePath: string) => `sbuild.editorConfigSeen/${normalizeClonePath(clonePath)}`;
+/** The editor start in which the user closed the notice about configuration that could not be read in full. */
+export const editorConfigUnreadKey = (clonePath: string) => `sbuild.editorConfigUnread/${normalizeClonePath(clonePath)}`;
+
+/** `true` once this profile confirmed sending a login of that project to that server (`login.ts`). */
+export const serverConfirmedKey = (projectId: string, origin: string) => `sbuild.serverConfirmed/${projectId}/${origin}`;
 
 /** SecretStorage key of the edit session token. */
 export const editSessionSecretKey = (projectId: string, cloneId: string) => `sbuild.editSession/${projectId}/${cloneId}`;
@@ -35,6 +49,34 @@ export interface ActiveRecord {
   importPending?: true;
   /** M3-B design 5.12: foreign entries in the clone when editing started (SHA-256 hex only, never a name). */
   cloneBaseline?: string[] | 'unknown';
+  /** How many foreign entries the baseline took in that were new since the clone's last check: the container window says so. */
+  foreignAdopted?: number;
+  /** A window of this container has sent `WS.start`: its workspace may hold what the clone does not. */
+  syncStarted?: true;
+  /** An earlier session of the clone went without the end flow, and this start took its record: the container window says so. */
+  leftUnconfirmed?: true;
+}
+
+/** Whether the record's container, or the one before it, went without anybody saying what became of the last changes. */
+export function endUnconfirmed(record: ActiveRecord | undefined): boolean {
+  return record?.syncStarted === true || record?.leftUnconfirmed === true;
+}
+
+/** What the end of a session has to say about saved files (session-end design 5.5). */
+export interface EndCounts {
+  /** Saved files that are in drafts instead of the clone. */
+  kept: number;
+  /** What is in neither. Unknown: not counted in time, or no answer. */
+  lost: number | 'unknown';
+}
+
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+
+/** A stored value that is no `EndCounts` says that nothing is confirmed. */
+export function parseEndCounts(value: unknown): EndCounts | undefined {
+  if (value === undefined) return undefined;
+  const { kept, lost } = (value ?? {}) as Record<string, unknown>;
+  return isCount(kept) && (isCount(lost) || lost === 'unknown') ? { kept, lost } : { kept: 0, lost: 'unknown' };
 }
 
 /** Above this many foreign entries the baseline is not kept: every foreign entry then counts as new. */
@@ -93,5 +135,8 @@ export function parseActiveRecord(value: unknown): ActiveRecord | undefined {
     server: v.server,
     ...(v.importPending === true ? { importPending: true as const } : {}),
     ...(v.cloneBaseline !== undefined ? { cloneBaseline: parseCloneBaseline(v.cloneBaseline) } : {}),
+    ...(Number.isSafeInteger(v.foreignAdopted) && (v.foreignAdopted as number) > 0 ? { foreignAdopted: v.foreignAdopted as number } : {}),
+    ...(v.syncStarted === true ? { syncStarted: true as const } : {}),
+    ...(v.leftUnconfirmed === true ? { leftUnconfirmed: true as const } : {}),
   };
 }

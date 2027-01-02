@@ -1,5 +1,5 @@
 import type { ServerClient } from '@sbuild/edit-client';
-import { WS, type SaveDraftsResult, type UntitledDraft } from '@sbuild/ext-protocol';
+import { WS, parseStopResult, type StopResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { endTrust, scanClone, type CloneScan } from './clone-check.js';
 import { sessionDataDirs } from './container.js';
@@ -7,24 +7,30 @@ import { cloneContainerCount, containerGone, removeContainer } from './docker.js
 import {
   END_CLONE_SCAN_TIMEOUT_MS,
   END_CLOSE_TIMEOUT_MS,
-  END_DRAFTS_TIMEOUT_MS,
   END_HOST_CLEANUP_TIMEOUT_MS,
   END_REMOVE_TIMEOUT_MS,
   END_SAVE_TIMEOUT_MS,
-  END_TOKEN_DELETE_TIMEOUT_MS,
-  END_TOKEN_TIMEOUT_MS,
-  WS_STOP_TIMEOUT_MS,
+  END_WRITE_TIMEOUT_MS,
+  asksWorkspaceToFinish,
+  confirmedGone,
+  countsToSay,
   dropsSessionRecord,
+  endCounts,
   endStateWrites,
+  endToken,
+  finishedLine,
   reopenDecision,
-  writesDrafts,
+  trustOutcome,
+  withTimeout,
+  type TrustOutcome,
 } from './end-rules.js';
+import { raiseEndSignal } from './end-signal.js';
 import type { UiContext } from './extension.js';
 import { safeErrorName, type EndSessionReason } from './notices.js';
 import { BUTTONS } from './prompt-ids.js';
 import { cleanupIfGoneWithin } from './repo-apply.js';
 import { updateTogether } from './state-batch.js';
-import type { ActiveRecord, CloneTrust } from './state-keys.js';
+import { noticeCountsKey, parseEndCounts, type ActiveRecord, type CloneTrust } from './state-keys.js';
 
 const MAX_CLOSE_ROUNDS = 200;
 
@@ -37,6 +43,8 @@ export interface EndTarget {
   stopLoops(): void;
   /** M7 design 5.6: no new repo apply call; waits up to END_REPO_APPLY_WAIT_MS for the calls already taken. */
   closeRepoApply(): Promise<void>;
+  /** The name this window sent with `WS.start`, if it sent one (end-signal.ts). */
+  endSignal?: string;
 }
 
 function tabUri(tab: vscode.Tab): vscode.Uri | undefined {
@@ -71,20 +79,6 @@ export function untitledTabs(): UntitledTab[] {
   return out;
 }
 
-/** Untitled text documents that hold content, for WS.saveDrafts. Never logged. */
-export function untitledDrafts(): UntitledDraft[] {
-  const out: UntitledDraft[] = [];
-  for (const doc of vscode.workspace.textDocuments) {
-    if (doc.uri.scheme !== 'untitled') continue;
-    const text = doc.getText();
-    if (text.length === 0) continue;
-    out.push({ name: doc.uri.path.split('/').pop() || 'Untitled', text });
-  }
-  return out;
-}
-
-const countText = (v: unknown): string => (typeof v === 'number' ? String(v) : 'n/a');
-
 /** Closes every dirty editor without saving, so no hot exit backup is left once the window switches. */
 async function revertAndCloseDirty(abort: { aborted: boolean }): Promise<void> {
   for (let round = 0; round < MAX_CLOSE_ROUNDS && !abort.aborted; round++) {
@@ -106,44 +100,15 @@ async function revertAndCloseDirty(abort: { aborted: boolean }): Promise<void> {
   }
 }
 
-async function withTimeout<T>(p: Thenable<T>, ms: number): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      Promise.resolve(p),
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/** `stopped` ends the server session first, then the token leaves SecretStorage. */
-async function endToken(ctx: UiContext, target: EndTarget, reason: EndSessionReason): Promise<void> {
+function endTargetToken(ctx: UiContext, target: EndTarget, reason: EndSessionReason): Promise<void> {
   const { record, client } = target;
-  const deleteToken = async () => {
-    const deleting = ctx.tokens.delete(record.projectId, record.cloneId).then(() => true);
-    if ((await withTimeout(deleting, END_TOKEN_DELETE_TIMEOUT_MS)) === undefined) ctx.log('token delete timed out');
-  };
-  try {
-    if (reason === 'stopped') {
-      const revoke = async () => {
-        // A stop pressed early in setup arrives before the window has read its token.
-        const token = target.token ?? (await ctx.tokens.get(record.projectId, record.cloneId).catch(() => undefined));
-        if (token !== undefined) await client.endEditSession(token).catch(() => {});
-      };
-      if ((await withTimeout(revoke().then(() => true).catch(() => true), END_TOKEN_TIMEOUT_MS)) === undefined) {
-        ctx.log('ending the server session timed out');
-      }
-      await deleteToken();
-    } else if (reason === 'expired' || reason === 'revoked') {
-      await deleteToken();
-    }
-  } catch {
-    // SecretStorage failures must not keep the window in the container.
-  }
+  return endToken(reason, {
+    token: target.token,
+    stored: () => ctx.tokens.get(record.projectId, record.cloneId, client.baseUrl),
+    endAtServer: (token) => client.endEditSession(token),
+    deleteStored: () => ctx.tokens.delete(record.projectId, record.cloneId),
+    log: ctx.log,
+  });
 }
 
 /** Counts only. */
@@ -173,7 +138,7 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   target.stopLoops();
 
   // 2. Save what can be saved while the workspace extension still holds the keys. saveFiles skips
-  // untitled editors instead of opening Save As dialogs; their content goes into the drafts (3).
+  // untitled editors instead of opening Save As dialogs; the workspace extension makes drafts of them (3).
   if (reason === 'stopped') {
     try {
       const saving = Promise.resolve(vscode.commands.executeCommand('workbench.action.files.saveFiles')).then(() => true);
@@ -183,29 +148,17 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
     }
   }
 
-  // 3. Unsaved editors become encrypted drafts on the host. Only the counts come back.
-  if (writesDrafts(reason)) {
+  // 3. The workspace extension's end step (session-end design 5.3): unsaved editors become drafts, the clone gets what it
+  // does not have yet, the files it did not get become drafts too, and the keys go. Only the counts come back.
+  let result: StopResult | undefined;
+  if (asksWorkspaceToFinish(reason)) {
+    // Beside the command: whichever comes first starts the step, and both get its answer.
+    if (target.endSignal !== undefined) raiseEndSignal({ outboxPath: sessionDataDirs(record).outbox, name: target.endSignal, log: ctx.log });
     try {
-      const saving = Promise.resolve(
-        vscode.commands.executeCommand<Partial<SaveDraftsResult> | undefined>(WS.saveDrafts, { untitled: untitledDrafts() }),
-      ).then((result) => ({ result }));
-      const done = await withTimeout(saving, END_DRAFTS_TIMEOUT_MS);
-      ctx.log(
-        done === undefined
-          ? 'drafts timed out'
-          : `drafts saved=${countText(done.result?.saved)} failed=${countText(done.result?.failed)}`,
-      );
-    } catch (err) {
-      ctx.log(`drafts failed: ${safeErrorName(err)}`);
-    }
-  }
-
-  // 4. Let the workspace extension flush and drop its keys. A gone container cannot answer. A
-  // saveDrafts still running past its limit delays WS.stop in the workspace; this limit bounds both.
-  if (reason !== 'container_gone') {
-    try {
-      const stopping = Promise.resolve(vscode.commands.executeCommand(WS.stop)).then(() => true);
-      ctx.log(`end: WS.stop ${(await withTimeout(stopping, WS_STOP_TIMEOUT_MS)) === undefined ? 'timed out' : 'done'}`);
+      const finishing = Promise.resolve(vscode.commands.executeCommand<unknown>(WS.stop)).then((answer) => ({ answer }));
+      const done = await withTimeout(finishing, END_WRITE_TIMEOUT_MS);
+      result = parseStopResult(done?.answer);
+      ctx.log(`end: WS.stop ${done === undefined ? 'timed out' : `done ${finishedLine(result)}`}`);
     } catch {
       // The container is removed next anyway.
       ctx.log('end: WS.stop failed');
@@ -214,7 +167,7 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
     ctx.log('end: WS.stop skipped');
   }
 
-  // 4b. M7 design 5.6: the last sync of step 4 wrote through the host; from here no new write reaches the clone. The
+  // 4. M7 design 5.6: the last sync of step 3 wrote through the host; from here no new write reaches the clone. The
   // calls already taken get END_REPO_APPLY_WAIT_MS, then nothing more is renamed into the clone.
   await target.closeRepoApply().catch(() => undefined);
   ctx.log('end: repo apply closed');
@@ -226,22 +179,17 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   closing.aborted = true;
 
   // 6. Container and token side by side
-  let removed = false;
-  await Promise.all([
-    withTimeout(
+  const remove = async (): Promise<boolean> => {
+    const from = performance.now();
+    const ok = await withTimeout(
       removeContainer(name, END_REMOVE_TIMEOUT_MS).catch(() => false),
       END_REMOVE_TIMEOUT_MS,
-    ).then(
-      (ok) => {
-        removed = ok === true;
-        if (!removed) ctx.log(`docker rm -f ${name} failed`);
-      },
-      () => ctx.log(`docker rm -f ${name} timed out`),
-    ),
-    endToken(ctx, target, reason),
-  ]);
-  // M3-B design 5.12: only a container confirmed gone can no longer write into the clone.
-  if (removed) removed = (await containerGone(name).catch(() => undefined)) === true;
+    );
+    if (ok !== true) ctx.log(`docker rm -f ${name} ${ok === undefined ? 'timed out' : 'failed'}`);
+    // M3-B design 5.12: only a container confirmed gone can no longer write into the clone.
+    return confirmedGone(from, (limitMs) => withTimeout(containerGone(name, limitMs), limitMs));
+  };
+  const [removed] = await Promise.all([remove(), endTargetToken(ctx, target, reason)]);
   ctx.log(`end: container removed=${removed}`);
 
   // 7-8. Back to the ciphertext view; the local window shows the notice (9). M3-B design 5.12: only a clone with
@@ -259,19 +207,21 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   }
   const decision = reopenDecision({ removed, scan, baseline: record.cloneBaseline ?? 'unknown' });
   // The clone's lasting record: trusted again only after a clean check or an explicit open (M3-B design 5.12).
-  const trust = async (outcome: 'open' | 'accepted' | 'flagged' | 'stay'): Promise<CloneTrust> => {
-    // Never trusted while any container of this clone exists: another window may have started one meanwhile.
-    const clear = outcome !== 'open' && outcome !== 'accepted' ? true : (await cloneContainerCount(record.cloneId).catch(() => undefined)) === 0;
-    return endTrust(record.cloneBaseline ?? 'unknown', clear ? outcome : 'flagged', scan, record.clonePath);
-  };
+  const trust = async (outcome: TrustOutcome): Promise<CloneTrust> =>
+    endTrust(record.cloneBaseline ?? 'unknown', await trustOutcome(outcome, () => cloneContainerCount(record.cloneId)), scan, record.clonePath);
   // The only global state write of the end flow, once the slow work and the prompt are done (endStateWrites). The
   // record, with the clone baseline, stays until then: if the editor dies during the scan or the prompt, the next
   // start still compares against it (M3-B design 5.12).
   const writeState = async (clone: CloneTrust) => {
     if (dropsSessionRecord(decision)) ctx.onRecordDropped?.();
+    // Read only now: another window may have opened the clone and shown the waiting numbers while the prompt was open.
+    const counts = countsToSay(
+      parseEndCounts(ctx.ext.globalState.get(noticeCountsKey(record.clonePath))),
+      endCounts({ syncStarted: record.syncStarted === true, reason, result }),
+    );
     await updateTogether(
       ctx.ext.globalState,
-      endStateWrites({ reason, clonePath: record.clonePath, containerName: name, cloneId: record.cloneId, trust: clone, decision }),
+      endStateWrites({ reason, counts, record, containerName: name, trust: clone, decision }),
     );
   };
   ctx.log(`clone reopen: ${decision.action}${decision.action === 'ask' ? ` (${decision.count ?? 'unknown'} new)` : ''}`);
@@ -290,8 +240,9 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
       { modal: true },
     );
   } else {
-    // No file manager: Explorer showing the clone, or even its parent, can render a planted desktop.ini (the
-    // container can mark the clone folder read-only through the bind mount), which reaches remote servers (NTLM).
+    // No file manager: Explorer showing the clone, or even its parent, can render a desktop.ini found there, which
+    // reaches remote servers (NTLM). The container cannot write the clone or its attributes since M7 (`/repo` is
+    // read-only); kept as a second layer (M7 design 5.9).
     const { copyPath, open } = BUTTONS.cloneForeignEntries;
     const count = decision.count === undefined ? '몇 개' : `${decision.count}개`;
     const choice = await ctx.prompts.message(

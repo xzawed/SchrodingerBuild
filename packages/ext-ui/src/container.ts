@@ -9,6 +9,7 @@ import {
   IMPORT_ROOT,
   MAX_IGNORED_MAX_BYTES,
   OUTBOX_ROOT,
+  PING_DEADLINE_MS,
   REPO_ROOT,
   WORKSPACE_ROOT,
   BUILTIN_DEV_IMAGES,
@@ -323,13 +324,71 @@ function mountSource(mount: Record<string, unknown>): string | undefined {
 }
 
 /**
- * A custom image's stderr carries its name, and with an import source it can carry the bind source path. Docker's error
- * for a seccomp profile it cannot open names the profile path, which holds the user name: that path is replaced.
+ * What Docker says when it fails, and the fixed words the log gets for it: the failures a user can act on
+ * (docs/extension.md lists them). Docker's own text never goes to the log: it names folders of this host, also in forms
+ * of its own (`/run/desktop/mnt/host/c/...`). The first match counts, so a full disk comes before a mount: Docker
+ * Desktop tries to make a missing Windows mount source, and that `mkdir` can fail for either.
  */
-export function dockerRunFailureLog(p: { code: number; stderr: string; custom: boolean; importing: boolean; seccompProfile?: string }): string {
-  if (p.custom || p.importing) return `docker run exited ${p.code}`;
-  const stderr = p.seccompProfile ? p.stderr.split(p.seccompProfile).join('<seccomp profile>') : p.stderr;
-  return `docker run exited ${p.code}: ${stderr.trim()}`;
+const DOCKER_FAILURES: ReadonlyArray<readonly [said: RegExp, reason: string]> = [
+  [/error during connect|failed to connect to the docker API|cannot connect to the docker daemon|for API route and version/i, 'Docker is not reachable'],
+  [/no space left on device|not enough space on the disk|not enough free space/i, 'no space left for Docker'],
+  [/container name .+ is already in use/i, 'the container name is in use'],
+  [/ports are not available|port is already allocated|address already in use/i, 'a port is in use or not allowed'],
+  [/minimum memory limit|cannot allocate memory/i, 'not enough memory'],
+  [/opening seccomp profile/i, 'the seccomp profile could not be read'],
+  [
+    /bind source path does not exist|is not shared from the host|error while creating mount source path|daemon: mkdir (?:[a-z]:|\\\\)|error mounting "\/|is not a valid Windows path|accessing specified distro mount service/i,
+    'a folder to mount is missing or not shared with Docker',
+  ],
+  [
+    /failed to resolve source metadata|failed to do request|failed to fetch|temporary failure|no such host|could not (?:resolve host|download)|handshake timeout|i\/o timeout|connection timed out|proxyconnect|x509:|toomanyrequests/i,
+    'a download failed (network or proxy)',
+  ],
+];
+
+const dockerFailureReason = (output: string): string => {
+  const reason = DOCKER_FAILURES.find(([said]) => said.test(output))?.[1];
+  return reason === undefined ? '' : `: ${reason}`;
+};
+
+/** A custom image or an import source gets the exit code only. */
+export function dockerRunFailureLog(p: { code: number; stderr: string; custom: boolean; importing: boolean }): string {
+  return `docker run exited ${p.code}${p.custom || p.importing ? '' : dockerFailureReason(p.stderr)}`;
+}
+
+/** `docker build` of a built-in image: the exit code, the step that failed, a fixed reason and where its output is. */
+export function imageBuildFailureLog(p: { code: number; stderr: string }): string {
+  // The summary of the failed step: an earlier step may have said the same words and gone on. Docker puts a time or a
+  // step number before every line a step prints, so no such line starts like this.
+  const summary = p.stderr.slice(Math.max(0, p.stderr.search(/^------\r?\n > \[/m)));
+  const step = /^ > \[(?:[^\]]* )?(\d+\/\d+)\]/m.exec(summary)?.[1];
+  // Docker has no record of a build that did not start.
+  const recorded = /^#\d+ /m.test(p.stderr);
+  return [
+    `docker build exited ${p.code}`,
+    step === undefined ? '' : ` at step ${step}`,
+    dockerFailureReason(summary),
+    recorded ? '. Docker keeps the output of its last builds: docker buildx history logs' : '',
+  ].join('');
+}
+
+/**
+ * Reads the plain progress output of `docker build` in chunks and passes on the number of each step (`2/9`) the first
+ * time its header shows. Nothing else of the output is passed on.
+ */
+export function imageBuildSteps(onStep: (step: string) => void): (text: string) => void {
+  const seen = new Set<string>();
+  let rest = '';
+  return (text) => {
+    const lines = (rest + text).split('\n');
+    rest = lines.pop()!;
+    for (const line of lines) {
+      const step = /^#\d+ \[(?:[^\]]* )?(\d+\/\d+)\]/.exec(line)?.[1];
+      if (step === undefined || seen.has(step)) continue;
+      seen.add(step);
+      onStep(step);
+    }
+  };
 }
 
 /**
@@ -369,13 +428,16 @@ export function sessionDataDirs(ids: { projectId: string; cloneId: string }): { 
  */
 export const WATCH_ENTRYPOINT = '/usr/bin/tini';
 export const WATCH_COMMAND = ['--', '/usr/local/bin/sbuild-watch'] as const;
-/** sbuild-watch stops the container once the alive file is this old (or, without one, the container). */
-export const ALIVE_TIMEOUT_SEC = 290;
+/**
+ * sbuild-watch stops the container once the alive file is this old (or, without one, the container). The workspace
+ * extension locks itself after the same silence.
+ */
+export const ALIVE_TIMEOUT_SEC = PING_DEADLINE_MS / 1000;
 
 /**
- * Fixed `sh -c` script: refreshes the watch's alive file while the workspace extension install waits on the
- * editor's publisher-trust dialog. Pings need that extension, and the watch counts from container start
- * (M3-B design 5.5). Runs only while that install waits, so it stops when the editor dies.
+ * Fixed `sh -c` script: refreshes the watch's alive file while the workspace extension is installed, which in Cursor
+ * waits on the editor's publisher-trust dialog. Pings need that extension, and the watch counts from container start
+ * (M3-B design 5.5). Runs only during that install, so it stops when the editor dies.
  */
 export const SETUP_ALIVE_SCRIPT = `touch ${ALIVE_FILE}`;
 
@@ -404,32 +466,39 @@ export const FIXED_EXEC_ENV: readonly string[] = [
  * connections through it. The sockets the container's processes are told to use are found through their environment,
  * whatever their names; only those under /tmp, /root and /run are removed (never a workspace file). Prints how many
  * entries it removed and how many are still there afterwards: anything left (a socket it could not remove, one
- * outside those folders) ends the session (fail closed, security review).
+ * outside those folders) ends the session (fail closed, security review). The third number is 1 when a credential folder
+ * of VS Code's agent host was there, removed or not: a connection made before stays open (agent host block design 4).
+ * It prints nothing when it could not look at every process: at the container's limit on tasks (`run-flags.json`) the
+ * shell cannot start `tr` and `grep`, and an empty list is not a clean one. `end` closes a whole list; an entry's line
+ * begins with its name, so no value can read as it.
  */
 export const HOST_FORWARD_CLEANUP_SCRIPT = [
   'n=0',
   'left=0',
+  'fwd=0',
+  'lists=0',
   'files="/root/.gitconfig /root/.config/git/config /root/.ssh/known_hosts /root/.docker/config.json /root/.gnupg/S.gpg-agent /root/.gnupg/S.gpg-agent.* /tmp/cursor-remote-ssh-*.sock /tmp/vscode-ssh-auth-*.sock /tmp/vscode-remote-containers-*.js"',
-  "socks() { for e in /proc/[0-9]*/environ; do tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-; done; }",
+  "socks() { for e in /proc/[0-9]*/environ; do tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)='; done; echo end; }",
   'for f in $files; do if [ -e "$f" ] || [ -L "$f" ]; then rm -f -- "$f" && n=$((n+1)); fi; done',
   // VS Code 1.149.0+'s agent host: git.sock and ssh-agent.sock in /tmp/vscode-ah-fwd-*, links to forwarded sockets in
   // other /tmp/vscode-ah-* folders, and the GPG agent in GnuPG's socket folder (agent host forwarding plan). The same
   // globs as images/common/sbuild-watch: GnuPG's sockets first and without -r (a folder in a linked /root/.gnupg's
   // target stays, and is counted below), then the credential folders, then the rest. rm's errors would name the path.
   'for p in /root/.gnupg/S.*; do if [ -e "$p" ] || [ -L "$p" ]; then rm -f -- "$p" 2>/dev/null && n=$((n+1)); fi; done',
-  'for p in /tmp/vscode-ah-fwd-*; do if [ -e "$p" ] || [ -L "$p" ]; then rm -rf -- "$p" 2>/dev/null && n=$((n+1)); fi; done',
+  'for p in /tmp/vscode-ah-fwd-*; do if [ -e "$p" ] || [ -L "$p" ]; then fwd=1; rm -rf -- "$p" 2>/dev/null && n=$((n+1)); fi; done',
   'for p in /tmp/vscode-ah-*; do if [ -e "$p" ] || [ -L "$p" ]; then rm -rf -- "$p" 2>/dev/null && n=$((n+1)); fi; done',
   // One path per line, read as one word (a path may hold a space; Grok review). A here-document keeps the loop in
   // this shell (so the counts survive) without a temp file in /tmp that container code could replace.
-  'while IFS= read -r v; do case "$v" in /tmp/*|/root/*|/run/*) if [ -S "$v" ] || [ -L "$v" ]; then rm -f -- "$v" && n=$((n+1)); fi;; esac; done <<SBUILD_SOCKS',
+  'while IFS= read -r v; do if [ "$v" = end ]; then lists=$((lists+1)); continue; fi; v=${v#*=}; case "$v" in /tmp/*|/root/*|/run/*) if [ -S "$v" ] || [ -L "$v" ]; then rm -f -- "$v" && n=$((n+1)); fi;; esac; done <<SBUILD_SOCKS',
   '$(socks)',
   'SBUILD_SOCKS',
   'for f in $files; do if [ -e "$f" ] || [ -L "$f" ]; then left=$((left+1)); fi; done',
   'for p in /tmp/vscode-ah-* /root/.gnupg/S.*; do if [ -e "$p" ] || [ -L "$p" ]; then left=$((left+1)); fi; done',
-  'while IFS= read -r v; do if [ -n "$v" ] && { [ -S "$v" ] || [ -L "$v" ]; }; then left=$((left+1)); fi; done <<SBUILD_SOCKS',
+  'while IFS= read -r v; do if [ "$v" = end ]; then lists=$((lists+1)); continue; fi; v=${v#*=}; if [ -n "$v" ] && { [ -S "$v" ] || [ -L "$v" ]; }; then left=$((left+1)); fi; done <<SBUILD_SOCKS',
   '$(socks)',
   'SBUILD_SOCKS',
-  'echo "$n $left"',
+  '[ "$lists" = 2 ] || exit 1',
+  'echo "$n $left $fwd"',
 ].join('\n');
 
 /**
@@ -451,9 +520,54 @@ export function hostForwardCheck(failures: number, result: 'clean' | 'left' | 'f
 }
 
 /** What `HOST_FORWARD_CLEANUP_SCRIPT` prints; undefined for anything else. */
-export function hostForwardCleanupCount(stdout: string): { removed: number; left: number } | undefined {
-  const m = /^(\d{1,6}) (\d{1,6})\n?$/.exec(stdout);
-  return m === null ? undefined : { removed: Number(m[1]), left: Number(m[2]) };
+export function hostForwardCleanupCount(stdout: string): HostForwardCounts | undefined {
+  const m = /^(\d{1,6}) (\d{1,6}) ([01])\n?$/.exec(stdout);
+  return m === null ? undefined : { removed: Number(m[1]), left: Number(m[2]), channel: m[3] === '1' };
+}
+
+export interface HostForwardCounts {
+  removed: number;
+  left: number;
+  /** A credential folder of VS Code's agent host was there when the cleanup started. */
+  channel: boolean;
+}
+
+/** The two status lines of `images/common/sbuild-watch`: at its start and every 5 s, on stderr. */
+export const WATCH_NOT_SEEN_LINE = 'sbuild-watch: agent host channel not seen';
+export const WATCH_SEEN_LINE = 'sbuild-watch: agent host channel seen';
+const WATCH_LINE = new RegExp(`^(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{9}Z) (${WATCH_NOT_SEEN_LINE}|${WATCH_SEEN_LINE})$`, 'gm');
+
+/**
+ * `none`: no status line (an old watch, or a stopped one). `failed`: the log could not be read, or not all of it, and
+ * what was read holds no `seen`.
+ */
+export type WatchState = 'seen' | 'notSeen' | 'none' | 'failed';
+
+/**
+ * What the watch said in one `docker logs -t` answer (agent host block design 4). `last` is the time of its last line,
+ * for the next read: `--since` gives the line of that very time again, so lines up to `after` do not count. Docker
+ * writes every time in UTC with nine digits, so times compare as text.
+ */
+export function watchStatus(read: { code: number; stdout: string; stderr: string }, after?: string): { state: WatchState; last?: string } {
+  let last: string | undefined;
+  let seen = false;
+  for (const [, time, line] of read.stderr.matchAll(WATCH_LINE)) {
+    if (after !== undefined && time! <= after) continue;
+    last = time;
+    if (line === WATCH_SEEN_LINE) seen = true;
+  }
+  if (seen) return { state: 'seen', last };
+  if (read.code !== 0) return { state: 'failed' };
+  return last === undefined ? { state: 'none' } : { state: 'notSeen', last };
+}
+
+/**
+ * One cleanup and what the watch said, as one result. A channel that was there is 'left' although it was removed: a
+ * connection made before stays open. `watch` is undefined in Cursor, which has no agent host.
+ */
+export function hostForwardResult(counts: HostForwardCounts | undefined, watch: WatchState | undefined): 'clean' | 'left' | 'failed' {
+  if (watch === 'seen' || (counts !== undefined && (counts.channel || counts.left > 0))) return 'left';
+  return counts === undefined || watch === 'none' || watch === 'failed' ? 'failed' : 'clean';
 }
 
 // M3-B design 5.8: a proxy for dev image builds and the dev container, where container DNS cannot resolve
@@ -519,9 +633,6 @@ export function devImageBuildArgs(tag: string, imagesDir: string, lang: DevImage
 export function localPortHostVerdict(value: unknown): 'ok' | 'exposed' {
   return value === undefined || value === 'localhost' ? 'ok' : 'exposed';
 }
-
-/** `/workspace` tmpfs size when `dev.memory` is absent; `run-flags.json` holds the same value (2g). */
-export const DEFAULT_WORKSPACE_BYTES = 2 * 1024 ** 3;
 
 // Dependency caches (M3-B design 5.6, D7): fixed names on fixed paths, so a compile cache or a language-server
 // index can never be put on a disk volume. Each language entry in languages.ts holds the paths of its caches;
@@ -589,9 +700,9 @@ function caseVariants(name: string): string[] {
 /**
  * Other names of the clone's `.git` on a case-insensitive host (Windows NTFS, macOS APFS): its case variants, and
  * the Windows 8.3 short names `GIT~1`–`GIT~9` in every case (the host folds `git~1` onto `GIT~1`). In the container
- * they reach the host `.git` through the writable `/repo` mount (M3-B final review, measured: writes and a config
- * rewrite through `.GIT`, `.Git` and `GIT~1` succeeded), so each one the host resolves to `.git` gets the same
- * read-only mount. A case-sensitive host resolves none of them.
+ * they reach the host `.git` through the `/repo` mount, so each one the host resolves to `.git` gets the same
+ * read-only mount (M3-B final review, measured while `/repo` was writable). Since M7 `/repo` is read-only itself; these
+ * mounts are kept as a second layer (M7 design 5.9). A case-sensitive host resolves none of them.
  */
 export const DOT_GIT_ALIAS_CANDIDATES: readonly string[] = [
   ...caseVariants('.git').filter((n) => n !== '.git'),
@@ -648,6 +759,8 @@ export function runArgs(p: {
   image: string;
   projectId: string;
   cloneId: string;
+  /** New for every start: names its container among all of the clone (`removeFailedStart`). */
+  startId: string;
   repoPath: string;
   draftsPath: string;
   ignoredPath: string;
@@ -710,6 +823,8 @@ export function runArgs(p: {
     `io.sbuild.project=${p.projectId}`,
     '--label',
     `io.sbuild.clone=${p.cloneId}`,
+    '--label',
+    `io.sbuild.start=${p.startId}`,
     // M7: the container never writes the clone; the engine hands its writes to the host through /outbox.
     '--mount',
     `type=bind,source=${p.repoPath},target=${REPO_ROOT},readonly`,

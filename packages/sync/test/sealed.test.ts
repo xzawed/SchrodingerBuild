@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { expect, test } from 'vitest';
-import { DecryptionError, encryptFile } from '@sbuild/crypto';
+import { DecryptionError, decryptFile, encryptFile } from '@sbuild/crypto';
 import {
   MAX_META_BYTES,
   RecordError,
@@ -8,6 +8,7 @@ import {
   openRecord,
   sealRecord,
   type SealedKind,
+  type SealedMeta,
 } from '../src/sealed.js';
 import { OTHER_PROJECT_ID, PROJECT_ID } from './helpers.js';
 
@@ -174,4 +175,58 @@ test('isSafeRecordPath', () => {
   expect(isSafeRecordPath('.')).toBe(false);
   expect(isSafeRecordPath('a\u007f')).toBe(false);
   expect(isSafeRecordPath('a\u0000')).toBe(false);
+});
+
+// ---- A saved file as a draft (session-end design 5.3) ---------------------------------------
+
+const HASH_A = 'a'.repeat(64);
+const HASH_B = 'b'.repeat(64);
+
+function sealSaved(meta: object): Buffer {
+  return sealRecord({
+    kind: 'draft',
+    fileName: draftName,
+    projectId: PROJECT_ID,
+    dekVersion: 3,
+    key,
+    meta: { path: 'a.bin', ...meta } as SealedMeta,
+    content: Buffer.from([0xff, 0x00, 0x80]),
+  });
+}
+
+test('saved and sent survive seal and open', () => {
+  const meta = { baseHash: HASH_A, saved: true as const, sent: [HASH_B, HASH_A] };
+  expect(openDraft(sealSaved(meta))).toMatchObject({ kind: 'ok', meta: { path: 'a.bin', ...meta }, content: Buffer.from([0xff, 0x00, 0x80]) });
+});
+
+test('a record without saved opens as before', () => {
+  const opened = openDraft(seal());
+  expect(opened.kind === 'ok' && Object.keys(opened.meta)).toEqual(['path', 'baseHash']);
+});
+
+test('saved with untitled, and a malformed saved or sent, are BAD_META', () => {
+  for (const meta of [
+    { path: 'Untitled-1', untitled: true, saved: true },
+    { path: 'a', saved: false },
+    { path: 'a', saved: 'yes' },
+    { path: 'a', saved: true, sent: 'x' },
+    { path: 'a', saved: true, sent: [HASH_A, 'zz'] },
+    { path: 'a', saved: true, sent: Array(9).fill(HASH_A) },
+  ]) {
+    expect(codeOf(() => openDraft(rawRecord(meta)))).toBe('BAD_META');
+    expect(codeOf(() => sealSaved(meta))).toBe('BAD_META');
+  }
+});
+
+test('the previous version opens a saved record as a plain draft', () => {
+  const data = sealSaved({ baseHash: HASH_A, saved: true, sent: [HASH_B] });
+  const { plaintext } = decryptFile({ data, relPath: `.sbuild-draft/${draftName}`, getKey: () => key });
+  const end = 4 + plaintext.readUInt32BE(0);
+  const meta = JSON.parse(plaintext.subarray(4, end).toString('utf8')) as Record<string, unknown>;
+  // The checks and the fields of 0.3.59: it looks at nothing else, and puts the text back where the file is at its base.
+  const { path, baseHash, untitled } = meta;
+  expect(typeof path === 'string' && isSafeRecordPath(path)).toBe(true);
+  expect(typeof baseHash === 'string' && /^[0-9a-f]{64}$/.test(baseHash)).toBe(true);
+  expect(untitled).toBeUndefined();
+  expect({ path, baseHash, content: plaintext.subarray(end) }).toEqual({ path: 'a.bin', baseHash: HASH_A, content: Buffer.from([0xff, 0x00, 0x80]) });
 });

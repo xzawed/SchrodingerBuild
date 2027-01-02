@@ -5,10 +5,11 @@ import * as fsp from 'node:fs/promises';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi, type TestContext } from 'vitest';
 import { encryptFile, encryptPath, parseHeader } from '@sbuild/crypto';
 import type { RepoExpect, RepoOp } from '@sbuild/ext-protocol';
-import { RepoApplier, type RepoApplyFs, cleanupHostSide, cleanupIfGone, cleanupIfGoneWithin, noSessionResult } from '../src/repo-apply.js';
+import { newEndSignalName, raiseEndSignal } from '../src/end-signal.js';
+import { RepoApplier, type RepoApplyFs, SLOW_APPLY_MS, cleanupHostSide, cleanupIfGone, cleanupIfGoneWithin, noSessionResult } from '../src/repo-apply.js';
 
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
 const OTHER_PROJECT = '9a8b7c6d-5555-4666-8777-888899990000';
@@ -35,14 +36,14 @@ interface World {
   logs: string[];
 }
 
-async function world(opts: { fs?: RepoApplyFs; renameRetryMs?: readonly number[]; clone?: string } = {}): Promise<World> {
+async function world(opts: { fs?: RepoApplyFs; renameRetryMs?: readonly number[]; clone?: string; now?: () => number } = {}): Promise<World> {
   const clone = opts.clone ?? (await tempDir('sbuild-apply-clone-'));
   if (opts.clone === undefined) await mkdir(join(clone, '.git'));
   const outbox = await tempDir('sbuild-apply-outbox-');
   const logs: string[] = [];
   const applier = new RepoApplier(
     { clonePath: clone, projectId: PROJECT, outboxPath: outbox },
-    { log: (line) => logs.push(line), fs: opts.fs, renameRetryMs: opts.renameRetryMs ?? [1, 1, 1] },
+    { log: (line) => logs.push(line), fs: opts.fs, renameRetryMs: opts.renameRetryMs ?? [1, 1, 1], ...(opts.now === undefined ? {} : { now: opts.now }) },
   );
   // Every answer in every test: kinds and levels only, so no path, name or entry id can be in it.
   const apply = applier.apply.bind(applier);
@@ -123,6 +124,16 @@ function hookedFs(
 const fsError = (code: string) => Object.assign(new Error(code), { code });
 const isTempPath = (p: unknown) => typeof p === 'string' && p.split(/[\\/]/).at(-1)!.startsWith('.sbtmp-');
 
+/** A link to a file. Skips the test on a Windows without Developer Mode or the privilege, which cannot create one. */
+async function fileLink(context: TestContext, target: string, path: string): Promise<void> {
+  try {
+    await symlink(target, path, 'file');
+  } catch (err) {
+    if (WIN && (err as NodeJS.ErrnoException).code === 'EPERM') context.skip('symlink creation refused (EPERM) on Windows');
+    throw err;
+  }
+}
+
 test('put copies a valid entry into the clone and deletes the outbox entry', async () => {
   const w = await world();
   const top = cipher('top');
@@ -176,10 +187,9 @@ test('put answers changed when the target differs from expect, or is a folder or
   expect(w.logs).toEqual(['repo apply: ok=1 changed=6 rejected=0 failed=0 no-session=0']);
 });
 
-test('an outbox entry that is a link, a folder or a fifo fails without being opened and the clone is untouched', async () => {
+test('an outbox entry that is a folder, a junction or a fifo fails without being opened and the clone is untouched', async () => {
   const opened: string[] = [];
   const w = await world({ fs: hookedFs((method, args) => void (method === 'open' && opened.push(String(args[0])))) });
-  const real = await stage(w, cipher('real'));
   // Not an op: what the junction points at.
   const kept = randomBytes(16).toString('hex');
   await mkdir(join(w.outbox, kept));
@@ -190,18 +200,9 @@ test('an outbox entry that is a link, a folder or a fifo fails without being ope
   await writeFile(join(w.outbox, folder, 'nested', 'deep'), cipher('deep'));
   const junction = randomBytes(16).toString('hex');
   if (WIN) await symlink(join(w.outbox, kept), join(w.outbox, junction), 'junction');
-  const link = randomBytes(16).toString('hex');
-  let linked = true;
-  try {
-    await symlink(join(w.outbox, real), join(w.outbox, link), 'file');
-  } catch (err) {
-    // Windows without Developer Mode or the privilege cannot create symlinks.
-    if (!WIN) throw err;
-    linked = false;
-  }
   const fifo = randomBytes(16).toString('hex');
   if (!WIN) execFileSync('mkfifo', [join(w.outbox, fifo)]);
-  const entries = [folder, ...(WIN ? [junction] : [fifo]), ...(linked ? [link] : [])];
+  const entries = [folder, WIN ? junction : fifo];
 
   const result = await w.applier.apply({
     ops: entries.map((entry, i) => ({ op: 'put', path: enc(`t${i}`), entry, expect: ABSENT })),
@@ -210,13 +211,27 @@ test('an outbox entry that is a link, a folder or a fifo fails without being ope
   expect(result).toEqual({ results: entries.map(() => ({ kind: 'failed' })) });
   for (const entry of entries) expect(opened.some((p) => p.endsWith(entry))).toBe(false);
   expect(await tree(w.clone)).toEqual([]);
-  // What the links point at is not removed through them. A folder entry is not walked while the container runs: it
+  // What the junction points at is not removed through it. A folder entry is not walked while the container runs: it
   // could become a link during the walk. The cleanup does it once no container of the clone exists.
-  expect(existsSync(join(w.outbox, real))).toBe(true);
   expect(existsSync(join(w.outbox, kept, 'inside'))).toBe(true);
   expect(existsSync(join(w.outbox, folder, 'nested', 'deep'))).toBe(true);
   await cleanupHostSide({ clonePath: w.clone, outboxPath: w.outbox });
   expect(await readdir(w.outbox)).toEqual([]);
+});
+
+test('an outbox entry that is a file link fails without being opened and what it points at stays', async (context) => {
+  const opened: string[] = [];
+  const w = await world({ fs: hookedFs((method, args) => void (method === 'open' && opened.push(String(args[0])))) });
+  const real = await stage(w, cipher('real'));
+  const link = randomBytes(16).toString('hex');
+  await fileLink(context, join(w.outbox, real), join(w.outbox, link));
+
+  const result = await w.applier.apply({ ops: [{ op: 'put', path: enc('t'), entry: link, expect: ABSENT }] });
+
+  expect(result).toEqual({ results: [{ kind: 'failed' }] });
+  expect(opened.some((p) => p.endsWith(link))).toBe(false);
+  expect(await tree(w.clone)).toEqual([]);
+  expect(existsSync(join(w.outbox, real))).toBe(true);
 });
 
 test('an outbox entry replaced between lstat and open fails', async () => {
@@ -303,6 +318,100 @@ test('an entry changed during the copy fails', async () => {
   expect(await w.applier.apply({ ops: [op] })).toEqual({ results: [{ kind: 'failed' }] });
   expect(await tree(w.clone)).toEqual([]);
   expect(await readdir(w.outbox)).toEqual([]);
+});
+
+/** Runs `change` on the entry right before the temp file is made, and counts the bytes and writes that go into it. */
+async function putChangedDuringCopy(
+  data: Buffer,
+  change: (entryPath: string, w: World) => Promise<void>,
+  onWrite: (w: World) => Promise<void> = async () => undefined,
+): Promise<{ w: World; result: unknown; bytes: number; writes: number }> {
+  let entryPath = '';
+  let bytes = 0;
+  let writes = 0;
+  const w = await world({
+    fs: hookedFs(
+      async (method, args) => {
+        if (method === 'open' && args[1] === 'wx') await change(entryPath, w);
+      },
+      (handle, args) =>
+        args[1] === 'wx'
+          ? (new Proxy(handle, {
+              get(target, key) {
+                if (key === 'write') {
+                  return async (buffer: Buffer, offset: number, length: number, position: number) => {
+                    writes++;
+                    bytes += length;
+                    await onWrite(w);
+                    return target.write(buffer, offset, length, position);
+                  };
+                }
+                const value = Reflect.get(target, key) as unknown;
+                return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+              },
+            }) as fsp.FileHandle)
+          : handle,
+    ),
+  });
+  const op = await putOp(w, enc('d/a'), data);
+  entryPath = join(w.outbox, (op as { entry: string }).entry);
+  return { w, result: await w.applier.apply({ ops: [op] }), bytes, writes };
+}
+
+test('an entry that grows during the copy fails without its new bytes being copied', async () => {
+  const data = cipher('a');
+  const { w, result, bytes } = await putChangedDuringCopy(data, (entry) => fsp.appendFile(entry, Buffer.alloc(100 * data.length, 1)));
+
+  expect(result).toEqual({ results: [{ kind: 'failed' }] });
+  // Never more than the size that was checked.
+  expect(bytes).toBeLessThanOrEqual(data.length);
+  expect(await tree(w.clone)).toEqual([`${enc('d')}/`]);
+  expect(await readdir(w.outbox)).toEqual([]);
+});
+
+test('an entry that shrinks during the copy fails', async () => {
+  const data = cipher('a longer text');
+  // The header stays whole, so only the length can tell.
+  const { w, result } = await putChangedDuringCopy(data, (entry) => fsp.truncate(entry, data.length - 1));
+
+  expect(result).toEqual({ results: [{ kind: 'failed' }] });
+  expect(await tree(w.clone)).toEqual([`${enc('d')}/`]);
+  expect(await readdir(w.outbox)).toEqual([]);
+});
+
+test('a copy stops at its next buffer once close stopped waiting', async () => {
+  // Three buffers and a bit.
+  const data = cipher('x'.repeat(3 * 1024 * 1024));
+  const { w, result, writes } = await putChangedDuringCopy(data, async () => undefined, (at) => at.applier.close(0));
+
+  expect(result).toEqual({ results: [{ kind: 'no-session' }] });
+  expect(writes).toBe(1);
+  expect(await tree(w.clone)).toEqual([`${enc('d')}/`]);
+  expect(await readdir(w.outbox)).toEqual([]);
+});
+
+test('a folder someone else makes in between is used, and a file there answers changed', async () => {
+  let make: 'folder' | 'file' | 'never' = 'folder';
+  let mkdirs = 0;
+  const w = await world({
+    fs: hookedFs(async (method, args) => {
+      if (method !== 'mkdir') return;
+      mkdirs++;
+      if (make === 'folder') await fsp.mkdir(String(args[0]));
+      else if (make === 'file') await writeFile(String(args[0]), 'x');
+      // Said to exist, but not there when it is looked at again.
+      else throw fsError('EEXIST');
+    }),
+  });
+
+  expect(await w.applier.apply({ ops: [{ op: 'mkdir', path: enc('d') }] })).toEqual({ results: [{ kind: 'ok' }] });
+  expect((await fsp.lstat(at(w, enc('d')))).isDirectory()).toBe(true);
+  make = 'file';
+  expect(await w.applier.apply({ ops: [{ op: 'mkdir', path: enc('f') }] })).toEqual({ results: [{ kind: 'changed' }] });
+  mkdirs = 0;
+  make = 'never';
+  expect(await w.applier.apply({ ops: [{ op: 'mkdir', path: enc('n') }] })).toEqual({ results: [{ kind: 'failed' }] });
+  expect(mkdirs).toBe(2);
 });
 
 async function linkedAncestor(type: 'dir' | 'junction'): Promise<void> {
@@ -418,6 +527,31 @@ test('prune never removes the clone root', async () => {
   expect(await w.applier.apply({ ops: [{ op: 'prune', path: enc('e/f') }] })).toEqual({ results: [{ kind: 'ok', levels: 2 }] });
   expect(existsSync(clone)).toBe(true);
   expect(await readdir(clone)).toEqual([]);
+});
+
+test('a slow call is one more line with its op count and time, the wait for the calls before it included', async () => {
+  let at = 1_000;
+  /** How far each lstat of the clone moves the clock. */
+  let step = 0;
+  const w = await world({ fs: hookedFs((method) => void (method === 'lstat' && (at += step))), now: () => at });
+  const mkdirOp = (rel: string): RepoOp => ({ op: 'mkdir', path: enc(rel) });
+
+  expect(await w.applier.apply({ ops: [mkdirOp('quick')] })).toEqual({ results: [{ kind: 'ok' }] });
+  expect(w.logs).toEqual([]);
+
+  step = SLOW_APPLY_MS;
+  // The second call waits for the first: the container's clock runs for it as well.
+  const [first, second] = await Promise.all([w.applier.apply({ ops: [mkdirOp('a'), mkdirOp('b')] }), w.applier.apply({ ops: [mkdirOp('c')] })]);
+  expect([first, second]).toEqual([{ results: [{ kind: 'ok' }, { kind: 'ok' }] }, { results: [{ kind: 'ok' }] }]);
+  expect(w.logs).toHaveLength(2);
+  const read = (line: string) => /^repo apply: slow: ops=(\d+) ms=(\d+)$/.exec(line)!.slice(1).map(Number);
+  const [one, two] = w.logs.map(read);
+  expect(one[0]).toBe(2);
+  expect(two[0]).toBe(1);
+  expect(one[1]).toBeGreaterThanOrEqual(2 * SLOW_APPLY_MS);
+  expect(two[1]).toBeGreaterThan(one[1]);
+  // Well before the container gives a call up (30 s).
+  expect(SLOW_APPLY_MS).toBeLessThanOrEqual(10_000);
 });
 
 test('malformed arguments answer invalid and touch nothing', async () => {
@@ -655,36 +789,38 @@ test('a temp file whose unlink fails with EBUSY twice is retried and removed', a
   expect(await readdir(w.outbox)).toEqual([]);
 });
 
-test('remove and prune of a link answer changed and leave the link and what it points at', async () => {
+test('remove and prune of a folder link answer changed and leave the link and what it points at', async () => {
   const w = await world();
   const outside = await tempDir('sbuild-apply-outside-');
   await mkdir(join(outside, 'dir'));
   await writeFile(join(outside, 'dir', 'kept'), 'kept');
-  await writeFile(join(outside, 'file'), cipher('x'));
-  const data = await fsp.readFile(join(outside, 'file'));
   // A junction needs no privilege on Windows; elsewhere the type is ignored.
   await symlink(join(outside, 'dir'), at(w, enc('d')), 'junction');
-  const paths = [enc('d')];
-  try {
-    await symlink(join(outside, 'file'), at(w, enc('f')), 'file');
-    paths.push(enc('f'));
-  } catch (err) {
-    // Windows without Developer Mode or the privilege cannot create symlinks.
-    if (!WIN) throw err;
-  }
-
-  const result = await w.applier.apply({
-    ops: paths.flatMap((path) => [
-      { op: 'remove', path, expect: { kind: 'nonce', nonce: nonceOf(data) } } as RepoOp,
-      { op: 'prune', path } as RepoOp,
-    ]),
-  });
-
-  expect(result).toEqual({ results: paths.flatMap(() => [{ kind: 'changed' }, { kind: 'changed' }]) });
-  for (const path of paths) expect((await fsp.lstat(at(w, path))).isSymbolicLink()).toBe(true);
+  await removeAndPruneLeave(w, enc('d'), cipher('x'));
   expect(existsSync(join(outside, 'dir', 'kept'))).toBe(true);
+});
+
+test('remove and prune of a file link answer changed and leave the link and what it points at', async (context) => {
+  const w = await world();
+  const outside = await tempDir('sbuild-apply-outside-');
+  const data = cipher('x');
+  await writeFile(join(outside, 'file'), data);
+  await fileLink(context, join(outside, 'file'), at(w, enc('f')));
+  await removeAndPruneLeave(w, enc('f'), data);
   expect(existsSync(join(outside, 'file'))).toBe(true);
 });
+
+/** `data`: what the link points at when that is a file, so that only the link itself can refuse the remove. */
+async function removeAndPruneLeave(w: World, path: string, data: Buffer): Promise<void> {
+  const result = await w.applier.apply({
+    ops: [
+      { op: 'remove', path, expect: { kind: 'nonce', nonce: nonceOf(data) } },
+      { op: 'prune', path },
+    ],
+  });
+  expect(result).toEqual({ results: [{ kind: 'changed' }, { kind: 'changed' }] });
+  expect((await fsp.lstat(at(w, path))).isSymbolicLink()).toBe(true);
+}
 
 test('cleanupHostSide empties the outbox and removes only .sbtmp- regular files from the clone', async () => {
   const w = await world();
@@ -730,6 +866,15 @@ test('an outbox entry whose lstat fails with EACCES fails, and cleanup removes i
   expect(await readdir(w.outbox)).toEqual([]);
   expect(rmdirs).toEqual([join(w.outbox, 'dirlink')]);
   expect(existsSync(join(w.outbox, keep))).toBe(false);
+});
+
+test('the outbox cleanup removes the end signal', async () => {
+  const w = await world();
+  const lines: string[] = [];
+  raiseEndSignal({ outboxPath: w.outbox, name: newEndSignalName(), log: (line) => lines.push(line) });
+  await vi.waitFor(() => expect(lines).toEqual(['end: signal made']));
+  expect(await cleanupHostSide({ clonePath: w.clone, outboxPath: w.outbox })).toEqual({ outbox: 1, temps: 0 });
+  expect(await readdir(w.outbox)).toEqual([]);
 });
 
 test('cleanupHostSide follows no link in the outbox or the clone', async () => {

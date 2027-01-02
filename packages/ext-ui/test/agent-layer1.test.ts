@@ -417,6 +417,7 @@ test.skipIf(!enabled)(
         image: 'sbuild-layer1:local',
         projectId,
         cloneId,
+        startId: randomUUID(),
         repoPath: targetRepo,
         draftsPath: drafts,
         ignoredPath: ignored,

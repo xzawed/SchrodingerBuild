@@ -1,39 +1,55 @@
 /*
  * The host git of M4 (design 6.2, 6.3, spikes S4 and S5): status, blob reads and resolve marking in the session's
- * host clone. The clone's work tree is written by code in the dev container, so every call is guarded:
+ * host clone. Its work tree holds ciphertext the dev container asked for and whatever a pull brought. Since M7 `/repo`
+ * is read-only in the container and only `repo-apply.ts` writes the clone for it; against the container the guards on
+ * the work tree are kept as a second layer (M7 design 5.9). Every call is guarded:
  *
  * - `-c core.fsmonitor=false`: no fsmonitor hook or daemon.
  * - `-c core.hooksPath=<empty host folder>`: no hooks (`post-index-change` on `add`). The folder is checked empty
  *   before the first guarded call; it lives in the extension's global storage, which the container cannot write.
  * - `--attr-source=<empty tree>`: a planted work-tree `.gitattributes` (filters, `text`, `working-tree-encoding`)
- *   is ignored. `.git/info/attributes` and a global `core.attributesFile` still apply; the container cannot
- *   write either (design 7.1).
+ *   is ignored. `.git/info/attributes` and `core.attributesFile` still apply; the container cannot write either
+ *   (design 7.1), so what they say of line ends and encodings is left alone.
+ * - Filter drivers (`filter.<name>.clean`/`.process`), whichever attributes file picks them, are turned off by name
+ *   (`filtersOff`): ciphertext has no use for one. The names are read before every call that can run one: status, and
+ *   every write (`add`, `commit` and `rm --cached` ran a filter, `restore --staged` did not, measured with 2.56). The
+ *   other calls, `host-history.ts` included, read objects, refs, config and the index, never the content of a work-tree
+ *   file, and ran none.
  * - `--literal-pathspecs`, and `--` before path arguments (`add` reads its paths NUL-separated from stdin).
  * - Status: `--no-optional-locks` (no `index.lock`, so it does not get in the way of the user's git) and
  *   `--ignore-submodules=all` (it does not run git inside a populated submodule, whose git directory may sit in the
- *   work tree where the container can write). Output past the cap keeps its complete records (conflicts and tracked
- *   changes come before untracked files) and is marked truncated.
+ *   work tree). Output past the cap keeps its complete records (conflicts and tracked changes come before untracked
+ *   files) and is marked truncated.
  * - Resolve marking stages only regular files (or a deletion) under plain folders, in one `git add`: a folder (an
  *   embedded repository would become a gitlink), a symlink or a junction is refused, and a failing `add` writes no
  *   part of the index.
  * - An environment without variables that point git at another repository or add config, without pager, external
- *   diff, trace, replace-ref and graft variables (any spelling), no terminal prompt and no lazy fetch (git 2.44+;
+ *   diff, trace, replace-ref and graft variables (any spelling), no terminal prompt and no lazy fetch (git 2.44.1+;
  *   older git ignores `GIT_NO_LAZY_FETCH`). `GIT_GRAFT_FILE` names a file that does not exist in the empty hooks
  *   folder, so a planted `info/grafts` changes no parents (M9 spike S1: `--no-replace-objects` does not turn grafts
  *   off; a shallow clone's boundary stays).
  * - Blob reads take `--no-replace-objects`: the bytes are those of the id that was checked.
  * - Writes (M11 stage, unstage, commit, and M4's resolve marking) also take `writeGuardArgs`: no automatic gc or
- *   maintenance after the write, no editor (`core.editor=true`, and `GIT_EDITOR=true` for every call), and no
- *   config-defined hooks. git 2.54 added hooks defined in config (`hook.<name>.command`/`.event`), which run whatever
+ *   maintenance after the write, no editor (`core.editor=true`, and `GIT_EDITOR=true` for every call), no rerere, and no
+ *   config-defined hooks. `git commit` runs rerere at its end, which replays recorded conflict resolutions through the
+ *   merge driver the attributes pick; ciphertext has no use for it. No other call here started a merge driver (measured
+ *   with 2.56). git 2.54 added hooks defined in config (`hook.<name>.command`/`.event`), which run whatever
  *   `core.hooksPath` says (measured with 2.56). git 2.55+ turns them off per event (`hook.<event>.enabled=false`);
- *   2.54 only per name, so every write first reads the names (`hook.<name>.command`) and turns each off. `git commit`
- *   adds `--no-verify` and `-c commit.gpgSign=false`. The commit message goes in on standard input only.
+ *   2.54 only per name, so every write first reads the names (`hook.<name>.command`), with those of the filters, and
+ *   turns each off. `git commit` adds `--no-verify` and `-c commit.gpgSign=false`. The commit message goes in on
+ *   standard input only.
+ * - Time: a call that only reads is stopped at 30 s, or at the deadline of the command it serves
+ *   (`GitContext.deadline`) when that comes first; past that deadline no git is started. The git that writes the index
+ *   is never stopped: a stopped one leaves `index.lock` behind, on which every later write fails, or (a `git` that
+ *   starts the real one as its child) goes on writing after it was reported failed. Past the deadline the write is
+ *   answered as `StillRunning`, and the caller learns when git has exited.
  *
- * Every call goes through `runGit` (`execFile`, no shell); only the bare `git --version` has no guard. Paths and
- * object ids here are encrypted paths and git ids; they still never go into errors or logs.
+ * Every call goes through `runGit` (`execFile` of the git that `programPath` finds in PATH, no shell); only
+ * `git --version` has no guard. Paths and object ids here are encrypted paths and git ids; they still never go into
+ * errors or logs.
  */
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -50,6 +66,7 @@ import {
   isRepoPath,
   parseGitState,
 } from '@sbuild/ext-protocol';
+import { FILTER_KEYS_ARGS, filterOffArgs, programPath, workFolders } from '@sbuild/host-tools';
 import { conflictStyleFrom, gitSupport, gitVersion, operationFrom, parsePorcelainV2, sameFolder } from './git-status.js';
 
 export interface GitContext {
@@ -66,11 +83,22 @@ export interface GitContext {
   hooksDir: string;
   /** `git --version`: major, minor, patch. */
   version: readonly [number, number, number];
+  /** When the command these calls serve must be answered (`performance.now()` time); absent outside such a command. */
+  deadline?: number;
 }
 
+/** One git call that only reads. */
 const TIMEOUT_MS = 30_000;
-/** The git of an index write (M11 design 5.3): a large `add` or a commit of many files. */
-export const WRITE_TIMEOUT_MS = 120_000;
+/**
+ * One command of the container, from its arrival to its answer: the wait for its turn and every git call in it. Each is
+ * shorter than the container waits for that answer (`GIT_HOST_TIMEOUT_MS` and `GIT_WRITE_TIMEOUT_MS` in
+ * `ext-workspace`), so the container hears what became of the command and not only that nobody answered.
+ */
+export const READ_DEADLINE_MS = 25_000;
+/** An index write (M11 design 5.3): a large `add` or a commit of many files. */
+export const WRITE_DEADLINE_MS = 120_000;
+/** What a commit keeps of its time for reading back the new commit id. */
+export const COMMIT_READ_BACK_MS = 5_000;
 const STATUS_MAX_BUFFER = 64 * 1024 * 1024;
 const SMALL_MAX_BUFFER = 1024 * 1024;
 const STATUS_RETRY_MS = 1_000;
@@ -79,7 +107,7 @@ const PATH_CHARS_PER_CALL = 8_000;
 
 /**
  * Variables that point git at another repository, index, object store or ref namespace, change where it looks for
- * one, or add config that could lift the guard.
+ * one, add config that could lift the guard, or name the file `git config` works on (`GIT_CONFIG`).
  */
 const GIT_POINTER_ENV = new Set([
   'GIT_DIR',
@@ -90,6 +118,7 @@ const GIT_POINTER_ENV = new Set([
   'GIT_COMMON_DIR',
   'GIT_NAMESPACE',
   'GIT_CEILING_DIRECTORIES',
+  'GIT_CONFIG',
   'GIT_CONFIG_PARAMETERS',
   'GIT_CONFIG_COUNT',
 ]);
@@ -133,7 +162,7 @@ const NOT_FOR_GIT = [
 /**
  * `base` (the process environment by default) without repository pointers (`withoutGitPointers`), the variables in
  * `NOT_FOR_GIT` and those starting with `GIT_TRACE` (each in any case), plus ours. Returns
- * a new object; `base` is not changed. Used by `spawnGit` here and by `commitsBehindUpstream` in `repo.ts`.
+ * a new object; `base` is not changed. Used by `spawnGit` here and by every git call in `repo.ts`.
  */
 export function scrubbedGitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env = withoutGitPointers(base, ['GIT_TERMINAL_PROMPT', 'GIT_NO_LAZY_FETCH', ...NOT_FOR_GIT]);
@@ -141,7 +170,7 @@ export function scrubbedGitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Pr
   return {
     ...env,
     GIT_TERMINAL_PROMPT: '0',
-    // Partial clones: `cat-file` must not ask the remote for a missing object (git 2.44+; older git ignores it).
+    // Partial clones: `cat-file` must not ask the remote for a missing object (git 2.44.1+; older git ignores it).
     GIT_NO_LAZY_FETCH: '1',
   };
 }
@@ -164,8 +193,16 @@ export interface RunResult {
 export interface RunOptions {
   input?: string;
   maxBuffer?: number;
-  /** Default `TIMEOUT_MS` (30 s). */
-  timeoutMs?: number;
+  /** An index write (`runWriteGit`): never stopped, neither at a time limit nor for the size of its output. */
+  write?: boolean;
+}
+
+/**
+ * An index write whose git had not ended at the deadline. git goes on; `running` settles once it has exited, with
+ * whether it did what it was asked, and never rejects. No other write may start before that.
+ */
+export interface StillRunning {
+  running: Promise<boolean>;
 }
 
 /**
@@ -195,29 +232,41 @@ export function writeGuardArgs(): string[] {
     'maintenance.auto=false',
     '-c',
     'core.editor=true',
+    '-c',
+    'rerere.enabled=false',
     ...WRITE_HOOK_EVENTS.flatMap((event) => ['-c', `hook.${event}.enabled=false`]),
   ];
 }
 
 /** Before the empty tree is known only the two `-c` guards apply. */
-type GitTarget = Pick<GitContext, 'cwd' | 'hooksDir'> & { emptyTree?: string };
+type GitTarget = Pick<GitContext, 'cwd' | 'hooksDir' | 'deadline'> & { emptyTree?: string };
 
-function spawnGit(hooksDir: string, argv: string[], opts: RunOptions = {}): Promise<RunResult> {
-  const maxBuffer = opts.maxBuffer ?? SMALL_MAX_BUFFER;
+const NOT_RUN: RunResult = { code: undefined, stdout: Buffer.alloc(0), notFound: false, overflow: false };
+
+function spawnGit({ cwd: clone, hooksDir, deadline = Infinity }: GitTarget, argv: string[], opts: RunOptions = {}): Promise<RunResult> {
+  const write = opts.write === true;
+  const maxBuffer = write ? Infinity : (opts.maxBuffer ?? SMALL_MAX_BUFFER);
+  // For `execFile` 0 is no limit, so a read with no time left is not started.
+  const timeout = write ? 0 : Math.floor(Math.min(TIMEOUT_MS, deadline - performance.now()));
+  if (!write && timeout < 1) return Promise.resolve(NOT_RUN);
+  const file = programPath('git', { avoid: workFolders(clone) });
+  if (file === undefined) return Promise.resolve({ ...NOT_RUN, notFound: true });
   return new Promise((done) => {
     const child = execFile(
-      'git',
+      file,
       argv,
       {
-        // Never the clone: a working directory the container can write must not be where git is looked up or runs.
-        // (Measured: Node 24 / libuv 1.51 on Windows did not search it; this does not rely on that.)
+        // Never the clone, whose content comes from the container and the remote (since M7 the container cannot write
+        // it; kept as a second layer, M7 design 5.9). It takes no part in finding git: `file` is absolute. On Windows a
+        // bare name is looked up in the working directory before PATH (measured: Node 24 / libuv 1.51, without
+        // NoDefaultCurrentDirectoryInExePath in this process's environment).
         cwd: hooksDir,
         // No grafts: the hooks folder is checked empty before the first guarded call, so this file does not exist.
         // No editor for any call (M11): a write that would ask for a message gets it from `true`.
         env: { ...scrubbedGitEnv(), GIT_GRAFT_FILE: join(hooksDir, 'no-grafts'), GIT_EDITOR: 'true' },
         encoding: 'buffer',
         windowsHide: true,
-        timeout: opts.timeoutMs ?? TIMEOUT_MS,
+        timeout,
         maxBuffer,
       },
       (err, stdout) => {
@@ -247,10 +296,8 @@ export function runGit(ctx: GitTarget, args: string[], opts?: RunOptions): Promi
     ctx.emptyTree === undefined
       ? ['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${ctx.hooksDir}`]
       : guardArgs({ hooksDir: ctx.hooksDir, emptyTree: ctx.emptyTree });
-  return spawnGit(ctx.hooksDir, ['-C', ctx.cwd, ...guard, ...args], opts);
+  return spawnGit(ctx, ['-C', ctx.cwd, ...guard, ...args], opts);
 }
-
-const NOT_RUN: RunResult = { code: undefined, stdout: Buffer.alloc(0), notFound: false, overflow: false };
 
 const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
 
@@ -288,13 +335,46 @@ async function configHookNames(ctx: GitContext): Promise<string[] | undefined> {
   return names;
 }
 
-/** An index write: `writeGuardArgs`, every config hook turned off by name, `WRITE_TIMEOUT_MS`. */
-async function runWriteGit(ctx: GitContext, args: string[], opts: RunOptions = {}): Promise<RunResult> {
-  const names = await configHookNames(ctx);
-  if (names === undefined) return NOT_RUN;
-  const off = names.flatMap((name) => ['-c', `hook.${name}.enabled=false`]);
-  return runGit(ctx, [...writeGuardArgs(), ...off, ...args], { timeoutMs: WRITE_TIMEOUT_MS, ...opts });
+/**
+ * The arguments that turn off every configured filter driver for one call. `undefined` when the names cannot be read or
+ * one cannot be passed in `-c` (`filterOffArgs`); the call then does not run.
+ */
+async function filtersOff(ctx: GitContext): Promise<string[] | undefined> {
+  const list = await runGit(ctx, [...FILTER_KEYS_ARGS]);
+  // Exit code 1: none.
+  if (list.code === 1) return [];
+  return list.code === 0 ? filterOffArgs(list.stdout) : undefined;
 }
+
+/** `ctx` for one index write: `WRITE_DEADLINE_MS` from now unless the command it serves has its own deadline. */
+const forWrite = (ctx: GitContext): GitContext & { deadline: number } => ({ ...ctx, deadline: ctx.deadline ?? performance.now() + WRITE_DEADLINE_MS });
+
+/**
+ * An index write: `writeGuardArgs`, every config hook and filter turned off by name. Not started past the deadline; a git
+ * that is still writing then is left alone (`StillRunning`).
+ */
+async function runWriteGit(target: GitContext, args: string[], input: string): Promise<RunResult | StillRunning> {
+  const ctx = forWrite(target);
+  const [names, filters] = await Promise.all([configHookNames(ctx), filtersOff(ctx)]);
+  if (names === undefined || filters === undefined) return NOT_RUN;
+  const left = ctx.deadline - performance.now();
+  if (left <= 0) return NOT_RUN;
+  const off = names.flatMap((name) => ['-c', `hook.${name}.enabled=false`]);
+  const run = runGit(ctx, [...writeGuardArgs(), ...off, ...filters, ...args], { input, write: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<undefined>((late) => {
+    timer = setTimeout(() => late(undefined), left);
+  });
+  try {
+    const ended = await Promise.race([run, limit]);
+    return ended ?? { running: run.then(({ code }) => code === 0, () => false) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** All or none (S1), or not known yet. */
+const writeEnd = (run: RunResult | StillRunning): { ok: boolean } | StillRunning => ('running' in run ? run : { ok: run.code === 0 });
 
 /** Groups paths so one command line stays short. */
 function chunks(paths: readonly string[]): string[][] {
@@ -329,7 +409,9 @@ export async function openGitContext(clonePath: string, hooksDir: string): Promi
   // Before the first guarded call: a hooks path with anything in it would run it.
   if (!(await emptyHooksFolder(hooks))) return { unavailable: 'hooks-folder' };
 
-  const version = await spawnGit(hooks, ['--version']);
+  const cwd = resolve(clonePath);
+  const target: GitTarget = { cwd, hooksDir: hooks };
+  const version = await spawnGit(target, ['--version']);
   if (version.notFound) return { unavailable: 'no-git' };
   if (version.code !== 0) return { unavailable: 'failed' };
   const versionText = version.stdout.toString('utf8');
@@ -338,8 +420,6 @@ export async function openGitContext(clonePath: string, hooksDir: string): Promi
   const versionNumbers = gitVersion(versionText);
   if (support === 'unknown' || versionNumbers === undefined) return { unavailable: 'failed' };
 
-  const cwd = resolve(clonePath);
-  const target: GitTarget = { cwd, hooksDir: hooks };
   const rev = await runGit(target, ['rev-parse', '--show-toplevel', '--absolute-git-dir', '--path-format=absolute', '--git-common-dir', '--show-object-format']);
   if (rev.notFound) return { unavailable: 'no-git' };
   if (rev.code === undefined) return { unavailable: 'failed' };
@@ -368,9 +448,11 @@ export interface GitStateLimits {
 }
 
 async function readStateOnce(ctx: GitContext, seq: number, statusMaxBytes: number): Promise<GitStateArgs | undefined> {
+  const filters = await filtersOff(ctx);
+  if (filters === undefined) return undefined;
   const status = await runGit(
     ctx,
-    ['--no-optional-locks', '--no-replace-objects', 'status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'],
+    [...filters, '--no-optional-locks', '--no-replace-objects', 'status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'],
     { maxBuffer: statusMaxBytes },
   );
   let output = status.stdout;
@@ -381,12 +463,8 @@ async function readStateOnce(ctx: GitContext, seq: number, statusMaxBytes: numbe
   } else if (status.code !== 0) {
     return undefined;
   }
-  let names: Set<string>;
-  try {
-    names = new Set(await readdir(ctx.gitDir));
-  } catch {
-    return undefined;
-  }
+  const operation = await readOperation(ctx);
+  if (operation === undefined) return undefined;
   const style = await runGit(ctx, ['config', '--get', 'merge.conflictStyle']);
   // Exit code 1: not set.
   if (style.code !== 0 && style.code !== 1) return undefined;
@@ -394,7 +472,7 @@ async function readStateOnce(ctx: GitContext, seq: number, statusMaxBytes: numbe
   const state: GitStateArgs = {
     seq,
     available: true,
-    operation: operationFrom(names),
+    operation,
     conflictStyle: conflictStyleFrom(style.code === 0 ? style.stdout.toString('utf8') : undefined),
     entries: parsed.entries,
     truncated: parsed.truncated || status.overflow,
@@ -524,10 +602,11 @@ async function fileKind(root: string, path: string): Promise<FileKind> {
 /** Paths checked at once by `fileKinds`. */
 const FILE_KIND_BATCH = 64;
 
-/** `fileKind` of each path in the clone; a path that is not a repository path is `other`. */
+/** `fileKind` of each path in the clone; a path that is not a repository path is `other`. Throws past the deadline. */
 export async function fileKinds(ctx: GitContext, paths: readonly string[]): Promise<Map<string, FileKind>> {
   const kinds = new Map<string, FileKind>();
   for (let start = 0; start < paths.length; start += FILE_KIND_BATCH) {
+    if (performance.now() >= (ctx.deadline ?? Infinity)) throw new Error('past the deadline of the command');
     const batch = paths.slice(start, start + FILE_KIND_BATCH);
     const found = await Promise.all(batch.map((path) => (isRepoPath(path) ? fileKind(ctx.cwd, path) : Promise.resolve<FileKind>('other'))));
     batch.forEach((path, k) => kinds.set(path, found[k]));
@@ -543,24 +622,22 @@ const pathspecInput = (paths: readonly string[]): string => paths.map((path) => 
  * that matches nothing) stages none of them. Refused without running git when a path is not a regular file or absent
  * (see `fileKind`). The check and the add are not atomic against a concurrent writer.
  */
-export async function addPaths(ctx: GitContext, paths: readonly string[]): Promise<{ ok: boolean }> {
+export async function addPaths(ctx: GitContext, paths: readonly string[]): Promise<{ ok: boolean } | StillRunning> {
   if (paths.length === 0) return { ok: true };
   if (!paths.every(isRepoPath)) return { ok: false };
-  const kinds = await fileKinds(ctx, paths);
-  if (paths.some((path) => kinds.get(path) === 'other')) return { ok: false };
-  // The container waits 30 s for `markResolved` (GIT_HOST_TIMEOUT_MS): its git keeps the M4 limit, not the M11 one.
-  return stagePaths(ctx, paths, TIMEOUT_MS);
+  const kinds = await fileKinds(ctx, paths).catch(() => undefined);
+  if (kinds === undefined || paths.some((path) => kinds.get(path) === 'other')) return { ok: false };
+  return stagePaths(ctx, paths);
 }
 
 /**
  * M11 staging: ONE `git add --pathspec-from-file=- --pathspec-file-nul` under the write guard. All or none (S1). The
  * caller has checked each path (`fileKinds`, the last state); an absent tracked path stages its deletion.
  */
-export async function stagePaths(ctx: GitContext, paths: readonly string[], timeoutMs: number = WRITE_TIMEOUT_MS): Promise<{ ok: boolean }> {
+export async function stagePaths(ctx: GitContext, paths: readonly string[]): Promise<{ ok: boolean } | StillRunning> {
   if (paths.length === 0) return { ok: true };
   if (!paths.every(isRepoPath)) return { ok: false };
-  const add = await runWriteGit(ctx, ['add', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: pathspecInput(paths), timeoutMs });
-  return { ok: add.code === 0 };
+  return writeEnd(await runWriteGit(ctx, ['add', '--pathspec-from-file=-', '--pathspec-file-nul'], pathspecInput(paths)));
 }
 
 /**
@@ -569,14 +646,11 @@ export async function stagePaths(ctx: GitContext, paths: readonly string[], time
  * `--no-replace-objects`: `restore --staged` reads HEAD. Without it a replace ref writes the replacement blob into the
  * index (git 2.43: the index then differs from the real HEAD blob, and the next commit records that blob).
  */
-export async function unstagePaths(ctx: GitContext, paths: readonly string[], head: boolean): Promise<{ ok: boolean }> {
+export async function unstagePaths(ctx: GitContext, paths: readonly string[], head: boolean): Promise<{ ok: boolean } | StillRunning> {
   if (paths.length === 0) return { ok: true };
   if (!paths.every(isRepoPath)) return { ok: false };
   const command = head ? ['restore', '--staged'] : ['rm', '--cached', '-f', '-q'];
-  const run = await runWriteGit(ctx, ['--no-replace-objects', ...command, '--pathspec-from-file=-', '--pathspec-file-nul'], {
-    input: pathspecInput(paths),
-  });
-  return { ok: run.code === 0 };
+  return writeEnd(await runWriteGit(ctx, ['--no-replace-objects', ...command, '--pathspec-from-file=-', '--pathspec-file-nul'], pathspecInput(paths)));
 }
 
 /**
@@ -592,19 +666,38 @@ export async function hasHead(ctx: GitContext): Promise<boolean> {
   throw new GitOutputError('rev-parse');
 }
 
-/** The operation in progress, judged from the git directory like the state (`operationFrom`); `undefined` when it cannot be read. */
+/**
+ * `HEAD` in the git directory of a repository whose refs are not files there: they are in a reference table
+ * (`extensions.refStorage=reftable`, git 2.45+) or outside the git directory (2.54+). git's reftable format fixes this
+ * text, and no branch can have the name.
+ */
+const HEAD_ELSEWHERE = 'ref: refs/heads/.invalid';
+
+/**
+ * The operation in progress (`operationFrom`), for the state and again right before a write; `undefined` when it cannot
+ * be read. The names in the git directory tell, except that a cherry-pick and a revert are refs: where refs are not
+ * files, git is asked for the two by their full names (a branch or tag so called is neither). `MERGE_HEAD` and the
+ * folder of a rebase are in the git directory either way (measured with 2.56).
+ */
 export async function readOperation(ctx: GitContext): Promise<GitOperation | undefined> {
+  let names: Set<string>;
   try {
-    return operationFrom(new Set(await readdir(ctx.gitDir)));
+    names = new Set(await readdir(ctx.gitDir));
   } catch {
     return undefined;
   }
+  const head = await readFile(join(ctx.gitDir, 'HEAD'), 'utf8').catch(() => '');
+  if (head.trimEnd() === HEAD_ELSEWHERE) {
+    const refs = await runGit(ctx, ['for-each-ref', '--include-root-refs', '--format=%(refname)', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']);
+    if (refs.code !== 0) return undefined;
+    for (const name of refs.stdout.toString('utf8').split('\n')) names.add(name);
+  }
+  return operationFrom(names);
 }
 
 const FILE_MODES: ReadonlySet<string> = new Set(['100644', '100755']);
 const NO_MODE = '000000';
 const DIFF_RAW = /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])$/;
-const TEMP_PREFIX = '.sbtmp-';
 
 export interface IndexChanges {
   /** The index has conflict stages. */
@@ -667,7 +760,6 @@ export async function readIndexChanges(ctx: GitContext, head: boolean): Promise<
     else throw new GitOutputError('diff-index');
     const shown =
       isEncryptedRepoPath(path) &&
-      !path.split('/').some((part) => part.startsWith(TEMP_PREFIX)) &&
       (!inHead || FILE_MODES.has(headMode)) &&
       (!inIndex || FILE_MODES.has(indexMode));
     if (!shown) {
@@ -708,22 +800,35 @@ export async function signingOn(ctx: GitContext): Promise<boolean> {
 }
 
 /**
- * `git commit` of the index (M11 design 5.3, step 8): `--no-verify -F -` with the message on standard input, or for a
- * merge without a message `--no-edit --cleanup=strip` (git's merge message without its `# Conflicts:` lines). Then
- * the new commit id and whether HEAD is detached. `{ ok: false }` when git fails; also when the commit was made but
- * its id could not be read back, which the next state shows.
+ * `git commit` of the index (M11 design 5.3, step 8): `--no-verify --cleanup=whitespace -F -` with the message on
+ * standard input, or for a merge without a message `--no-edit --cleanup=strip` (git's merge message without its
+ * `# Conflicts:` lines). Then the new commit id and whether HEAD is detached. `{ ok: false }` when git fails; also when
+ * the commit was made but its id could not be read back, which the next state shows.
+ *
+ * The host's `commit.cleanup` and `i18n.commitEncoding` have no say in a message that was sent: the first can drop lines
+ * of it (or all of it, and the commit fails), the second names another encoding for its UTF-8 bytes. git's merge message
+ * is the host's own text, in the encoding the host set, and keeps that setting: told it is UTF-8, git rewrites other
+ * bytes as if they were Latin-1.
  */
 export async function commitIndex(
-  ctx: GitContext,
+  target: GitContext,
   message: string,
   noEdit: boolean,
-): Promise<{ ok: true; commit: string; detached: boolean } | { ok: false }> {
+): Promise<{ ok: true; commit: string; detached: boolean } | { ok: false } | StillRunning> {
+  const ctx = forWrite(target);
   // `--quiet`: the summary lists every added or deleted path, which for a large commit runs past the output cap after
   // the commit is made (the commit would read as failed).
-  const args = noEdit ? ['commit', '--quiet', '--no-verify', '--no-edit', '--cleanup=strip'] : ['commit', '--quiet', '--no-verify', '-F', '-'];
+  const args = noEdit
+    ? ['commit', '--quiet', '--no-verify', '--no-edit', '--cleanup=strip']
+    : ['-c', 'i18n.commitEncoding=UTF-8', 'commit', '--quiet', '--no-verify', '--cleanup=whitespace', '-F', '-'];
   // `--no-replace-objects`: whether anything is staged is judged against the real HEAD tree, as the state and the digest
   // were (a replace ref matching the index would read as nothing to commit).
-  const run = await runWriteGit(ctx, ['--no-replace-objects', '-c', 'commit.gpgSign=false', ...args], { input: noEdit ? '' : message });
+  const run = await runWriteGit(
+    { ...ctx, deadline: ctx.deadline - COMMIT_READ_BACK_MS },
+    ['--no-replace-objects', '-c', 'commit.gpgSign=false', ...args],
+    noEdit ? '' : message,
+  );
+  if ('running' in run) return run;
   if (run.code !== 0) return { ok: false };
   const rev = await runGit(ctx, ['rev-parse', '--verify', '-q', 'HEAD']);
   const commit = rev.stdout.toString('utf8').trim();

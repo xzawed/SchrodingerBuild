@@ -30,16 +30,19 @@ const made: string[] = [];
  */
 export const until = <T>(assertion: () => T | Promise<T>): Promise<T> => vi.waitFor(assertion, { timeout: 10_000 });
 
+/** A temporary folder that goes after the test if the file calls `useTempDirs`. */
+export async function makeTempDir(prefix = 'sbuild-helper-'): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+
 /** Temporary folders removed after each test of the file that calls this at module level. */
 export function useTempDirs(): () => Promise<string> {
   afterEach(async () => {
-    await Promise.all(made.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+    await Promise.all(made.splice(0).map((d) => rm(d, { recursive: true, force: true, maxRetries: 3 })));
   });
-  return async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'sbuild-helper-'));
-    made.push(dir);
-    return dir;
-  };
+  return () => makeTempDir();
 }
 
 export interface Keys {
@@ -98,11 +101,12 @@ export async function listFiles(root: string): Promise<string[]> {
   return out.sort();
 }
 
+/** Each folder once and 50 files at a time: one after another, a thousand files take seconds on Windows. */
 export async function writeFiles(root: string, files: Record<string, string | Buffer>): Promise<void> {
-  for (const [rel, content] of Object.entries(files)) {
-    const abs = join(root, ...rel.split('/'));
-    await mkdir(dirname(abs), { recursive: true });
-    await writeFile(abs, content);
+  const all = Object.entries(files).map(([rel, content]) => ({ abs: join(root, ...rel.split('/')), content }));
+  for (const dir of new Set(all.map((f) => dirname(f.abs)))) await mkdir(dir, { recursive: true });
+  for (let i = 0; i < all.length; i += 50) {
+    await Promise.all(all.slice(i, i + 50).map((f) => writeFile(f.abs, f.content)));
   }
 }
 

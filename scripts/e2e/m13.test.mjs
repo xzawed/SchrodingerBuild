@@ -26,7 +26,9 @@ import {
   e12Timely,
   toolChecksBeforeEnd,
   ENV_BUILD_LIMIT_MS,
+  START_LIMIT_MS,
   logSummary,
+  queueOver,
   queueTemplates,
   refreshesLiveness,
   resultLine,
@@ -352,6 +354,22 @@ test('logSummary counts a failed step once and keeps the error prompts in order'
   assert.deepEqual(s.failed, ['3:startEditing']);
   assert.deepEqual(s.errors, ['devTargetRejected', 'devTargetUnsupported']);
   assert.equal(s.done.ok, false);
+});
+
+test('a queue is given up when the harness never logged, not only after the whole time limit', () => {
+  const at = (entries, elapsedMs, stopped = false) => queueOver(entries, { elapsedMs, stopped });
+  const activate = { type: 'activate', window: 'local' };
+  assert.equal(START_LIMIT_MS, 10 * 60_000);
+  assert.equal(at([], START_LIMIT_MS), undefined);
+  assert.equal(at([], START_LIMIT_MS + 1), 'notStarted');
+  // The driver's watch over the window writes into the same log before the harness runs.
+  assert.equal(at([{ type: 'editorWindow', event: 'watching' }], START_LIMIT_MS + 1), 'notStarted');
+  // One record is enough: the harness runs, and only the whole limit ends the wait.
+  assert.equal(at([activate], START_LIMIT_MS + 1), undefined);
+  assert.equal(at([activate], 240 * 60_000 + 1), 'timeout');
+  assert.equal(at([activate, { type: 'queueDone', ok: true }], 1), 'done');
+  assert.equal(at([{ type: 'queueInvalid' }], 1), 'refused');
+  assert.equal(at([activate], 1, true), 'stopped');
 });
 
 test('E4 counts a session only if its tool check found tools missing before its end', () => {

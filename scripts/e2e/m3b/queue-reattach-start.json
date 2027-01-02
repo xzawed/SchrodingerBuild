@@ -1,0 +1,73 @@
+{
+  "runId": "m3b-reattach-start-{{startMs}}",
+  "steps": [
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r/f.txt",
+      "content": "f1\n"
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r/g.txt",
+      "content": "g1\n"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 3000
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "add",
+        "-A"
+      ]
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "commit",
+        "-m",
+        "reattach base"
+      ]
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 3000
+    },
+    {
+      "step": "treeDigest",
+      "window": "container",
+      "root": "workspace"
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "reattach-ready"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 1500000
+    }
+  ]
+}

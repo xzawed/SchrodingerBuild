@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Extension-host measurement. No Dev Containers. Downloads VS Code via @vscode/test-electron.
-// R5 and the untitled collector run in sbuild-ui. R6, R7 and R8 run in sbuild-workspace on a local
+// R5 runs in sbuild-ui. R6, R7 and R8 run in sbuild-workspace on a local
 // folder at /workspace, so the tracker's /workspace path check is the same one the container uses.
 // Writes counts and booleans to the path in SBUILD_LAYER2_OUT. Does not print document text.
 import { execFileSync } from 'node:child_process';
@@ -51,7 +51,6 @@ try {
     extensionTestsEnv: {
       SBUILD_DEV_SCRIPT: queue,
       SBUILD_DEV_LOG: log,
-      SBUILD_LAYER2: '1',
       SBUILD_LAYER2_RESULT: uiResult,
     },
   });
@@ -70,8 +69,8 @@ try {
 // repository, and following it would write the fixture into the tree. Swap in a real empty directory
 // for the run and put the symlink back afterwards.
 function useDedicatedWorkspace() {
-  const stat = lstatSync('/workspace');
-  if (!stat.isSymbolicLink()) {
+  const stat = lstatSync('/workspace', { throwIfNoEntry: false });
+  if (stat?.isSymbolicLink() !== true) {
     execFileSync('sudo', ['-n', 'mkdir', '-p', '/workspace']);
     execFileSync('sudo', ['-n', 'chown', `${process.getuid()}:${process.getgid()}`, '/workspace']);
     return () => {};

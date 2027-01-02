@@ -63,7 +63,13 @@ export async function makeClone(
 export const BUNDLE_RUN = { dockerfile: RUN_DOCKERFILE, command: ['./out/app', '--serve'], ports: [8080], env: { MODE: 'test' }, writable: [] };
 
 /** A bundle as `sbuild build` makes it, sealed with version 2 of `keys`. */
-export async function makeBundle(tempDir: () => Promise<string>, keys: Keys, projectId = PROJECT): Promise<string> {
+export async function makeBundle(
+  tempDir: () => Promise<string>,
+  keys: Keys,
+  projectId = PROJECT,
+  writable: string[] = [],
+  source = { commit: '', dirty: false },
+): Promise<string> {
   const root = await tempDir();
   const dir = await tempDir();
   await writeFiles(root, { 'out/app': 'compiled app', 'out/conf.toml': 'x = 1' });
@@ -74,7 +80,7 @@ export async function makeBundle(tempDir: () => Promise<string>, keys: Keys, pro
     outputName: OUTPUT_NAME,
     artifactKey: deriveArtifactKey(keys.deks.get(2)!),
     header: { projectId, dekVersion: 2, bundleId: randomBytes(16) },
-    manifest: { v: 1, target: 'api', createdAt: '2026-11-28T12:00:00.000Z', source: { commit: '', dirty: false, buildImage: IMAGE_ID }, run: BUNDLE_RUN },
+    manifest: { v: 1, target: 'api', createdAt: '2026-11-28T12:00:00.000Z', source: { ...source, buildImage: IMAGE_ID }, run: { ...BUNDLE_RUN, writable } },
   });
   return join(dir, OUTPUT_NAME);
 }
@@ -123,7 +129,18 @@ export interface Harness {
   interrupt: () => void;
   out: () => string;
   err: () => string;
+  /** The bytes behind `out` and `err`, not decoded. */
+  screen: () => { stdout: Buffer; stderr: Buffer };
 }
+
+/** All that left the CLI, for findSecrets: what docker was given and what went to the screen. Bytes as latin1. */
+export const everyText = (h: Harness): Record<string, string> => {
+  const { stdout, stderr } = h.screen();
+  return { ...h.docker.given, stdout: stdout.toString('latin1'), stderr: stderr.toString('latin1') };
+};
+
+/** Every key of the project: the DEKs, the name key and the artifact keys made from the DEKs. */
+export const everyKey = (keys: Keys): Buffer[] => [keys.nameKey, ...[...keys.deks.values()].flatMap((dek) => [dek, deriveArtifactKey(dek)])];
 
 /** Presses Ctrl+C while the start-up sweep lists volumes, the last step before the login questions. */
 export function interruptAtSweep(h: Harness): void {
@@ -132,6 +149,13 @@ export function interruptAtSweep(h: Harness): void {
     if (args[0] === 'volume' && args[1] === 'ls') h.interrupt();
     return run(args, input);
   };
+}
+
+/** What was written to `stream` so far. */
+function written(stream: PassThrough): () => Buffer {
+  const chunks: Buffer[] = [];
+  stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+  return () => Buffer.concat(chunks);
 }
 
 /** A prompter that counts the questions it is asked. */
@@ -144,6 +168,23 @@ export function countingPrompter(): { prompter: Prompter; asked: () => number } 
   return { prompter: { line: answer, secret: answer, close: () => undefined }, asked: () => asked };
 }
 
+/** What the CLI had written to stderr when it asked its first question. */
+export function errAtFirstQuestion(h: Harness): () => string | undefined {
+  const { line, secret, close } = h.deps.prompter;
+  let seen: string | undefined;
+  const look = async () => {
+    // One turn, so the last write has reached the stream's reader.
+    await new Promise((r) => setImmediate(r));
+    seen ??= h.err();
+  };
+  h.deps.prompter = {
+    line: async (prompt, signal) => (await look(), line(prompt, signal)),
+    secret: async (prompt, signal) => (await look(), secret(prompt, signal)),
+    close,
+  };
+  return () => seen;
+}
+
 export async function harness(keys: Keys, tempDir: () => Promise<string>): Promise<Harness> {
   const clock = new FakeClock();
   const docker = new FakeDocker();
@@ -152,10 +193,7 @@ export async function harness(keys: Keys, tempDir: () => Promise<string>): Promi
   await writeFile(guard, 'not really a binary');
   const stdout = new PassThrough();
   const stderr = new PassThrough();
-  let out = '';
-  let err = '';
-  stdout.on('data', (d: Buffer) => (out += d.toString()));
-  stderr.on('data', (d: Buffer) => (err += d.toString()));
+  const [out, err] = [written(stdout), written(stderr)];
   const onInterrupt: (() => void)[] = [];
   const deps: CommandDeps = {
     docker,
@@ -165,11 +203,20 @@ export async function harness(keys: Keys, tempDir: () => Promise<string>): Promi
     interrupts: { on: (cb) => onInterrupt.push(cb) },
     stdout,
     stderr,
-    guardMount: async () => ({ kind: 'bind', source: guard }),
+    guardMount: async () => ({ source: guard }),
     helperImage: async () => 'sbuild-helper:0.1.0-000000000000',
     seccompProfile: () => SECCOMP_PROFILE,
     // As on Windows: no uid to hand the reports to.
     hostOwner: () => undefined,
   };
-  return { deps, docker, server, clock, interrupt: () => onInterrupt.forEach((cb) => cb()), out: () => out, err: () => err };
+  return {
+    deps,
+    docker,
+    server,
+    clock,
+    interrupt: () => onInterrupt.forEach((cb) => cb()),
+    out: () => out().toString(),
+    err: () => err().toString(),
+    screen: () => ({ stdout: out(), stderr: err() }),
+  };
 }

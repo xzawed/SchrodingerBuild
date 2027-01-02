@@ -27,6 +27,8 @@ const CTX: GitContext = {
   hooksDir: 'hooks',
   version: [2, 56, 0],
 };
+/** The context as a command's git calls get it: with the command's deadline. */
+const GIT = { ...CTX, deadline: expect.any(Number) as number };
 
 const id = (c: string): string => c.repeat(40);
 /** A blob id of commit `c`'s change: `side` 0 old, 1 new. */
@@ -226,7 +228,7 @@ test('commit arguments must have been issued in this session', async () => {
   const log = await h.history.log({ start: id('1'), skip: 0, count: 2, firstParent: false });
   expect(log).toMatchObject({ ok: true, commits: [{ id: id('1') }, { id: id('2') }], more: true });
   expect(parseLogResult(log)).toEqual(log);
-  expect(h.deps.revList).toHaveBeenLastCalledWith(CTX, { start: id('1'), skip: 0, count: 2, firstParent: false });
+  expect(h.deps.revList).toHaveBeenLastCalledWith(GIT, { start: id('1'), skip: 0, count: 2, firstParent: false });
 
   // A returned commit's parent (3, never listed) is issued; so is the tag's commit.
   expect(await h.history.log({ start: id('3'), skip: 0, count: 1, firstParent: true })).toMatchObject({ ok: true, commits: [{ id: id('3') }] });
@@ -264,13 +266,13 @@ test('blobs are issued only from returned entries', async () => {
     changes: [{ commit: id('1'), parent: id('2'), shallow: false, entries: entriesOf(id('1')), skipped: 0, truncated: false }],
   });
   expect(parseChangesResult(changes)).toEqual(changes);
-  expect(h.deps.diffCommits).toHaveBeenLastCalledWith(CTX, [{ commit: id('1'), parent: id('2') }], PATH);
+  expect(h.deps.diffCommits).toHaveBeenLastCalledWith(GIT, [{ commit: id('1'), parent: id('2') }], PATH);
   expect([blobOf('1', 0), blobOf('1', 1)].map((b) => h.history.hasIssuedBlob(b))).toEqual([true, true]);
 
   const compare = await h.history.compare({ a: id('1'), b: id('4'), mode: 'tips' });
   expect(compare).toEqual({ ok: true, entries: [{ path: PATH, status: 'M', oldId: blobOf('1', 0), newId: blobOf('4', 1) }], skipped: 0, truncated: false });
   expect(parseCompareResult(compare)).toEqual(compare);
-  expect(h.deps.diffTwo).toHaveBeenLastCalledWith(CTX, id('1'), id('4'));
+  expect(h.deps.diffTwo).toHaveBeenLastCalledWith(GIT, id('1'), id('4'));
   expect(h.history.hasIssuedBlob(blobOf('4', 1))).toBe(true);
   // Commit ids are never blobs to read.
   expect(h.history.hasIssuedBlob(id('1'))).toBe(false);
@@ -387,12 +389,45 @@ test('history is unavailable when git is, and when support says so', async () =>
   expect(h.deps.readRefs).not.toHaveBeenCalled();
   h.history.dispose();
   h.git.dispose();
+});
 
-  // Before the git loop sent its first state: no session.
-  const early = harness();
-  expect(await early.history.refs(undefined)).toEqual({ ok: false, reason: 'no-session' });
-  early.history.dispose();
-  early.git.dispose();
+test('before the first git state every command is not-ready, with one log line and no git', async () => {
+  const NOT_READY = { ok: false, reason: 'not-ready' };
+  const gate = deferred<GitContext>();
+  const h = harness({}, { open: () => gate.promise });
+  const commands = {
+    refs: () => h.history.refs(undefined),
+    // Whatever the arguments say: no id was handed out yet, and that is not what is wrong.
+    log: () => h.history.log({ start: id('1'), skip: 0, count: 1, firstParent: false }),
+    changes: () => h.history.changes({ commits: [id('1')] }),
+    compare: () => h.history.compare({ a: id('1'), b: id('4'), mode: 'tips' }),
+  };
+  for (const [name, run] of Object.entries(commands)) {
+    const lines = h.logs.length;
+    expect(await run(), name).toEqual(NOT_READY);
+    expect(h.logs.slice(lines), name).toEqual([`git history ${name}: not-ready`]);
+  }
+  // Started, and the first state still being read.
+  h.git.start();
+  await flush();
+  expect(await h.history.refs(undefined)).toEqual(NOT_READY);
+  expect(h.gitCalls()).toBe(0);
+  gate.resolve(CTX);
+  await flush();
+  expect((await h.history.refs(undefined)).ok).toBe(true);
+
+  // An end before the first state is an end.
+  for (const end of ['history', 'git'] as const) {
+    const early = harness();
+    early[end].dispose();
+    const lines = early.logs.length;
+    expect(await early.history.refs(undefined), end).toEqual({ ok: false, reason: 'no-session' });
+    expect(early.logs).toHaveLength(lines);
+    early.history.dispose();
+    early.git.dispose();
+  }
+  h.history.dispose();
+  h.git.dispose();
 });
 
 test('a result that arrives after dispose is no-session and issues nothing', async () => {
@@ -562,9 +597,9 @@ test('shallow boundary commits are answered shallow and never sent to diffCommit
     ],
   });
   expect(parseChangesResult(result)).toEqual(result);
-  expect(h.deps.existing).toHaveBeenCalledWith(CTX, [id('8'), id('2')]);
+  expect(h.deps.existing).toHaveBeenCalledWith(GIT, [id('8'), id('2')]);
   expect(h.deps.diffCommits).toHaveBeenCalledTimes(1);
-  expect(h.deps.diffCommits).toHaveBeenCalledWith(CTX, [{ commit: id('5'), parent: id('2') }, { commit: id('3') }], undefined);
+  expect(h.deps.diffCommits).toHaveBeenCalledWith(GIT, [{ commit: id('5'), parent: id('2') }, { commit: id('3') }], undefined);
 
   // Only boundaries: diffCommits is not called.
   await h.history.changes({ commits: [id('7')] });
@@ -594,7 +629,7 @@ test('since-base with no merge base has no entries', async () => {
   // Many bases: the first is compared, every base is issued.
   h.deps.mergeBases.mockResolvedValueOnce([id('3'), id('2')]);
   expect(await h.history.compare({ a: id('1'), b: id('4'), mode: 'since-base' })).toMatchObject({ ok: true, base: id('3'), bases: 'many' });
-  expect(h.deps.diffTwo).toHaveBeenLastCalledWith(CTX, id('3'), id('4'));
+  expect(h.deps.diffTwo).toHaveBeenLastCalledWith(GIT, id('3'), id('4'));
   expect(await h.history.changes({ commits: [id('2')] })).toMatchObject({ ok: true });
   h.deps.mergeBases.mockResolvedValueOnce([id('3')]);
   expect(await h.history.compare({ a: id('1'), b: id('4'), mode: 'since-base' })).toMatchObject({ ok: true, base: id('3'), bases: 'one' });

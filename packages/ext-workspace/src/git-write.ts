@@ -22,7 +22,10 @@ import {
 import type { GitItem, GitModel, ItemGroup } from './git-model.js';
 import type { EngineLike } from './session.js';
 
-/** How long the container waits for one host write: the host's git has 120 s (plan, "시간 상한"). */
+/**
+ * How long the container waits for one host write, resolve marking included. The host answers within 120 s
+ * (`WRITE_DEADLINE_MS` in `ext-ui`'s `host-git.ts`), with `still-running` when its git has not ended by then.
+ */
 export const GIT_WRITE_TIMEOUT_MS = 150_000;
 
 /** What the writer asks of the UI extension: encrypted path groups, and the digest with the message. */
@@ -38,7 +41,7 @@ export interface WriteTarget {
   readonly group: ItemGroup;
 }
 
-export type WriteError = 'no-session' | 'busy' | 'operation' | 'failed';
+export type WriteError = 'no-session' | 'busy' | 'operation' | 'still-running' | 'failed';
 /** Counts are paths, as the host counts them: a rename pair is two. */
 export type StageOutcome = { staged: number; failed: number; refused: number; unsettled: number; unsaved: number } | { error: WriteError };
 export type UnstageOutcome = { unstaged: number; failed: number; refused: number } | { error: WriteError };
@@ -49,7 +52,6 @@ export type CommitOutcome =
 /** The shown state's values a commit is checked against (design 5.8): `GitModel.commitView`. */
 export interface CommitView {
   readonly available: boolean;
-  readonly seq: number;
   readonly operation: GitOperation;
   readonly truncated: boolean;
   readonly conflicts: number;
@@ -64,7 +66,7 @@ const BUSY_TEXT = '다른 git 쓰기가 진행 중입니다. 잠시 뒤 다시 �
 /** The reason lines of a commit that stopped here; the host's own refusals are the host's to announce. */
 export const COMMIT_LOCAL_TEXT = {
   'empty-message': '커밋 메시지를 쓰세요.',
-  'bad-args': '커밋 메시지가 64 KiB를 넘거나 쓸 수 없는 글자(NUL)가 있습니다.',
+  'bad-args': `커밋 메시지가 ${MAX_COMMIT_MESSAGE_BYTES / 1024} KiB를 넘거나 쓸 수 없는 글자(NUL)가 있습니다.`,
   'too-many': '변경이 많아 목록이 잘렸습니다. 호스트에서 커밋하세요.',
   conflicts: '해결하지 않은 충돌이 있습니다.',
   'nothing-staged': '스테이징된 변경이 없습니다.',
@@ -91,7 +93,7 @@ function operationLine(kind: Kind): string {
 }
 
 /** Paths that stopped here, by reason. A single path is named (this window only); more are counted. */
-function localLines(kind: Kind, stopped: { unsaved: string[]; unsettled: string[]; failed: string[]; refused: string[] }): string[] {
+export function localLines(kind: Kind, stopped: { unsaved: string[]; unsettled: string[]; failed: string[]; refused: string[] }): string[] {
   const out: string[] = [];
   const line = (paths: string[], one: (p: string) => string, many: (n: number) => string) => {
     if (paths.length === 1) out.push(`SchrodingerBuild: ${one(paths[0] as string)}`);
@@ -286,10 +288,10 @@ export class GitWriter {
     return { error };
   }
 
-  /** A host refusal: operation and failed are the host's to announce; busy and the rest are said here. */
+  /** A host refusal: operation, still-running and failed are the host's to announce; busy and the rest are said here. */
   private hostError(kind: Kind, answer: { error: string; unreadable?: true }): { error: WriteError } {
     if (answer.error === 'no-session') return { error: 'no-session' };
-    if (answer.error === 'operation') return { error: 'operation' };
+    if (answer.error === 'operation' || answer.error === 'still-running') return { error: answer.error };
     if (answer.error === 'busy') {
       this.notify(`SchrodingerBuild: ${BUSY_TEXT}`);
       return { error: 'busy' };
@@ -372,7 +374,7 @@ async function call(run: () => Promise<unknown>): Promise<unknown> {
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const own = (o: Record<string, unknown>, key: string): unknown => (Object.prototype.hasOwnProperty.call(o, key) ? o[key] : undefined);
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
-const WRITE_REFUSALS: readonly string[] = ['no-session', 'bad-args', 'busy', 'operation', 'failed'];
+const WRITE_REFUSALS: readonly string[] = ['no-session', 'bad-args', 'busy', 'operation', 'still-running', 'failed'];
 const COMMIT_REFUSALS: readonly string[] = [
   'no-session',
   'bad-args',
@@ -385,6 +387,7 @@ const COMMIT_REFUSALS: readonly string[] = [
   'changed',
   'no-identity',
   'signing',
+  'still-running',
   'failed',
 ];
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;

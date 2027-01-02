@@ -1,7 +1,7 @@
 import * as cp from 'node:child_process';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest';
@@ -9,8 +9,8 @@ import { encryptFile, encryptPath } from '@sbuild/crypto';
 import { type GitStateArgs, parseGitState, stagedDigest, stagedRowsOf } from '@sbuild/ext-protocol';
 import { gitSupport, gitVersion } from '../src/git-status.js';
 import {
+  COMMIT_READ_BACK_MS,
   type GitContext,
-  WRITE_TIMEOUT_MS,
   addPaths,
   commitIdentity,
   commitIndex,
@@ -36,7 +36,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, execFile: vi.fn(actual.execFile) };
 });
 
-// Real git (CI: ubuntu-latest); every test starts many git processes.
+// Real git (CI: ubuntu-latest and windows-latest); every test starts many git processes.
 const GIT_TIMEOUT_MS = 120_000;
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
 const DEK = Buffer.alloc(32, 7);
@@ -111,9 +111,9 @@ function gitStatus(cwd: string, args: string[], extraConfig: string[] = SETUP_CO
   return spawnSync('git', ['-C', cwd, ...extraConfig, ...args], { env: setupEnv(), encoding: 'utf8' }).status;
 }
 
-async function newRepo(): Promise<string> {
+async function newRepo(...init: string[]): Promise<string> {
   const dir = await tempDir('sbuild-write-');
-  git(dir, ['init', '-q', '-b', 'main']);
+  git(dir, ['init', '-q', '-b', 'main', ...init]);
   // Local, so it also binds the code under test, which does not take the setup flags.
   git(dir, ['config', 'core.autocrlf', 'false']);
   git(dir, ['config', 'user.name', 'Test']);
@@ -162,6 +162,7 @@ interface Call {
   args: string[];
   input: string;
   timeout: number | undefined;
+  maxBuffer: number | undefined;
   env: NodeJS.ProcessEnv;
 }
 type ExecCallback = (err: cp.ExecFileException | null, stdout: Buffer, stderr: Buffer) => void;
@@ -170,7 +171,7 @@ type ExecCallback = (err: cp.ExecFileException | null, stdout: Buffer, stderr: B
 function record(): Call[] {
   const calls: Call[] = [];
   vi.mocked(cp.execFile).mockImplementation(((file: string, args: string[], options: cp.ExecFileOptions, callback: ExecCallback) => {
-    const call: Call = { args: [...args], input: '', timeout: options.timeout, env: options.env ?? {} };
+    const call: Call = { args: [...args], input: '', timeout: options.timeout, maxBuffer: options.maxBuffer, env: options.env ?? {} };
     calls.push(call);
     const child = real.execFile(file, args, { ...options, encoding: 'buffer' }, (err, stdout, stderr) => callback(err, stdout as Buffer, stderr as Buffer));
     const stdin = child.stdin;
@@ -224,9 +225,9 @@ function configHooksSupported(repo: string): boolean {
   return list.split(/\r?\n/).some((line) => line.trim().split(/\s+/).includes('mark'));
 }
 
-test('writeGuardArgs turns off gc, maintenance, the editor and config hooks of every write event', () => {
+test('writeGuardArgs turns off gc, maintenance, the editor, rerere and config hooks of every write event', () => {
   const args = writeGuardArgs();
-  expect(args.slice(0, 6)).toEqual(['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.editor=true']);
+  expect(args.slice(0, 8)).toEqual(['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.editor=true', '-c', 'rerere.enabled=false']);
   for (const event of ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'post-index-change', 'reference-transaction', 'post-rewrite', 'pre-auto-gc']) {
     expect(args).toContain(`hook.${event}.enabled=false`);
   }
@@ -253,15 +254,120 @@ test(
     expect(await stagePaths(ctx, [a.path, b.path])).toEqual({ ok: true });
     const state = await available(ctx);
     expect(state.entries.filter((e) => e.kind === 'changed' && e.staged === 'added').map((e) => e.path).sort()).toEqual([a.path, b.path].sort());
-    // One add under the write guard, paths on stdin, 120 s.
+    // One add under the write guard, paths on stdin, never stopped: not by a time limit and not for its output.
     const add = calls.find((call) => afterGuard(ctx, call).includes('add'));
     expect(add).toBeDefined();
     expect(afterGuard(ctx, add!).slice(0, writeGuardArgs().length)).toEqual(writeGuardArgs());
     expect(add!.args.slice(-3)).toEqual(['add', '--pathspec-from-file=-', '--pathspec-file-nul']);
     expect(add!.input).toBe(`${a.path}\0${b.path}\0`);
-    expect(add!.timeout).toBe(WRITE_TIMEOUT_MS);
+    expect(add!.timeout).toBe(0);
+    expect(add!.maxBuffer).toBe(Infinity);
     expect(add!.env.GIT_EDITOR).toBe('true');
     expect(calls.filter((call) => afterGuard(ctx, call).includes('add'))).toHaveLength(1);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+/**
+ * From now on the git of an index write waits for the file `gate`, in a process of its own that takes the same options.
+ * Returns how each of them ended.
+ */
+function heldWrites(gate: string): Array<{ killed: boolean }> {
+  const ended: Array<{ killed: boolean }> = [];
+  const hold = [
+    "const { spawnSync } = require('node:child_process');",
+    "const { existsSync, readFileSync } = require('node:fs');",
+    'const input = readFileSync(0);',
+    'const [, gate, file, ...args] = process.argv;',
+    'const timer = setInterval(() => {',
+    '  if (!existsSync(gate)) return;',
+    '  clearInterval(timer);',
+    "  process.exit(spawnSync(file, args, { input, stdio: ['pipe', 'inherit', 'inherit'], windowsHide: true }).status ?? 99);",
+    '}, 50);',
+  ].join('\n');
+  vi.mocked(cp.execFile).mockImplementation(((file: string, args: string[], options: cp.ExecFileOptions, callback: ExecCallback) => {
+    if (!args.includes('core.editor=true')) return real.execFile(file, args, { ...options, encoding: 'buffer' }, callback as never);
+    return real.execFile(process.execPath, ['-e', hold, gate, file, ...args], { ...options, encoding: 'buffer' }, (err, stdout, stderr) => {
+      ended.push({ killed: err?.killed === true });
+      callback(err, stdout as Buffer, stderr as Buffer);
+    });
+  }) as never);
+  return ended;
+}
+
+test(
+  'a write past the deadline is answered as running, is not stopped, and tells how it ended',
+  async () => {
+    const stagedIn = async (ctx: GitContext) => (await available(ctx)).entries.filter((e) => e.kind === 'changed' && e.staged !== undefined).map((e) => e.path);
+    /** A repository with one commit and the untracked file `a.txt`. */
+    const make = async () => {
+      const repo = await newRepo();
+      await put(repo, 'seed.txt', 'seed');
+      commitAll(repo, 'seed');
+      return { repo, a: (await put(repo, 'a.txt', 'a')).path, ctx: await open(repo) };
+    };
+    // One repository for each write, so that all four can wait at once.
+    const [stage, unstage, resolve, commit] = [await make(), await make(), await make(), await make()];
+    await stagePaths(unstage.ctx, [unstage.a]);
+    await stagePaths(commit.ctx, [commit.a]);
+    const seed = git(commit.repo, ['rev-parse', 'HEAD']);
+
+    const gate = join(await tempDir('sbuild-write-gate-'), 'go');
+    const ended = heldWrites(gate);
+    const deadline = performance.now() + 5_000;
+    const answers = await Promise.all([
+      stagePaths({ ...stage.ctx, deadline }, [stage.a]),
+      unstagePaths({ ...unstage.ctx, deadline }, [unstage.a], true),
+      addPaths({ ...resolve.ctx, deadline }, [enc('missing.txt')]),
+      // A commit keeps some of its time back for reading the new commit id.
+      commitIndex({ ...commit.ctx, deadline: deadline + COMMIT_READ_BACK_MS }, 'late', false),
+    ]);
+    expect(answers.map((answer) => 'running' in answer)).toEqual([true, true, true, true]);
+    expect(ended).toEqual([]);
+    expect(await stagedIn(stage.ctx)).toEqual([]);
+
+    await writeFile(gate, '');
+    const running = answers.map((answer) => ('running' in answer ? answer.running : undefined));
+    // Each git ended by itself, the one that was given a missing file with a failure.
+    expect(await Promise.all(running)).toEqual([true, true, false, true]);
+    expect(ended).toEqual(Array.from({ length: 4 }, () => ({ killed: false })));
+    expect(await stagedIn(stage.ctx)).toEqual([stage.a]);
+    expect(await stagedIn(unstage.ctx)).toEqual([]);
+    expect(await stagedIn(resolve.ctx)).toEqual([]);
+    expect(git(commit.repo, ['rev-parse', 'HEAD^'])).toBe(seed);
+    for (const { repo } of [stage, unstage, resolve, commit]) expect(await readdir(join(repo, '.git'))).not.toContain('index.lock');
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'past the deadline no git starts: a write does nothing and a read fails',
+  async () => {
+    const repo = await newRepo();
+    await put(repo, 'seed.txt', 'seed');
+    commitAll(repo, 'seed');
+    const a = await put(repo, 'a.txt', 'a');
+    const ctx = await open(repo);
+    const late = { ...ctx, deadline: performance.now() - 1 };
+    const before = await indexHash(repo);
+    const calls = record();
+    expect(await stagePaths(late, [a.path])).toEqual({ ok: false });
+    expect(await addPaths(late, [a.path])).toEqual({ ok: false });
+    expect(await unstagePaths(late, [a.path], true)).toEqual({ ok: false });
+    expect(await commitIndex(late, 'late', false)).toEqual({ ok: false });
+    await expect(hasHead(late)).rejects.toThrow();
+    await expect(readIndexChanges(late, true)).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+    expect(await indexHash(repo)).toBe(before);
+
+    // Before it, a read is stopped at the deadline or at its own limit, whichever comes first.
+    await hasHead({ ...ctx, deadline: performance.now() + 5_000 });
+    await hasHead({ ...ctx, deadline: performance.now() + 500_000 });
+    await hasHead(ctx);
+    const limits = calls.map((call) => call.timeout ?? 0);
+    expect(limits[0]).toBeGreaterThan(3_000);
+    expect(limits[0]).toBeLessThanOrEqual(5_000);
+    expect(limits.slice(1)).toEqual([30_000, 30_000]);
   },
   GIT_TIMEOUT_MS,
 );
@@ -375,9 +481,10 @@ test(
     await unlink(fileOf(repo, d.path));
     git(repo, ['add', '-A']);
     git(repo, ['update-index', '--chmod=+x', '--', x.path]);
-    // What the container cannot show: a plaintext name, a link, a gitlink and an engine temp name.
+    // What the container cannot show: plaintext names, a link, a gitlink and an engine temp name.
     await writeFile(join(repo, 'plain.txt'), 'plain');
     git(repo, ['add', '--', 'plain.txt']);
+    git(repo, ['update-index', '--add', '--cacheinfo', `100644,${hm},git~2`]);
     git(repo, ['update-index', '--add', '--cacheinfo', `120000,${hm},${enc('link')}`]);
     git(repo, ['update-index', '--add', '--cacheinfo', `160000,${git(repo, ['rev-parse', 'HEAD']).trim()},${enc('sub')}`]);
     git(repo, ['update-index', '--add', '--cacheinfo', `100644,${hm},${enc('dir')}/.sbtmp-0123`]);
@@ -386,7 +493,7 @@ test(
     const changes = await readIndexChanges(ctx, true);
     const indexOf = (path: string) => git(repo, ['rev-parse', `:${path}`]).trim();
     expect(changes.conflicts).toBe(false);
-    expect(changes.hidden).toBe(4);
+    expect(changes.hidden).toBe(5);
     expect([...changes.rows].sort((p, q) => (p.path < q.path ? -1 : 1))).toEqual(
       [
         { path: m.path, staged: 'modified', head: hm, headMode: '100644', index: indexOf(m.path), indexMode: '100644' },
@@ -489,12 +596,11 @@ test(
     // The message went in on stdin only, never as an argument.
     const commit = calls.find((call) => afterGuard(ctx, call).includes('commit'))!;
     expect(commit.input).toBe(message);
-    expect(commit.args.slice(-3)).toEqual(['--no-verify', '-F', '-']);
-    // No summary on stdout: it lists every added or deleted path, past the output cap for a large commit (Bugbot).
-    expect(commit.args.slice(-5, -3)).toEqual(['commit', '--quiet']);
-    expect(commit.args).toEqual(expect.arrayContaining(['--no-replace-objects', 'commit.gpgSign=false', 'hook.mark.enabled=false']));
+    // `--quiet`, no summary on stdout: it lists every added or deleted path, past the output cap for a large commit (Bugbot).
+    expect(commit.args.slice(-6)).toEqual(['commit', '--quiet', '--no-verify', '--cleanup=whitespace', '-F', '-']);
+    expect(commit.args).toEqual(expect.arrayContaining(['--no-replace-objects', 'commit.gpgSign=false', 'i18n.commitEncoding=UTF-8', 'hook.mark.enabled=false']));
     for (const call of calls) for (const arg of call.args) expect(arg.includes('Subject') || arg.includes('제목')).toBe(false);
-    // git's default cleanup without an editor (`whitespace`): `#` lines stay, trailing blanks go.
+    // The `whitespace` cleanup: `#` lines stay, trailing blanks go.
     const body = gitBytes(repo, ['cat-file', 'commit', 'HEAD']).toString('utf8');
     expect(body.slice(body.indexOf('\n\n') + 2)).toBe('Subject 제목\n\n# not a comment with -F\nbody line\n');
     expect(gitBytes(repo, ['cat-file', 'commit', 'HEAD']).toString('utf8')).not.toContain('gpgsig');
@@ -538,6 +644,72 @@ test(
     expect(body).not.toContain('Conflicts');
     expect(body).not.toContain(f.path);
     expect(await readOperation(ctx)).toBe('none');
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test.each([
+  ['commit.cleanup', 'strip'],
+  ['commit.cleanup', 'scissors'],
+  ['commit.cleanup', 'verbatim'],
+  ['i18n.commitEncoding', 'cp949'],
+])(
+  'the host setting %s=%s changes no message that was sent, nor its encoding',
+  async (key, value) => {
+    const repo = await newRepo();
+    const path = await diverge(repo);
+    const ctx = await open(repo);
+    // The header and the message of the commit just made, as they are in the object.
+    const head = (): [string, string] => {
+      const object = gitBytes(repo, ['cat-file', 'commit', 'HEAD']).toString('utf8');
+      const end = object.indexOf('\n\n');
+      return [object.slice(0, end), object.slice(end + 2)];
+    };
+    const commit = async (text: string, message: string, noEdit: boolean) => {
+      await put(repo, 'f.txt', text);
+      expect(await stagePaths(ctx, [path])).toEqual({ ok: true });
+      expect(await commitIndex(ctx, message, noEdit)).toMatchObject({ ok: true });
+      const [header, body] = head();
+      if (!noEdit) expect(header).not.toMatch(/^encoding /m);
+      return body;
+    };
+    // The user's own config, as `git config --global` writes it.
+    git(repo, ['config', '--global', key, value]);
+
+    expect(await commit('one', '#12 고침', false)).toBe('#12 고침\n');
+    const scissors = '# ------------------------ >8 ------------------------';
+    expect(await commit('two', `제목  \n\n\n#12 관련\n${scissors}\n아래 줄\n\n\n`, false)).toBe(`제목\n\n#12 관련\n${scissors}\n아래 줄\n`);
+
+    // git's own merge message, without the lines that name the conflicts.
+    expect(gitStatus(repo, ['merge', '-q', 'other'])).toBe(1);
+    expect(await commit('three', '', true)).toBe("Merge branch 'other'\n");
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'a merge commit without a message keeps the encoding the host set: its words are from the host',
+  async () => {
+    const repo = await newRepo();
+    const path = await diverge(repo);
+    const ctx = await open(repo);
+    // '한글' in cp949, which is not UTF-8: the user's name in the global config, and the message file of the merge.
+    const words = Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]);
+    git(repo, ['config', '--unset', 'user.name']);
+    await writeFile(globalConfig, Buffer.concat([Buffer.from('[i18n]\n\tcommitEncoding = cp949\n[user]\n\tname = '), words, Buffer.from('\n')]));
+    const file = join(await tempDir('sbuild-write-message-'), 'message');
+    await writeFile(file, words);
+    expect(gitStatus(repo, ['merge', '-q', '-F', file, 'other'])).toBe(1);
+
+    await put(repo, 'f.txt', 'merged');
+    expect(await stagePaths(ctx, [path])).toEqual({ ok: true });
+    expect(await commitIndex(ctx, '', true)).toMatchObject({ ok: true });
+    // Byte for byte as the host wrote them (latin1 maps every byte to one character), under the name of their encoding.
+    const object = gitBytes(repo, ['cat-file', 'commit', 'HEAD']).toString('latin1');
+    const end = object.indexOf('\n\n');
+    expect(object.slice(end + 2)).toBe(`${words.toString('latin1')}\n`);
+    expect(object.slice(0, end)).toContain(`\nauthor ${words.toString('latin1')} <`);
+    expect(object.slice(0, end)).toMatch(/^encoding cp949$/m);
   },
   GIT_TIMEOUT_MS,
 );
@@ -645,6 +817,9 @@ test(
     const ctx = await open(repo);
     const kinds = await fileKinds(ctx, [f.path, enc('gone.txt'), `${enc('nodir')}/${enc('x')}`, enc('folder'), '../escape']);
     expect([...kinds.values()]).toEqual(['file', 'absent', 'absent', 'other', 'other']);
+    // Past the command's deadline the container no longer waits: no further look at the disk, and no git after it.
+    await expect(fileKinds({ ...ctx, deadline: performance.now() - 1 }, [f.path])).rejects.toThrow('deadline');
+    expect(await addPaths({ ...ctx, deadline: performance.now() - 1 }, [f.path])).toEqual({ ok: false });
   },
   GIT_TIMEOUT_MS,
 );
@@ -660,22 +835,153 @@ test(
   GIT_TIMEOUT_MS,
 );
 
+/**
+ * Two branches whose versions of one file conflict: merging, rebasing onto or picking `other` stops on `main`, and so
+ * does reverting `HEAD~1`. Returns the path of the file.
+ */
+async function diverge(repo: string): Promise<string> {
+  const { path } = await put(repo, 'f.txt', 'base');
+  commitAll(repo, 'base');
+  git(repo, ['switch', '-q', '-c', 'other']);
+  await put(repo, 'f.txt', 'theirs');
+  commitAll(repo, 'theirs');
+  git(repo, ['switch', '-q', 'main']);
+  for (const text of ['ours', 'ours again']) {
+    await put(repo, 'f.txt', text);
+    commitAll(repo, text);
+  }
+  return path;
+}
+
+test.each(['merge', 'apply'])(
+  'a rebase is in progress while its folder exists, and no longer after --quit: the %s backend',
+  async (backend) => {
+    const repo = await newRepo();
+    await diverge(repo);
+    const ctx = await open(repo);
+    expect(gitStatus(repo, ['rebase', '-q', `--${backend}`, 'other'])).toBe(1);
+    expect(await readdir(ctx.gitDir)).toContain(`rebase-${backend}`);
+    expect(await readOperation(ctx)).toBe('rebase');
+    expect((await available(ctx)).operation).toBe('rebase');
+
+    git(repo, ['rebase', '--quit']);
+    // git 2.56 leaves this file here; written again so that the test does not depend on it.
+    await writeFile(join(ctx.gitDir, 'REBASE_HEAD'), git(repo, ['rev-parse', 'main']));
+    expect(gitStatus(repo, ['rebase', '--abort'])).toBe(128);
+    expect(await readOperation(ctx)).toBe('none');
+    expect((await available(ctx)).operation).toBe('none');
+  },
+  GIT_TIMEOUT_MS,
+);
+
+/** Skips a test that needs a newer git 2 than the one here. */
+function needsGit(minor: number, what: string, context: { skip(reason: string): void }): void {
+  const version = gitVersion(execFileSync('git', ['--version'], { encoding: 'utf8' }));
+  if (version !== undefined && version[0] === 2 && version[1] < minor) context.skip(`git 2.${minor} or newer is needed for ${what}`);
+}
+
+/** A repository whose refs git keeps in a folder of its own, outside the git directory. */
+async function newRepoWithRefsOutside(format: string): Promise<string> {
+  const store = (await tempDir('sbuild-write-refs-')).replaceAll('\\', '/');
+  const restore = setEnv({ GIT_REFERENCE_BACKEND: `${format}://${store}` });
+  try {
+    return await newRepo();
+  } finally {
+    restore();
+  }
+}
+
+/** Where git can keep refs, and the minor version of git 2 that brought it. */
+const REF_STORES = [
+  { where: 'files', since: 41, make: () => newRepo() },
+  { where: 'a reference table', since: 45, make: () => newRepo('--ref-format=reftable') },
+  { where: 'a reference table outside the git directory', since: 54, make: () => newRepoWithRefsOutside('reftable') },
+  { where: 'files outside the git directory', since: 54, make: () => newRepoWithRefsOutside('files') },
+];
+
+test.for(REF_STORES)(
+  'an operation in progress is seen when git keeps its refs in $where',
+  { timeout: GIT_TIMEOUT_MS },
+  async ({ where, since, make }, context) => {
+    needsGit(since, `refs in ${where}`, context);
+    const repo = await make();
+    await diverge(repo);
+    // Ordinary refs of these names are no operation.
+    git(repo, ['branch', 'CHERRY_PICK_HEAD']);
+    git(repo, ['tag', 'REVERT_HEAD']);
+    const ctx = await open(repo);
+    const operations = [
+      ['cherry-pick', ['cherry-pick', 'other']],
+      ['revert', ['revert', '--no-edit', 'HEAD~1']],
+      ['merge', ['merge', '-q', 'other']],
+      ['rebase', ['rebase', '-q', 'other']],
+    ] as const;
+    // The first two are refs; the others are in the git directory wherever the refs are.
+    for (const [operation, command] of where.includes('outside') ? operations.slice(0, 2) : operations) {
+      expect(gitStatus(repo, [...command]), operation).toBe(1);
+      expect(await readOperation(ctx)).toBe(operation);
+      expect((await available(ctx)).operation).toBe(operation);
+      git(repo, [operation, '--abort']);
+      expect(await readOperation(ctx), `after ${operation}`).toBe('none');
+    }
+
+    // Refs that are files are read with the git directory; elsewhere it takes one git call, within the time left.
+    const calls = record();
+    const more = where === 'files' ? 0 : 1;
+    await readOperation({ ...ctx, deadline: performance.now() + 20_000 });
+    expect(calls).toHaveLength(more);
+    for (const call of calls) expect(call.timeout).toBeLessThanOrEqual(20_000);
+    calls.length = 0;
+    await available(ctx);
+    expect(calls).toHaveLength(3 + more);
+    // An answer git did not give is not `none`.
+    expect(await readOperation({ ...ctx, deadline: performance.now() - 1 })).toBe(more === 0 ? 'none' : undefined);
+  },
+);
+
 test(
-  'markResolved keeps the M4 time limit: the container waits 30 s for it',
+  'a git worktree of a reference table repository has its own operation',
+  async (context) => {
+    needsGit(45, 'a reference table', context);
+    const repo = await newRepo('--ref-format=reftable');
+    await diverge(repo);
+    const worktree = join(await tempDir('sbuild-write-wt-'), 'wt');
+    git(repo, ['worktree', 'add', '-q', '-b', 'wt', worktree]);
+    expect(gitStatus(worktree, ['cherry-pick', 'other'])).toBe(1);
+    expect(await readOperation(await open(worktree))).toBe('cherry-pick');
+    expect(await readOperation(await open(repo))).toBe('none');
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'the git of every index write has no limit, resolve marking included; the reads around it keep theirs',
   async () => {
     const repo = await newRepo();
-    await put(repo, 'base.txt', 'base');
-    commitAll(repo, 'base');
-    const f = await put(repo, 'f.txt', 'f');
     const ctx = await open(repo);
-    let calls = record();
+    const f = await put(repo, 'f.txt', 'f');
+    const calls = record();
     expect(await addPaths(ctx, [f.path])).toEqual({ ok: true });
-    expect(calls.find((call) => afterGuard(ctx, call).includes('add'))?.timeout).toBe(30_000);
-    // An M11 stage has the write limit.
-    await put(repo, 'g.txt', 'g');
-    calls = record();
-    expect(await stagePaths(ctx, [enc('g.txt')])).toEqual({ ok: true });
-    expect(calls.find((call) => afterGuard(ctx, call).includes('add'))?.timeout).toBe(120_000);
+    expect(await unstagePaths(ctx, [f.path], false)).toEqual({ ok: true });
+    expect(await stagePaths(ctx, [f.path])).toEqual({ ok: true });
+    expect(await commitIndex(ctx, 'first', false)).toMatchObject({ ok: true });
+    await put(repo, 'f.txt', 'f changed');
+    expect(await stagePaths(ctx, [f.path])).toEqual({ ok: true });
+    expect(await unstagePaths(ctx, [f.path], true)).toEqual({ ok: true });
+
+    const isWrite = (call: Call) => call.args.includes('core.editor=true');
+    const command = (call: Call) => ['add', 'rm', 'commit', 'restore'].find((name) => call.args.includes(name));
+    const writes = calls.filter(isWrite);
+    expect(writes.map(command)).toEqual(['add', 'rm', 'add', 'commit', 'add', 'restore']);
+    for (const call of writes) expect([call.timeout, call.maxBuffer]).toEqual([0, Infinity]);
+    // The names of hooks and filters before each write, and the new commit id after the commit.
+    const reads = calls.filter((call) => !isWrite(call));
+    expect(reads).toHaveLength(2 * writes.length + 2);
+    for (const call of reads) {
+      expect(call.timeout).toBeGreaterThan(0);
+      expect(call.timeout).toBeLessThanOrEqual(30_000);
+      expect(call.maxBuffer).toBeLessThan(Infinity);
+    }
   },
   GIT_TIMEOUT_MS,
 );
@@ -786,6 +1092,162 @@ test(
     await writeFile(config, Buffer.concat([plain, Buffer.from('[hook "pre-commit"]\n\tenabled = true\n[hook]\n\tcommand = exit 0\n')]));
     expect(await stagePaths(ctx, [f.path])).toEqual({ ok: true });
     restore();
+  },
+  GIT_TIMEOUT_MS,
+);
+
+/** The places git learns from which files a filter is for that `--attr-source` leaves as they are. */
+const ATTRIBUTE_PLACES: ReadonlyArray<readonly [string, (repo: string, line: string | Buffer) => Promise<void>]> = [
+  [
+    '.git/info/attributes',
+    async (repo, line) => {
+      await mkdir(join(repo, '.git', 'info'), { recursive: true });
+      await writeFile(join(repo, '.git', 'info', 'attributes'), line);
+    },
+  ],
+  [
+    'core.attributesFile',
+    async (repo, line) => {
+      const file = join(await tempDir('sbuild-write-attributes-'), 'attributes');
+      await writeFile(file, line);
+      git(repo, ['config', 'core.attributesFile', file]);
+    },
+  ],
+];
+
+let ages = 0;
+/** Another time and the same bytes: to tell whether the file changed, git reads it again, through its filter. */
+async function age(repo: string, path: string): Promise<void> {
+  const time = new Date(Date.UTC(2001, 0, 1) + ++ages * 60_000);
+  await utimes(fileOf(repo, path), time, time);
+}
+
+test.each(ATTRIBUTE_PLACES.flatMap(([place, choose]) => (['clean', 'process'] as const).map((kind) => [kind, place, choose] as const)))(
+  'a required %s filter chosen in %s runs for no status and no write',
+  async (kind, _place, choose) => {
+    const repo = await newRepo();
+    const seed = await put(repo, 'seed.txt', 'seed');
+    commitAll(repo, 'seed');
+    const added = await put(repo, 'a.txt', 'a');
+    const ctx = await open(repo);
+    // After the context was opened: the names are read for every call, not once.
+    const marks = await markers();
+    git(repo, ['config', `filter.my.mark.${kind}`, marks.command(kind)]);
+    git(repo, ['config', 'filter.my.mark.required', 'true']);
+    await choose(repo, '* filter=my.mark\n');
+
+    await age(repo, seed.path);
+    expect((await available(ctx)).entries).toEqual([{ kind: 'untracked', path: added.path }]);
+    expect(await stagePaths(ctx, [added.path])).toEqual({ ok: true });
+    await age(repo, seed.path);
+    expect(await unstagePaths(ctx, [added.path], true)).toEqual({ ok: true });
+    expect(await addPaths(ctx, [added.path])).toEqual({ ok: true });
+    await age(repo, seed.path);
+    expect(await commitIndex(ctx, 'message', false)).toMatchObject({ ok: true });
+    expect(await marks.seen()).toEqual([]);
+    expect(gitBytes(repo, ['cat-file', 'blob', `HEAD:${added.path}`]).equals(added.bytes)).toBe(true);
+
+    // Positive control: the same repository without the guard runs the filter.
+    await age(repo, seed.path);
+    gitStatus(repo, ['status', '--porcelain']);
+    expect(await marks.seen()).toEqual([`marker-${kind}`]);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'no write replays a recorded conflict resolution, so none starts a merge driver',
+  async () => {
+    const repo = await newRepo();
+    git(repo, ['config', 'rerere.enabled', 'true']);
+    // Plain text: rerere leaves binary files, as ciphertext is, alone.
+    const path = enc('f.txt');
+    const write = (text: string) => writeFile(fileOf(repo, path), text);
+    await write('base\n');
+    commitAll(repo, 'base');
+    git(repo, ['switch', '-q', '-c', 'other']);
+    await write('theirs\n');
+    commitAll(repo, 'theirs');
+    git(repo, ['switch', '-q', 'main']);
+    await write('ours\n');
+    commitAll(repo, 'ours');
+    // One merge records a resolution. The next has the same conflict, still open, and is listed for rerere.
+    expect(gitStatus(repo, ['merge', '-q', 'other'])).toBe(1);
+    const mergeRr = join(repo, '.git', 'MERGE_RR');
+    const listed = await readFile(mergeRr);
+    expect(listed.length).toBeGreaterThan(0);
+    await write('both\n');
+    commitAll(repo, 'merge');
+    git(repo, ['reset', '-q', '--hard', 'HEAD^']);
+    expect(gitStatus(repo, ['-c', 'rerere.enabled=false', 'merge', '-q', 'other'])).toBe(1);
+    await writeFile(mergeRr, listed);
+    const conflicted = await readFile(fileOf(repo, path), 'utf8');
+    expect(conflicted).toContain('<<<<<<<');
+
+    const marks = await markers();
+    git(repo, ['config', 'merge.mark.driver', marks.command('merge')]);
+    const [, choose] = ATTRIBUTE_PLACES[0];
+    await choose(repo, '* merge=mark\n');
+    const ctx = await open(repo);
+
+    expect((await available(ctx)).operation).toBe('merge');
+    expect(await stagePaths(ctx, [path])).toEqual({ ok: true });
+    expect(await unstagePaths(ctx, [path], true)).toEqual({ ok: true });
+    expect(await addPaths(ctx, [path])).toEqual({ ok: true });
+    expect(await commitIndex(ctx, 'message', false)).toMatchObject({ ok: true });
+    expect(await marks.seen()).toEqual([]);
+    expect(await readFile(fileOf(repo, path), 'utf8')).toBe(conflicted);
+
+    // Positive control: the same commit without the guard replays the resolution through the driver.
+    expect((await readFile(mergeRr)).equals(listed)).toBe(true);
+    git(repo, ['commit', '-q', '--amend', '--no-edit']);
+    expect(await marks.seen()).toEqual(['marker-merge']);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'a filter whose name cannot be passed in -c turns host git off until it is gone',
+  async () => {
+    const repo = await newRepo();
+    const seed = await put(repo, 'seed.txt', 'seed');
+    commitAll(repo, 'seed');
+    await put(repo, 'staged.txt', 'staged');
+    git(repo, ['add', '-A']);
+    const f = await put(repo, 'f.txt', 'f');
+    const ctx = await open(repo);
+    const config = join(repo, '.git', 'config');
+    const plain = await readFile(config);
+    const [, choose] = ATTRIBUTE_PLACES[0];
+    const restore = setEnv({ LC_ALL: 'C.UTF-8' });
+    try {
+      // As for config hooks: `=` would split the -c value, and bytes that are not UTF-8 cannot be passed back at all.
+      for (const name of [Buffer.from('a=b'), Buffer.from([0x68, 0xff, 0x6b])]) {
+        const marks = await markers();
+        const command = marks.command('clean').replace(/["\\]/g, '\\$&');
+        await writeFile(config, Buffer.concat([plain, Buffer.from('[filter "'), name, Buffer.from(`"]\n\tclean = "${command}"\n`)]));
+        await choose(repo, Buffer.concat([Buffer.from('* filter='), name, Buffer.from('\n')]));
+        const before = await indexHash(repo);
+        const head = git(repo, ['rev-parse', 'HEAD']);
+        await age(repo, seed.path);
+
+        expect(await readGitState(ctx, 7)).toEqual({ seq: 7, available: false, reason: 'failed' });
+        expect(await stagePaths(ctx, [f.path])).toEqual({ ok: false });
+        expect(await commitIndex(ctx, 'message', false)).toEqual({ ok: false });
+        expect(await marks.seen()).toEqual([]);
+        expect(await indexHash(repo)).toBe(before);
+        expect(git(repo, ['rev-parse', 'HEAD'])).toBe(head);
+
+        // Positive control: git itself runs a filter of that name.
+        gitStatus(repo, ['--no-optional-locks', 'status', '--porcelain']);
+        expect(await marks.seen()).toEqual(['marker-clean']);
+      }
+      await writeFile(config, plain);
+      expect((await available(ctx)).entries).toContainEqual({ kind: 'untracked', path: f.path });
+      expect(await stagePaths(ctx, [f.path])).toEqual({ ok: true });
+    } finally {
+      restore();
+    }
   },
   GIT_TIMEOUT_MS,
 );

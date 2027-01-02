@@ -113,7 +113,7 @@
             "--label",
             "project=SchrodingerBuild",
             "-v",
-            "sbuild-{{editorKind}}-ext:/v:ro",
+            "{{extVolume}}:/v:ro",
             "{{scanImage}}",
             "tar",
             "-C",

@@ -10,6 +10,7 @@ import {
   isBuiltinDevImage,
   type ChangesResult,
   type CompareResult,
+  type HistoryFailure,
   type LogResult,
   type CommitResult,
   type MarkResolvedResult,
@@ -21,6 +22,7 @@ import {
   type RekeyResult,
   type RepoApplyResult,
   type StartResult,
+  parseFlushResult,
 } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import {
@@ -30,16 +32,19 @@ import {
   SETUP_ALIVE_SCRIPT,
   hostForwardCheck,
   hostForwardCleanupCount,
+  hostForwardResult,
   ignoredMaxBytesSetting,
   localPortHostVerdict,
   listExtensionsScript,
   reloadCanceled,
   sessionDataDirs,
+  watchStatus,
   type DevImage,
+  type WatchState,
 } from './container.js';
-import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps } from './bundle-cli.js';
-import { containerLang, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
-import { scanClone } from './clone-check.js';
+import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, WORKSPACE_CLI_TIMEOUT_MS, WORKSPACE_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps, workspaceCliArgs, workspaceCopyScript } from './bundle-cli.js';
+import { containerLang, containerLogs, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
+import { foreignAtStartText, scanClone } from './clone-check.js';
 import {
   RUST_DEBUG_NOTICE_TEXT,
   adapterState,
@@ -55,12 +60,15 @@ import {
   toolsNoticeText,
   type BundleItem,
 } from './extension-bundles.js';
+import { CSHARP_DOWNLOADING_TEXT, csharpDownloadFailedText, languageVsix } from './language-vsix.js';
 import { LANGUAGES } from './languages.js';
+import { pinnedFile } from './pinned-download.js';
 import { END_REPO_APPLY_WAIT_MS, UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
+import { newEndSignalName } from './end-signal.js';
 import type { UiContext } from './extension.js';
 import { GitLoop, resolvedNotice, type ResolvedCounts, type WriteNotice } from './git-loop.js';
-import { HistoryLoop } from './history-loop.js';
+import { HistoryLoop, notReadyLine } from './history-loop.js';
 import { MAX_INSTALL_ATTEMPTS, storedInstallAttempts } from './install-attempts.js';
 import { watchGitDirs } from './git-watcher.js';
 import {
@@ -91,10 +99,11 @@ import {
   unrequestableVersions,
   versionsToFetch,
 } from './keys.js';
-import { safeErrorName, type EndSessionReason } from './notices.js';
-import { PING_FAILURES_BEFORE_LOST, PING_MS, PING_TIMEOUT_MS, pingStep } from './ping.js';
+import { forwardingEndReason, leftoverNotice, safeErrorName, writeOutNotice, type EndSessionReason } from './notices.js';
+import { PING_FAILURES_BEFORE_LOST, PING_MS, PING_TIMEOUT_MS, PingRun } from './ping.js';
 import { RepoApplier, noSessionResult } from './repo-apply.js';
-import { BUTTONS } from './prompt-ids.js';
+import { BUTTONS, type MessageId } from './prompt-ids.js';
+import type { Severity } from './prompts.js';
 import {
   importDoneText,
   parseImportResult,
@@ -102,14 +111,17 @@ import {
   rekeyConfirmText,
   rekeyDoneText,
   rekeyIncompleteText,
+  keepRenewing,
+  rekeyRenewMs,
   rekeyVerdict,
 } from './rekey-rules.js';
 import { commitsBehindUpstream } from './repo.js';
 import { SESSION_SCAN_TIMEOUT_MS, SessionScan, sessionScanNotice } from './session-scan.js';
 import { watchRepo } from './repo-watcher.js';
-import { clearWrites, quietDelayMs, updateTogether } from './state-batch.js';
+import { clearWrites } from './state-batch.js';
 import { activeKey, installAttemptsKey, noticeShownKey, parseActiveRecord, toolsNoticeKey, type ActiveRecord } from './state-keys.js';
-import { statusText } from './status.js';
+import { statusCommand, statusText, type UiState } from './status.js';
+import { WriteOut, stopAction, type WriteOutChoice, type WriteOutView } from './write-out.js';
 
 /** Version of the bundled sbuild-workspace VSIX, set by esbuild.mjs. */
 declare const __SBUILD_WS_VERSION__: string;
@@ -122,7 +134,7 @@ const CONTAINER_CHECK_MS = 10_000;
 /**
  * Cursor asks "Do you trust the publisher?" before installing from a publisher not yet trusted, and the install
  * waits for the answer (M3-B spike S1, S6). The workspace extension is installed before pings start, so the
- * setup refreshes the alive file itself while it waits (SETUP_ALIVE_SCRIPT, M3-B design 5.5).
+ * setup refreshes the alive file itself while it installs, in VS Code as well (SETUP_ALIVE_SCRIPT, M3-B design 5.5).
  */
 const VSIX_INSTALL_TIMEOUT_MS = 300_000;
 /** Per bundle item. installExtension by ID never settles when the editor server cannot reach the gallery; it also waits on the trust dialog. */
@@ -130,13 +142,14 @@ const LANGUAGE_INSTALL_TIMEOUT_MS = 600_000;
 const LIST_TIMEOUT_MS = 15_000;
 const HEARTBEAT_TRIES = 3;
 const HEARTBEAT_RETRY_MS = 5_000;
-/** The server's rekey lease lasts 30 minutes; renewed well before that while WS.rekey runs. */
-const REKEY_LEASE_RENEW_MS = 10 * 60_000;
 /**
  * Empty folder for `core.hooksPath` in host git calls, under the extension's global storage (M4 design 6.2). Also
- * the working directory of the rekey confirmation's git call (`commitsBehindUpstream`), which must not be the clone.
+ * the working directory of git calls that must not run in the clone: the rekey confirmation's (`commitsBehindUpstream`)
+ * and the local window's look at an untrusted folder (`detectOnOpen`).
  */
 export const GIT_EMPTY_HOOKS = 'git-empty-hooks';
+/** Downloaded VSIX files, under the global storage folder. An offline PC gets them here by hand (offline-mirror.md). */
+const PINNED_DIR = 'pinned';
 const VSIX_IN_CONTAINER = '/tmp/sbuild-workspace.vsix';
 const VSCODE_CLI_DIR = /^\/root\/\.vscode-server\/bin\/[A-Za-z0-9._-]+$/;
 /** Fixed script: the first running VS Code server's install folder, from the process command lines. */
@@ -241,31 +254,41 @@ export class ContainerWindow {
   private readonly untitledClosing = new Set<string>();
   private readonly untitledSeen = new UntitledSeen();
   private ending: Promise<void> | undefined;
+  /** A stop that first writes what is left (session-end design 5.2). The session is open, and `ending` not set yet. */
+  private writeOut: WriteOut | undefined;
+  private writing: { left?: number } | undefined;
+  /** How many such phases began: each cut off a rekey or an import that was running. */
+  private writeOuts = 0;
+  /** Notices of what such a phase cut off; shown only if the editing goes on. */
+  private heldNotices: Array<[MessageId, Severity, string]> = [];
+  /** Aborted as the session begins to end: a running download stops at once. */
+  private readonly endSignal = new AbortController();
   /** Periodic host forwarding cleanups in a row that could not run (`hostForwardCheck`). */
   private hostForwardFailures = 0;
+  /** Time of the watch's last status line read. Only in this window: a reloaded one reads the log from its start again. */
+  private watchReadTo: string | undefined;
   private activeVersion = 0;
   private rotation: Promise<void> | undefined;
   private pinging = false;
-  private pingFailures = 0;
+  private readonly pings = new PingRun();
   private deliveringKeys = false;
   private connected = true;
   private failingForSec = 0;
   private rekeyRequired = false;
   private workspaceReady = false;
   private rekeying = false;
-  /** When this window last wrote the global state (state-batch.ts). `start` sets it: activation may have just written. */
-  private lastStateWriteAt = 0;
-  /** M8 Task 3: a Rust debug notice whose record goes with the import's record write, still to come. */
-  /** Notice records (`noticeShownKey`, `toolsNoticeKey`) to write with the import's record. */
+  /** Notice records (`noticeShownKey`, `toolsNoticeKey`) to write with the import's record, still to come (M8). */
   private noticesForImportWrite: string[] = [];
   private importRecordWritten = false;
+  /** Sent with `WS.start`; the end flow raises it in the outbox. Never logged or stored. */
+  private endSignalName: string | undefined;
   /** Versions the server answered with 410 KEY_DESTROYED, at the start and on pings. */
   private readonly destroyed = new Set<number>();
 
   private constructor(
     private readonly ctx: UiContext,
     readonly name: string,
-    private readonly record: ActiveRecord,
+    private record: ActiveRecord,
   ) {
     this.client = new ServerClient(record.server);
   }
@@ -286,8 +309,6 @@ export class ContainerWindow {
   }
 
   async start(): Promise<void> {
-    // Activation clears this window's close time just before (extension.ts), when one is stored.
-    this.lastStateWriteAt = performance.now();
     this.ctx.log('container window activated');
     try {
       await this.run();
@@ -304,14 +325,68 @@ export class ContainerWindow {
     }
   }
 
+  /** `sbuild.stopEditing`, and `sbuild.logout` in this window. */
   async requestStop(): Promise<void> {
-    if (this.ending !== undefined) return;
-    await this.end('stopped');
+    switch (stopAction({ ending: this.ending !== undefined, writing: this.writeOut !== undefined, ready: this.workspaceReady })) {
+      case 'none':
+        return;
+      case 'ask':
+        return this.writeOut?.askAgain();
+      case 'end':
+        return this.end('stopped');
+      case 'write-out':
+        return this.writeOutAndEnd();
+    }
+  }
+
+  private async writeOutAndEnd(): Promise<void> {
+    const { ctx } = this;
+    const choices = Object.entries(BUTTONS.endWriting) as Array<[WriteOutChoice, string]>;
+    const chosen = (label: string | undefined) => choices.find(([, text]) => text === label)?.[0];
+    const labels = choices.map(([, text]) => text);
+    this.writeOuts++;
+    const writeOut = new WriteOut({
+      save: async () => void (await vscode.commands.executeCommand('workbench.action.files.saveFiles')),
+      flush: async () => parseFlushResult(await vscode.commands.executeCommand<unknown>(WS.flush)),
+      show: (view) => this.showWriting(view),
+      notice: async (view) => {
+        const [id, level] = view.kind === 'stuck' ? (['endWritingStuck', 'warn'] as const) : (['endWriting', 'info'] as const);
+        return chosen(await ctx.prompts.message(id, level, writeOutNotice(view), undefined, ...labels));
+      },
+      pick: async (view) => chosen((await ctx.prompts.pick('endWritingChoice', labels.map((label) => ({ label })), { placeHolder: writeOutNotice(view) }))?.label),
+      log: (line) => ctx.log(line),
+      stopAgain: () => void this.requestStop(),
+    });
+    this.writeOut = writeOut;
+    const end = await writeOut.run();
+    this.writeOut = undefined;
+    this.writing = undefined;
+    const held = this.heldNotices.splice(0);
+    if (this.ending !== undefined) return this.ending;
+    if (end !== 'keep') return this.end('stopped');
+    this.refreshStatus();
+    for (const notice of held) this.tell(...notice);
+  }
+
+  private showWriting(view: WriteOutView): void {
+    this.writing = view.kind === 'quiet' ? undefined : { left: view.left };
+    this.refreshStatus();
+  }
+
+  /** The session ends, or a stop writes what is left first: no rekey or import begins or goes on. */
+  private leaving(): boolean {
+    return this.ending !== undefined || this.writeOut !== undefined;
+  }
+
+  /** Shows a notice of a rekey or an import; during a stop only if the user goes on editing after all. */
+  private tell(id: MessageId, severity: Severity, text: string): void {
+    if (this.writeOut === undefined) void this.ctx.prompts.message(id, severity, text, undefined);
+    else this.heldNotices.push([id, severity, text]);
   }
 
   /** `sbuild.rekey`: rewrites the repository with the active key under the server's lease, then clears the flag. */
   async rekey(): Promise<void> {
-    if (this.rekeying || this.ending !== undefined) return;
+    if (this.rekeying || this.leaving()) return;
     if (!this.workspaceReady) {
       void this.ctx.prompts.message('rekeyNotReady', 'info', 'SchrodingerBuild: 작업 공간 동기화가 시작된 뒤 다시 실행하세요.', undefined);
       return;
@@ -354,25 +429,33 @@ export class ContainerWindow {
     return this.gitLoop.commit(raw);
   }
 
-  /** M9 history commands from the container: `no-session` until the git loop runs and once the session ends. */
+  /** The history commands' loop, or the answer without one: `not-ready` until the git loop runs, `no-session` once the session ends. */
+  private historyOr(name: string): HistoryLoop | HistoryFailure {
+    if (this.ending !== undefined) return { ok: false, reason: 'no-session' };
+    if (this.historyLoop !== undefined) return this.historyLoop;
+    this.ctx.log(notReadyLine(name));
+    return { ok: false, reason: 'not-ready' };
+  }
+
+  /** M9 history commands from the container. */
   historyRefs(raw: unknown): Promise<RefsResult> {
-    if (this.historyLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
-    return this.historyLoop.refs(raw);
+    const loop = this.historyOr('refs');
+    return loop instanceof HistoryLoop ? loop.refs(raw) : Promise.resolve(loop);
   }
 
   historyLog(raw: unknown): Promise<LogResult> {
-    if (this.historyLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
-    return this.historyLoop.log(raw);
+    const loop = this.historyOr('log');
+    return loop instanceof HistoryLoop ? loop.log(raw) : Promise.resolve(loop);
   }
 
   historyChanges(raw: unknown): Promise<ChangesResult> {
-    if (this.historyLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
-    return this.historyLoop.changes(raw);
+    const loop = this.historyOr('changes');
+    return loop instanceof HistoryLoop ? loop.changes(raw) : Promise.resolve(loop);
   }
 
   historyCompare(raw: unknown): Promise<CompareResult> {
-    if (this.historyLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
-    return this.historyLoop.compare(raw);
+    const loop = this.historyOr('compare');
+    return loop instanceof HistoryLoop ? loop.compare(raw) : Promise.resolve(loop);
   }
 
   /**
@@ -390,6 +473,7 @@ export class ContainerWindow {
   }
 
   end(reason: EndSessionReason): Promise<void> {
+    this.writeOut?.supersede();
     this.ending ??= endSession(
       this.ctx,
       {
@@ -399,11 +483,13 @@ export class ContainerWindow {
         token: this.token,
         stopLoops: () => this.stopLoops(),
         closeRepoApply: () => this.closeRepoApply(),
+        endSignal: this.endSignalName,
       },
       reason,
     ).catch(() => {
       this.ctx.log('ending the session failed part way');
     });
+    this.endSignal.abort();
     return this.ending;
   }
 
@@ -511,21 +597,46 @@ export class ContainerWindow {
 
   /**
    * Removes what the container extension forwarded or copied from the host (M3-B 5.9, final review). Logs only counts.
-   * 'left' when something is still there afterwards, 'failed' when the cleanup could not run or answer.
+   * 'left' when something is still there afterwards or VS Code's agent host had opened a channel, 'failed' when the
+   * cleanup or the watch did not answer (`hostForwardResult`).
    */
   private async cleanHostForwarding(when: string): Promise<'clean' | 'left' | 'failed'> {
-    const r = await execScript(this.name, HOST_FORWARD_CLEANUP_SCRIPT).catch(() => undefined);
+    const [r, watch] = await Promise.all([
+      execScript(this.name, HOST_FORWARD_CLEANUP_SCRIPT).catch(() => undefined),
+      this.readWatch(),
+    ]);
     const counts = r !== undefined && r.code === 0 ? hostForwardCleanupCount(r.stdout) : undefined;
-    if (counts === undefined) {
-      this.ctx.log(`host forwarding cleanup (${when}) failed`);
-      return 'failed';
-    }
-    this.ctx.log(`host forwarding cleanup (${when}): removed ${counts.removed}, left ${counts.left}`);
-    return counts.left === 0 ? 'clean' : 'left';
+    if (counts === undefined) this.ctx.log(`host forwarding cleanup (${when}) failed`);
+    else this.ctx.log(`host forwarding cleanup (${when}): removed ${counts.removed}, left ${counts.left}`);
+    if (counts?.channel === true) this.ctx.log(`agent host channel (${when}): the cleanup found one`);
+    if (watch !== undefined && (when === 'attach' || watch !== 'notSeen')) this.ctx.log(`agent host channel (${when}): the watch says ${watch}`);
+    return hostForwardResult(counts, watch);
+  }
+
+  /** What the watch wrote since the last read (agent host block design 4); undefined in Cursor, which has no agent host. */
+  private async readWatch(): Promise<WatchState | undefined> {
+    if (this.record.kind === 'cursor') return undefined;
+    const read = await containerLogs(this.name, this.watchReadTo).catch(() => undefined);
+    if (read === undefined) return 'failed';
+    const { state, last } = watchStatus(read, this.watchReadTo);
+    if (last !== undefined) this.watchReadTo = last;
+    return state;
   }
 
   private async run(): Promise<void> {
     const { ctx, name, record } = this;
+
+    if (record.foreignAdopted !== undefined) {
+      // The local window said so just before it was replaced (local-window.ts). Again when this window loads anew.
+      // Before the checks below: they can end the session, and nothing says it later.
+      const text = `SchrodingerBuild: ${foreignAtStartText(record.foreignAdopted, 'adopted')}`;
+      void ctx.prompts.message('cloneForeignEntriesAtStart', 'warn', text, undefined);
+    }
+
+    if (record.leftUnconfirmed === true) {
+      const notice = leftoverNotice({ unconfirmed: true, how: 'gone' });
+      if (notice !== undefined) void ctx.prompts.message('sessionEndedAlone', notice.level, `SchrodingerBuild: ${notice.text}`, undefined);
+    }
 
     // 1. Start state at the trust boundary
     if ((await containerRunning(name)) !== true) return this.end('container_gone');
@@ -533,8 +644,10 @@ export class ContainerWindow {
     // before this window ran. First and awaited, on every attach: the setup below can wait minutes on trust dialogs or
     // reload the window. Again shortly after, since an extension can set its forwarding up late (final review).
     // `docker exec` from the host, so it needs nothing in the container.
-    // Fail closed: a cleanup that could not run, or that left a socket behind, ends the session before anything runs.
-    if ((await this.cleanHostForwarding('attach')) !== 'clean') return this.end('host_forwarding');
+    // Fail closed: a cleanup that could not run, or that left a socket behind, ends the session before anything runs. So
+    // does a watch that has seen an agent host channel, or that says nothing about one (an old image).
+    const forwarding = await this.cleanHostForwarding('attach');
+    if (forwarding !== 'clean') return this.end(forwardingEndReason(forwarding));
     // M3-B design 5.10: a setting changed while the window was closed, or during the session, ends it.
     if (this.portHostExposed()) return this.end('port_exposed');
     this.portHostWatch = vscode.workspace.onDidChangeConfiguration((e) => {
@@ -547,7 +660,7 @@ export class ContainerWindow {
     this.startContainerCheck();
     this.startSessionScan();
     this.watchUntitled();
-    this.token = await ctx.tokens.get(record.projectId, record.cloneId);
+    this.token = await ctx.tokens.get(record.projectId, record.cloneId, this.client.baseUrl);
     if (this.token === undefined) return this.end('stopped');
 
     // 2. Status check
@@ -646,7 +759,7 @@ export class ContainerWindow {
       await this.end('workspace_lost');
       return false;
     }
-    await this.writeState([[installAttemptsKey(name), attempts + 1]]);
+    await this.ctx.state.write([[installAttemptsKey(name), attempts + 1]]);
     ctx.log(`installing the workspace extension (attempt ${attempts + 1})`);
 
     const vsix = join(ctx.resourcesDir, 'sbuild-workspace.vsix');
@@ -664,7 +777,7 @@ export class ContainerWindow {
           return true;
         }
       } else {
-        await this.installWithServerCli(vsix);
+        await this.withSetupAlive(() => this.installWithServerCli(vsix));
       }
     } catch (err) {
       // The reload below counts as the attempt; after the last one the window goes back.
@@ -689,18 +802,7 @@ export class ContainerWindow {
   /** No write when nothing is stored: a normal start then writes nothing here (state-batch.ts). */
   private async clearInstallAttempts(): Promise<void> {
     const key = installAttemptsKey(this.name);
-    await this.writeState(clearWrites(key, this.ctx.ext.globalState.get(key)));
-  }
-
-  /** One change (`updateTogether`), timed for `recordNotice`. No entries is no write. */
-  private async writeState(entries: ReadonlyArray<readonly [key: string, value: unknown]>): Promise<void> {
-    if (entries.length === 0) return;
-    this.lastStateWriteAt = performance.now();
-    try {
-      await updateTogether(this.ctx.ext.globalState, entries);
-    } finally {
-      this.lastStateWriteAt = performance.now();
-    }
+    await this.ctx.state.write(clearWrites(key, this.ctx.ext.globalState.get(key)));
   }
 
   private async installWithCommand(vsix: string): Promise<void> {
@@ -799,11 +901,7 @@ export class ContainerWindow {
       this.noticesForImportWrite.push(key);
       return;
     }
-    for (let wait = quietDelayMs(performance.now(), this.lastStateWriteAt); wait > 0; wait = quietDelayMs(performance.now(), this.lastStateWriteAt)) {
-      await sleep(wait);
-    }
-    if (this.ending !== undefined) return;
-    await this.writeState([[key, true]]);
+    await this.ctx.state.writeLater([[key, true]], () => this.ending !== undefined);
   }
 
   /**
@@ -851,18 +949,18 @@ export class ContainerWindow {
 
   private async installWithServerCli(vsix: string): Promise<void> {
     const { name } = this;
-    const put = await execScript(name, `cat > ${VSIX_IN_CONTAINER}`, await readFile(vsix));
+    const put = await execScript(name, workspaceCopyScript(VSIX_IN_CONTAINER), await readFile(vsix), WORKSPACE_COPY_TIMEOUT_MS);
     if (put.code !== 0) throw new InstallError('copying the workspace extension into the container failed');
     const found = (await execScript(name, FIND_VSCODE_SERVER)).stdout.trim();
     if (!VSCODE_CLI_DIR.test(found)) throw new InstallError('VS Code server not found in the container');
-    const installed = await execArgs(name, [`${found}/bin/code-server`, '--install-extension', VSIX_IN_CONTAINER, '--force']);
+    const installed = await execArgs(name, workspaceCliArgs(found, VSIX_IN_CONTAINER), WORKSPACE_CLI_TIMEOUT_MS);
     if (installed.code !== 0) throw new InstallError('installing the workspace extension failed');
   }
 
   /**
-   * VS Code: the editor server CLI, item by item (`bundle-cli.ts`). A VSIX item (the C# fork) is copied from the
-   * extension's resources into the container first, like the workspace extension. It asks no trust question; the
-   * notice was shown.
+   * VS Code: the editor server CLI, item by item (`bundle-cli.ts`). A VSIX item (the C# fork) is downloaded or taken
+   * from this PC's copy (`language-vsix.ts`) and copied into the container first: the bytes that were checked, never
+   * the file read again. It asks no trust question; the notice was shown.
    */
   private async installBundleWithServerCli(items: BundleItem[]): Promise<void> {
     const { name } = this;
@@ -873,12 +971,13 @@ export class ContainerWindow {
       this.languageExtensionFailed();
       return;
     }
-    const { installed, failed } = await runServerCliSteps(
+    const { installed, failed, told } = await runServerCliSteps(
       serverCliSteps(items, found),
       {
         copy: async (step) => {
-          const bytes = await readFile(join(this.ctx.resourcesDir, step.resource)).catch(() => undefined);
-          if (bytes === undefined) return false;
+          const bytes = await this.languageVsix(step.resource);
+          if (typeof bytes !== 'object') return bytes;
+          if (this.ending !== undefined) return false;
           return (await execScript(name, step.copyScript, bytes, LANGUAGE_VSIX_COPY_TIMEOUT_MS)).code === 0;
         },
         // docker exec's timeout only stops the client; `timeout` in the argv also stops the CLI inside the container.
@@ -890,8 +989,27 @@ export class ContainerWindow {
       () => this.ending !== undefined,
     );
     if (this.ending !== undefined) return;
-    this.ctx.log(`language bundle: ${installed} installed, ${failed} failed`);
+    this.ctx.log(`language bundle: ${installed} installed, ${failed + told} failed`);
     if (failed > 0) this.languageExtensionFailed();
+  }
+
+  private languageVsix(resource: string): Promise<Buffer | 'told' | false> {
+    const { ctx } = this;
+    return languageVsix(resource, {
+      readResource: (name) => readFile(join(ctx.resourcesDir, name)).catch(() => undefined),
+      download: (name, pin) =>
+        pinnedFile({
+          name,
+          pin,
+          dir: join(ctx.ext.globalStorageUri.fsPath, PINNED_DIR),
+          signal: this.endSignal.signal,
+          // The extension host's own, which follows the editor's proxy settings (C# download design, spike S1).
+          fetch: globalThis.fetch,
+          onDownload: () => void ctx.prompts.message('csharpDownloading', 'info', CSHARP_DOWNLOADING_TEXT, undefined),
+        }),
+      failed: (why) => void ctx.prompts.message('csharpDownloadFailed', 'warn', csharpDownloadFailedText(why), undefined),
+      log: (line) => ctx.log(line),
+    });
   }
 
   private languageExtensionDeclined(id: string): void {
@@ -916,7 +1034,7 @@ export class ContainerWindow {
 
   /**
    * Keys for `versions`: versions the server can never answer are reported unavailable without a
-   * request; the rest go through the gate one by one. 400·404·410 mark that version unavailable, 429
+   * request; the rest go through the gate one by one. The server's own 400·404·410 mark that version unavailable, 429
    * defers the rest to a later ping, 401 propagates, and any other failure skips only that version
    * (it stays pending in the workspace and is asked for again on a later ping).
    */
@@ -981,6 +1099,23 @@ export class ContainerWindow {
     }
   }
 
+  /**
+   * In the record before the first `WS.start` of this container: from then on its workspace may hold what the clone does
+   * not, and whoever finds the record without an end says so. After the echo of this window's last write (`writeLater`),
+   * or that echo would take it out again. Never throws: it is called with keys at hand.
+   */
+  private async noteSyncStart(): Promise<void> {
+    if (this.record.syncStarted === true || this.ending !== undefined) return;
+    const record: ActiveRecord = { ...this.record, syncStarted: true };
+    try {
+      await this.ctx.state.writeLater([[activeKey(this.name), record]], () => this.ending !== undefined);
+    } catch (err) {
+      this.ctx.log(`writing the session record failed: ${errorName(err)}`);
+    }
+    // Not for a start that is never sent: the end would call the last changes unconfirmed.
+    if (this.ending === undefined) this.record = record;
+  }
+
   private async sendInitialKeys(): Promise<boolean> {
     const { projectId } = this.record;
     const scanned = await vscode.commands.executeCommand<unknown>(WS.scanVersions, { projectId });
@@ -1005,6 +1140,7 @@ export class ContainerWindow {
       await this.endForKeyError(err);
       return false;
     }
+    await this.noteSyncStart();
     if (this.ending !== undefined) {
       wipe(current.dek.key, current.nameKey, ...extra.keys.map((k) => k.key));
       return false;
@@ -1016,6 +1152,7 @@ export class ContainerWindow {
     // Pings run during the initial load so the container watchdog sees liveness; see judgePing.
     this.startPingTimer();
     this.startInFlight = true;
+    this.endSignalName = newEndSignalName();
     const startedAt = performance.now();
     try {
       const result = await vscode.commands.executeCommand<Partial<StartResult> | undefined>(
@@ -1027,6 +1164,7 @@ export class ContainerWindow {
           keys,
           ignoredMaxBytes,
           destroyedVersions: startDestroyedVersions(this.destroyed),
+          endSignal: this.endSignalName,
         }),
       );
       const pending = Array.isArray(result?.pendingVersions) ? String(result.pendingVersions.length) : 'n/a';
@@ -1090,8 +1228,9 @@ export class ContainerWindow {
     const behind = await commitsBehindUpstream(this.record.clonePath, { cwd: join(ctx.ext.globalStorageUri.fsPath, GIT_EMPTY_HOOKS) });
     const { proceed } = BUTTONS.rekeyConfirm;
     const choice = await ctx.prompts.message('rekeyConfirm', 'warn', rekeyConfirmText(this.rekeyRequired, behind), { modal: true }, proceed);
-    if (choice !== proceed || this.ending !== undefined) return;
+    if (choice !== proceed || this.leaving()) return;
 
+    const { writeOuts } = this;
     let lease: RekeyLease;
     try {
       lease = await this.client.acquireRekeyLease(this.token!);
@@ -1099,7 +1238,7 @@ export class ContainerWindow {
       ctx.log(`rekey lease failed: ${failureText(err)}`);
       if (this.ending !== undefined) return;
       if (isApiError(err, 409, 'REKEY_IN_PROGRESS')) {
-        void ctx.prompts.message('rekeyInProgress', 'warn', 'SchrodingerBuild: 다른 멤버가 재암호화 중입니다. 끝난 뒤 git pull 하세요.', undefined);
+        this.tell('rekeyInProgress', 'warn', 'SchrodingerBuild: 다른 멤버가 재암호화 중입니다. 끝난 뒤 git pull 하세요.');
       } else if (isApiError(err, 401)) {
         await this.end(reasonFor401(err));
       } else {
@@ -1110,31 +1249,47 @@ export class ContainerWindow {
     ctx.log(`rekey lease acquired (version ${lease.activeVersion})`);
     let completed = false;
     try {
-      completed = await this.rekeyUnderLease(lease);
+      completed = await this.rekeyUnderLease(lease, writeOuts);
     } finally {
-      // Also while ending: only a stop revokes the server session, and a live lease blocks the others for 30 minutes.
+      // Also while ending: only a stop revokes the server session, and a live lease blocks the others until it expires.
       if (!completed) await this.client.releaseRekeyLease(this.token!).catch(() => {});
     }
   }
 
-  /** True only when the server accepted `rekey-complete`, which also released the lease. */
-  private async rekeyUnderLease(lease: RekeyLease): Promise<boolean> {
+  /**
+   * True only when the server accepted `rekey-complete`, which also released the lease. `writeOuts`: the count as the rekey
+   * began; another one now means that a stop cut it off.
+   */
+  private async rekeyUnderLease(lease: RekeyLease, writeOuts: number): Promise<boolean> {
     const { ctx } = this;
-    // A rotation already in flight may have read the server's keys before this lease; then once more.
-    for (let i = 0; i < 2 && this.activeVersion < lease.activeVersion && this.ending === undefined; i++) await this.rotate();
+    // From here on, not only during WS.rekey: a rotation takes from the lease's time, too.
+    const renewal = keepRenewing(rekeyRenewMs(lease.expiresInSec), async () => {
+      if (this.ending !== undefined) return;
+      await this.client.acquireRekeyLease(this.token!).catch((err: unknown) => ctx.log(`rekey lease renewal failed: ${failureText(err)}`));
+    });
+    let version: number;
+    let result: RekeyResult | undefined;
+    try {
+      // A rotation already in flight may have read the server's keys before this lease; then once more.
+      for (let i = 0; i < 2 && this.activeVersion < lease.activeVersion && !this.leaving(); i++) await this.rotate();
+      version = this.activeVersion;
+      if (!this.leaving() && version === lease.activeVersion) result = await this.runRekey();
+    } finally {
+      await renewal.stop();
+    }
     if (this.ending !== undefined) return false;
-    if (this.activeVersion !== lease.activeVersion) {
-      ctx.log(`rekey: window key version ${this.activeVersion} is not the lease version ${lease.activeVersion}`);
+    if (version !== lease.activeVersion) {
+      ctx.log(`rekey: window key version ${version} is not the lease version ${lease.activeVersion}`);
       // Above it: the key changed again after the lease was taken.
-      if (this.activeVersion > lease.activeVersion) this.rekeyStale();
+      if (version > lease.activeVersion) this.rekeyStale();
+      else if (this.writeOuts !== writeOuts) this.rekeyCut();
       else this.rekeyFailed();
       return false;
     }
 
-    const result = await this.runRekey();
-    if (this.ending !== undefined) return false;
     if (result === undefined) {
-      this.rekeyFailed();
+      if (this.writeOuts !== writeOuts) this.rekeyCut();
+      else this.rekeyFailed();
       return false;
     }
     ctx.log(
@@ -1142,7 +1297,7 @@ export class ContainerWindow {
         ` changed=${result.changed} failed=${result.failed} skipped=${result.skipped} version=${result.version}`,
     );
     if (rekeyVerdict(result, { leaseVersion: lease.activeVersion, destroyed: this.destroyed }) === 'incomplete') {
-      void ctx.prompts.message('rekeyIncomplete', 'warn', rekeyIncompleteText(result, lease.activeVersion), undefined);
+      this.tell('rekeyIncomplete', 'warn', rekeyIncompleteText(result, lease.activeVersion));
       return false;
     }
 
@@ -1155,18 +1310,16 @@ export class ContainerWindow {
         this.rekeyStale();
       } else if (err instanceof NetworkError) {
         // The server may have completed it; the status bar tells.
-        void ctx.prompts.message(
+        this.tell(
           'rekeyFailed',
           'warn',
           "SchrodingerBuild: 재암호화 완료 응답을 받지 못했습니다. 상태 표시줄이 계속 '재암호화 필요'면 다시 실행하세요.",
-          undefined,
         );
       } else if (isApiError(err, 409, 'REKEY_LEASE_REQUIRED')) {
-        void ctx.prompts.message(
+        this.tell(
           'rekeyLeaseLost',
           'warn',
           'SchrodingerBuild: 재암호화 점유가 만료되어 완료를 알리지 못했습니다. 다시 실행하세요.',
-          undefined,
         );
       } else if (isApiError(err, 401)) {
         await this.end(reasonFor401(err));
@@ -1179,29 +1332,12 @@ export class ContainerWindow {
     if (this.ending !== undefined) return true;
     this.rekeyRequired = false;
     this.refreshStatus();
-    void ctx.prompts.message('rekeyDone', 'info', rekeyDoneText(result), undefined);
+    this.tell('rekeyDone', 'info', rekeyDoneText(result));
     return true;
   }
 
-  /**
-   * `WS.rekey` under a progress notification, renewing the lease meanwhile. Undefined on failure. Returns
-   * only after a renewal in flight has settled, so it cannot reach the server after the completion or
-   * release and take the lease again.
-   */
+  /** `WS.rekey` under a progress notification. Undefined on failure. */
   private async runRekey(): Promise<RekeyResult | undefined> {
-    let renewing: Promise<void> | undefined;
-    const renew = setInterval(() => {
-      if (this.ending !== undefined || renewing !== undefined) return;
-      renewing = this.client
-        .acquireRekeyLease(this.token!)
-        .then(
-          () => {},
-          (err: unknown) => this.ctx.log(`rekey lease renewal failed: ${failureText(err)}`),
-        )
-        .finally(() => {
-          renewing = undefined;
-        });
-    }, REKEY_LEASE_RENEW_MS);
     try {
       const answer = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'SchrodingerBuild: 재암호화 중' },
@@ -1213,32 +1349,36 @@ export class ContainerWindow {
     } catch (err) {
       if (this.ending === undefined) this.ctx.log(`WS.rekey failed: ${errorName(err)}`);
       return undefined;
-    } finally {
-      clearInterval(renew);
-      await renewing;
     }
   }
 
   private rekeyFailed(): void {
-    void this.ctx.prompts.message('rekeyFailed', 'error', 'SchrodingerBuild: 재암호화하지 못했습니다. 출력 창을 확인하세요.', undefined);
+    this.tell('rekeyFailed', 'error', 'SchrodingerBuild: 재암호화하지 못했습니다. 출력 창을 확인하세요.');
+  }
+
+  /** A stop cut it off, and the user went on editing. */
+  private rekeyCut(): void {
+    this.tell('rekeyCut', 'warn', 'SchrodingerBuild: 재암호화가 편집 종료 때문에 중간에 멈췄습니다. 이미 쓴 파일은 온전합니다. 다시 실행하세요.');
   }
 
   private rekeyStale(): void {
-    void this.ctx.prompts.message('rekeyStale', 'warn', 'SchrodingerBuild: 재암호화 중 키가 다시 바뀌었습니다. 다시 실행하세요.', undefined);
+    this.tell('rekeyStale', 'warn', 'SchrodingerBuild: 재암호화 중 키가 다시 바뀌었습니다. 다시 실행하세요.');
   }
 
   /** `WS.importCode` once: the record loses `importPending` first, so a reload never imports again. */
   private async runImport(): Promise<void> {
-    const { ctx, name } = this;
+    const { ctx, name, writeOuts } = this;
     const record: ActiveRecord = { ...this.record };
     delete record.importPending;
+    this.record = record;
     // A Rust debug notice decided before this write goes with it: one write instead of two within an echo.
     this.importRecordWritten = true;
     const entries: Array<readonly [string, unknown]> = [[activeKey(name), record]];
     for (const key of this.noticesForImportWrite) entries.push([key, true]);
     this.noticesForImportWrite = [];
-    await this.writeState(entries);
+    await this.ctx.state.write(entries);
     if (this.ending !== undefined) return;
+    if (this.writeOut !== undefined) return this.importCut();
 
     let answer: unknown;
     try {
@@ -1253,32 +1393,40 @@ export class ContainerWindow {
     const result = parseImportResult(answer) ?? { ok: false, reason: 'failed' };
     if (result.ok) {
       ctx.log(`import files=${result.files} bytes=${result.bytes} ignored=${result.ignored} skipped=${result.skipped} issues=${result.issues}`);
-      void ctx.prompts.message('importDone', 'info', importDoneText(result), undefined);
+      this.tell('importDone', 'info', importDoneText(result));
       return;
     }
     ctx.log(`import failed: ${result.reason}`);
-    if (result.reason === 'not-empty') {
-      void ctx.prompts.message(
+    if (result.reason === 'failed' && this.writeOuts !== writeOuts) {
+      this.importCut();
+    } else if (result.reason === 'not-empty') {
+      this.tell(
         'importNotEmpty',
         'error',
         'SchrodingerBuild: 저장소나 작업 공간이 비어 있지 않아 아무것도 가져오지 않았습니다. 비어 있는 새 저장소에서 다시 하세요.',
-        undefined,
       );
     } else if (result.reason === 'too-large') {
-      void ctx.prompts.message(
+      this.tell(
         'importTooLarge',
         'error',
         'SchrodingerBuild: 가져올 코드가 상한(1 GiB, 파일 10만 개)을 넘어 아무것도 가져오지 않았습니다. .gitignore로 빌드 결과물 등을 빼고 다시 하세요.',
-        undefined,
       );
     } else {
-      void ctx.prompts.message(
+      this.tell(
         'importFailed',
         'error',
         'SchrodingerBuild: 기존 코드를 가져오지 못했습니다. 일부만 들어갔을 수 있으니 클론의 새 파일과 출력 창을 확인하세요.',
-        undefined,
       );
     }
+  }
+
+  /** A stop cut the import off, or came before it. The record asks for it no more, and the repository is not empty any more. */
+  private importCut(): void {
+    this.tell(
+      'importCut',
+      'warn',
+      'SchrodingerBuild: 기존 코드 가져오기가 편집 종료 때문에 중간에 멈췄습니다. 이어서 할 수 없습니다. 비어 있는 새 저장소에서 다시 가져오세요.',
+    );
   }
 
   // ---- loops ---------------------------------------------------------------------------------
@@ -1288,10 +1436,11 @@ export class ContainerWindow {
 
     // After sendInitialKeys: the workspace sync runs, so the container can take the git state.
     this.startGitLoop();
-    this.watcher = watchRepo(record.clonePath, (repoRels) => {
+    const onRepoChange = (repoRels: string[]) => {
       void Promise.resolve(vscode.commands.executeCommand(WS.repoChanged, { repoRels })).catch(() => {});
       this.gitLoop?.trigger();
-    });
+    };
+    this.watcher = watchRepo(record.clonePath, onRepoChange, (line) => ctx.log(line));
 
     this.startPingTimer();
     void this.ping();
@@ -1332,7 +1481,7 @@ export class ContainerWindow {
         // Not once the loop was replaced or the session is ending: stopLoops would not see the watcher.
         if (!('unavailable' in opened) && this.gitLoop === loop && this.ending === undefined) {
           this.gitWatch?.dispose();
-          this.gitWatch = watchGitDirs(opened.gitDir, opened.commonDir, () => loop.trigger());
+          this.gitWatch = watchGitDirs(opened.gitDir, opened.commonDir, () => loop.trigger(), (line) => ctx.log(line));
         }
         return opened;
       },
@@ -1393,8 +1542,9 @@ export class ContainerWindow {
   }
 
   /**
-   * W8 (roadmap 8.1): the end check's scanner and baseline on an interval, so a plaintext `.gitattributes` planted
-   * through /repo is reported before the user commits on the host. Counts only; stopLoops stops it.
+   * W8 (roadmap 8.1): the end check's scanner and baseline on an interval, so an entry that is not ciphertext is
+   * reported before the user commits on the host. /repo is read-only in the container since M7; kept as a second layer
+   * (M7 design 5.9). Counts only; stopLoops stops it.
    */
   private startSessionScan(): void {
     if (this.sessionScan !== undefined || this.ending !== undefined) return;
@@ -1425,9 +1575,10 @@ export class ContainerWindow {
       if (running !== true) return;
       // The whole session: an extension may set forwarding up again (a reload, a reconnect). Something left ends the
       // session, and so do failures in a row (container code could keep the cleanup failing); one is retried.
-      const verdict = hostForwardCheck(this.hostForwardFailures, await this.cleanHostForwarding('check'));
+      const result = await this.cleanHostForwarding('check');
+      const verdict = hostForwardCheck(this.hostForwardFailures, result);
       this.hostForwardFailures = verdict.failures;
-      if (verdict.end && this.ending === undefined) await this.end('host_forwarding');
+      if (verdict.end && result !== 'clean' && this.ending === undefined) await this.end(forwardingEndReason(result));
     } finally {
       this.checkingContainer = false;
     }
@@ -1445,33 +1596,49 @@ export class ContainerWindow {
     try {
       // A ping sent while WS.start runs may answer from before the session existed.
       const sentDuringStart = this.startInFlight;
+      const ping = this.pings.sent();
+      const answer = (async () => vscode.commands.executeCommand<PingResult>(WS.ping))();
       let result: PingResult | undefined;
       try {
-        result = await timeout(vscode.commands.executeCommand<PingResult>(WS.ping), PING_TIMEOUT_MS);
-      } catch {
-        result = undefined;
+        result = await timeout(answer, PING_TIMEOUT_MS);
+      } catch (err) {
+        // The next pings do not wait for a late answer, but it still counts when it comes (PingRun).
+        if (err instanceof TimeoutError) {
+          answer
+            .then(async (late) => {
+              if (late === undefined || this.ending !== undefined) return;
+              this.ctx.log('WS.ping answered after its time');
+              await this.pingAnswered(ping, late, sentDuringStart);
+            })
+            .catch(() => {
+              // Counted as unanswered already.
+            });
+        }
       }
-      if (this.ending !== undefined) return;
-      const step = pingStep(result, sentDuringStart || this.startInFlight, this.pingFailures);
-      this.pingFailures = step.failures;
-      if (step.lost) {
-        await this.end('workspace_lost');
-        return;
-      }
-      if (step.verdict === 'lost') {
-        this.ctx.log(`WS.ping failed (${step.failures}/${PING_FAILURES_BEFORE_LOST})`);
-        return;
-      }
-      if (step.pendingVersions.length === 0 || this.deliveringKeys) return;
-      // Delivery waits on the server and on the workspace engine (WS.addKeys waits for it to go idle).
-      // Pings keep the alive file and the workspace deadline moving, so they must not wait for it.
-      this.deliveringKeys = true;
-      void this.deliverPendingKeys(step.pendingVersions).finally(() => {
-        this.deliveringKeys = false;
-      });
+      await this.pingAnswered(ping, result, sentDuringStart);
     } finally {
       this.pinging = false;
     }
+  }
+
+  private async pingAnswered(ping: number, result: PingResult | undefined, sentDuringStart: boolean): Promise<void> {
+    if (this.ending !== undefined) return;
+    const step = this.pings.step(ping, result, sentDuringStart || this.startInFlight);
+    if (step.lost) {
+      await this.end('workspace_lost');
+      return;
+    }
+    if (step.verdict === 'lost') {
+      this.ctx.log(`WS.ping failed (${step.failures}/${PING_FAILURES_BEFORE_LOST})`);
+      return;
+    }
+    if (step.pendingVersions.length === 0 || this.deliveringKeys) return;
+    // Delivery waits on the server and on the workspace engine (WS.addKeys waits for it to go idle).
+    // Pings keep the alive file and the workspace deadline moving, so they must not wait for it.
+    this.deliveringKeys = true;
+    void this.deliverPendingKeys(step.pendingVersions).finally(() => {
+      this.deliveringKeys = false;
+    });
   }
 
   private async deliverPendingKeys(pending: number[]): Promise<void> {
@@ -1489,16 +1656,17 @@ export class ContainerWindow {
 
   private showStatus(remainingSec: number): void {
     const { status } = this.ctx;
-    status.text = statusText({
+    const state: UiState = {
       kind: 'editing',
       remainingSec,
       connected: this.connected,
       failingForSec: this.failingForSec,
       rekeyRequired: this.rekeyRequired,
-    });
-    // While a rekey is needed the item starts it; stopping stays in the command palette.
-    status.tooltip = this.rekeyRequired ? 'SchrodingerBuild: 저장소 재암호화' : 'SchrodingerBuild: 편집 종료';
-    status.command = this.rekeyRequired ? 'sbuild.rekey' : 'sbuild.stopEditing';
+      ...(this.writing === undefined ? {} : { writing: this.writing }),
+    };
+    status.text = statusText(state);
+    status.command = statusCommand(state);
+    status.tooltip = status.command === 'sbuild.rekey' ? 'SchrodingerBuild: 저장소 재암호화' : 'SchrodingerBuild: 편집 종료';
     status.show();
   }
 

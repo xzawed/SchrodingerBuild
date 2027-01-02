@@ -12,13 +12,13 @@ import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { HEADER_LENGTH, TAG_LENGTH, encryptPath, isEncrypted, parseHeader, zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
-import { type HistorySummary, UI_GIT, UI_REPO, WS, WS_EXTENSION_ID, isEncryptedName, type PingResult } from '@sbuild/ext-protocol';
+import { type HistorySummary, UI_GIT, UI_REPO, WS, WS_EXTENSION_ID, isEncryptedName, isEndSignalName, type PingResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
-import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs } from './container.js';
+import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs, reloadCanceled } from './container.js';
 import { GIT_EMPTY_HOOKS } from './container-window.js';
-import { untitledDrafts } from './end-session.js';
 import { valueEquals, variableEquals } from './dev-debug.js';
-import { formatLogLine } from './dev-log.js';
+import { BarWatch, COUNT_TEXT_SCRIPT, endNoticeFlags, pickLabel } from './dev-end.js';
+import { formatLogLine, stepRecord } from './dev-log.js';
 import {
   commitPlantThere,
   lockIndexFile,
@@ -31,9 +31,11 @@ import {
 } from './dev-plant.js';
 import { httpGetBody, portCheckOk, waitForBody } from './dev-port.js';
 import { countSearchResults } from './dev-search.js';
-import { STATE_SETTLE, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
+import { STATE_SETTLE, endedInsteadOfKept, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
+import { withExtVolume } from './dev-volume.js';
 import {
   bytesNeedles,
+  hostProgram,
   scanCommand,
   scanGit,
   scanPath,
@@ -106,14 +108,13 @@ import {
   lookupAnswer,
   expectedStopOpens,
   startStepResult,
+  keepsWindow,
   switchesWindow,
-  noticeReasonValue,
   parseAccount,
   parseJsonText,
   parseQueue,
   pathHasPlainSegment,
   resumeAt,
-  stateFamilyOf,
   stepAnswers,
   summarizePing,
   summarizeRepoVersions,
@@ -130,7 +131,6 @@ import {
   type DevEndReason,
   type FixtureLang,
   type GitSummaryCounts,
-  type GitSummaryExpect,
   type HostDataDir,
   type M4Channel,
   type PathScanOptions,
@@ -151,7 +151,7 @@ import { readSbuildConfig } from './repo.js';
 import { activeKey, parseActiveRecord } from './state-keys.js';
 import { base32Decode, hotp, planTotpStep } from './totp.js';
 
-const SBUILD_COMMANDS = ['sbuild.connect', 'sbuild.startEditing', 'sbuild.stopEditing', 'sbuild.logout', 'sbuild.rekey', 'sbuild.importCode'];
+const SBUILD_COMMANDS = ['sbuild.connect', 'sbuild.startEditing', 'sbuild.startEditingWithoutTarget', 'sbuild.stopEditing', 'sbuild.logout', 'sbuild.rekey', 'sbuild.importCode'];
 const LANGUAGE_EXTENSIONS = ['golang.go', 'detachhead.basedpyright', 'rust-lang.rust-analyzer', 'vitest.explorer', 'llvm-vs-code-extensions.vscode-clangd', 'redhat.java', 'muhammad-sammy.csharp'];
 const DEFAULT_SWITCH_TIMEOUT_MS = 60_000;
 const WS_CALL_TIMEOUT_MS = 20_000;
@@ -202,6 +202,8 @@ interface Pending {
   startedAt: number;
   /** The session a stop in a container window ends; the window that resumes the step judges it (stopToJudge). */
   container?: string;
+  /** A stop after which this window should still be there (endedInsteadOfKept). */
+  kept?: true;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -234,8 +236,10 @@ function safeCloneFile(root: string, rel: string): string | undefined {
 
 /** NUL-separated `git ls-files`. stderr is discarded; a non-zero exit rejects. */
 function gitListedFiles(cwd: string): Promise<string[]> {
+  const file = hostProgram('git');
+  if (file === undefined) return Promise.reject(named('GitFailed'));
   return new Promise((resolve, reject) => {
-    const child = spawn('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd, env: harnessGitEnv(process.env) });
+    const child = spawn(file, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd, env: harnessGitEnv(process.env) });
     const chunks: Buffer[] = [];
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => chunk.fill(0));
@@ -305,8 +309,10 @@ const msSince = (t0: number) => Math.round(performance.now() - t0);
 
 /** Runs argv with `input` on standard input; output is discarded. Null on timeout or when it could not start. */
 function exitCodeOf(argv: readonly string[], input: Buffer | undefined, timeoutMs: number): Promise<number | null> {
+  const file = hostProgram(argv[0] as string);
+  if (file === undefined) return Promise.resolve(null);
   return new Promise((resolve) => {
-    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], ...spawnEnv(argv) });
+    const child = spawn(file, argv.slice(1), { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], ...spawnEnv(argv) });
     const timer = setTimeout(() => {
       child.kill();
       resolve(null);
@@ -326,8 +332,10 @@ function exitCodeOf(argv: readonly string[], input: Buffer | undefined, timeoutM
 
 /** Standard output (up to 64 KiB) and exit code; standard error is discarded. */
 function captureOutput(argv: readonly string[], timeoutMs: number): Promise<{ code: number | null; stdout: string }> {
+  const file = hostProgram(argv[0] as string);
+  if (file === undefined) return Promise.resolve({ code: null, stdout: '' });
   return new Promise((resolve) => {
-    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], ...spawnEnv(argv) });
+    const child = spawn(file, argv.slice(1), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], ...spawnEnv(argv) });
     const chunks: Buffer[] = [];
     let size = 0;
     const timer = setTimeout(() => {
@@ -493,16 +501,16 @@ function tabKind(input: unknown): string {
   return 'other';
 }
 
-/**
- * Comparison tabs whose `side` (`head`, `ours`: left; `theirs`: right) is a `sbuild-git:` document, in every group.
- * `key` is in memory only (it holds plaintext paths); `active` is the active tab of the active group.
- */
 /** M10: plain (not diff) tabs of `uri`, in every group. */
 function plainTabs(uri: vscode.Uri): number {
   const key = uri.toString();
   return allTabs().filter((t) => t.input instanceof vscode.TabInputText && t.input.uri.toString() === key).length;
 }
 
+/**
+ * Comparison tabs whose `side` (`head`, `ours`: left; `theirs`: right) is a `sbuild-git:` document, in every group.
+ * `key` is in memory only (it holds plaintext paths); `active` is the active tab of the active group.
+ */
 function gitDiffTabs(side: 'head' | 'ours' | 'theirs' | 'index'): Array<{ key: string; side: vscode.Uri; active: boolean }> {
   const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
   const out: Array<{ key: string; side: vscode.Uri; active: boolean }> = [];
@@ -673,7 +681,7 @@ class Harness {
   readonly prompter: Prompter = {
     input: (id, _options) => this.answerInput(id),
     pick: (id, items, _options) => this.answerPick(id, items),
-    message: (id, severity, _message, _options, ...items) => this.answerMessage(id, severity, items),
+    message: (id, severity, text, _options, ...items) => this.answerMessage(id, severity, text, items),
     pickFolder: (id, _options) => this.answerPickFolder(id),
   };
 
@@ -704,7 +712,7 @@ class Harness {
   }
 
   private async answerPick<T extends vscode.QuickPickItem>(id: PickId, items: readonly T[]): Promise<T | undefined> {
-    const want = this.answer(id);
+    const want = pickLabel(id, this.answer(id));
     const item = want === undefined ? undefined : items.find((i) => i.label === want);
     void this.log.write({ type: 'prompt', kind: 'pick', id, choice: item?.label, index: this.current?.index });
     return item;
@@ -716,16 +724,19 @@ class Harness {
     return path;
   }
 
-  private async answerMessage(id: MessageId, severity: Severity, items: string[]): Promise<string | undefined> {
+  private async answerMessage(id: MessageId, severity: Severity, text: string, items: string[]): Promise<string | undefined> {
     this.messages.push({ id, severity });
     this.shown.add(id);
     if (items.length === 0 || !isButtonPrompt(id)) {
-      void this.log.write({ type: 'prompt', kind: 'message', id, severity, index: this.current?.index });
+      const says = id.startsWith('endNotice.') || id === 'sessionEndedAlone' ? endNoticeFlags(text) : {};
+      void this.log.write({ type: 'prompt', kind: 'message', id, severity, ...says, index: this.current?.index });
       return undefined;
     }
     const choice = this.answer(id) ?? 'dismiss';
     const label = buttonLabel(id, choice);
     const pressed = label !== undefined && items.includes(label) ? label : undefined;
+    // The product records this answer at once, and the harness has just written its progress: not within that echo.
+    if (id === 'serverConfirm') await holdsFor(unchanged(() => this.stateSnapshot()), STATE_SETTLE);
     void this.log.write({
       type: 'prompt',
       kind: 'message',
@@ -810,19 +821,21 @@ class Harness {
       // A stop is judged again here, from the stored state: the old window's extension host can go away while it waits
       // for the record to stay gone (dev-settle.ts).
       const container = stopToJudge(pending);
+      const ended = endedInsteadOfKept(pending);
       const stopped =
         container === undefined || (await holdsFor(() => parseActiveRecord(this.state.get(activeKey(container))) === undefined, STATE_SETTLE));
+      const ok = stopped && !ended;
       await this.log.write({
         type: 'step',
         index: pending.index,
         step: pending.step,
-        ok: stopped,
-        ...(stopped ? {} : { error: 'NotStopped' }),
+        ok,
+        ...(ok ? {} : { error: ended ? 'Stopped' : 'NotStopped' }),
         phase: 'resumed',
         window: this.window,
         elapsedMs: Date.now() - pending.startedAt,
       });
-      if (!stopped && steps[pending.index]?.continueOnFail !== true) {
+      if (!ok && steps[pending.index]?.continueOnFail !== true) {
         await this.finish(false, pending.index);
         return;
       }
@@ -839,12 +852,16 @@ class Harness {
         return;
       }
       const switching = this.switches(step);
+      const keeping = keepsWindow(step, this.window);
       const startedAt = Date.now();
       if (switching) {
         // Recorded before the window goes away, so the next activation does not run this step again.
         await this.setProgress(i + 1);
         const container = step.step === 'stopEditing' || step.step === 'endNow' ? this.containerName() : undefined;
         const p: Pending = { runId, index: i, step: step.step, startedAt, ...(container !== undefined ? { container } : {}) };
+        await this.state.update(PENDING_KEY, p);
+      } else if (keeping) {
+        const p: Pending = { runId, index: i, step: step.step, startedAt, kept: true };
         await this.state.update(PENDING_KEY, p);
       }
 
@@ -860,6 +877,7 @@ class Harness {
       const durationMs = Math.round(performance.now() - t0);
       const messages = this.messages.map((m) => m.id);
       this.current = undefined;
+      if (keeping) await this.state.update(PENDING_KEY, undefined);
 
       if (switching) {
         if (result.ok) {
@@ -874,7 +892,7 @@ class Harness {
         await this.state.update(PENDING_KEY, undefined);
       }
 
-      await this.log.write({ type: 'step', index: i, step: step.step, durationMs, messages, ...result });
+      await this.log.write(stepRecord({ index: i, step: step.step, durationMs, messages }, result));
       if (!switching) await this.setProgress(i + 1);
       if (!result.ok && step.continueOnFail !== true) {
         await this.finish(false, i);
@@ -928,17 +946,12 @@ class Harness {
 
   private async execute(step: Step): Promise<Result> {
     switch (step.step) {
-      case 'login':
-        return this.login(step.account, step.server, step.expectError);
       case 'connect':
         return this.connect(step.projectId);
       case 'startEditing':
         return this.startEditing(step.account, step.expectStop, expectedStopOpens(step, this.queue.defaults));
       case 'stopEditing':
-        return this.stopEditing();
-      case 'closeWindow':
-        await vscode.commands.executeCommand('workbench.action.closeWindow');
-        return { ok: true };
+        return this.stopEditing(step);
       case 'wait':
         await sleep(step.ms);
         return { ok: true, ms: step.ms };
@@ -1065,10 +1078,10 @@ class Harness {
         return this.portCheck(step.port, step.timeoutMs, step.expectBody);
       case 'workspaceBytes':
         return this.workspaceBytes(step.expect);
+      case 'countText':
+        return this.countText(step);
       case 'probe':
         return this.probe();
-      case 'stateCheck':
-        return this.stateCheck();
       case 'waitFor':
         return this.waitFor(step.condition, step.timeoutMs, step.pollMs ?? 1000);
       case 'hostGit':
@@ -1114,21 +1127,6 @@ class Harness {
     }
   }
 
-  private async login(name: string, server: string | undefined, expectError: string | undefined): Promise<Result> {
-    const account = await this.loadAccount(name);
-    const client = new ServerClient(server ?? account.server);
-    const otp = await this.nextOtp(name, account);
-    try {
-      const tokens = await client.login(account.email, account.password, otp);
-      // Login only; no edit session. Revoke the refresh token family right away.
-      await client.logout(tokens.refreshToken).catch(() => {});
-      return { ok: expectError === undefined, loggedIn: true };
-    } catch (err) {
-      const fields = errorFields(err);
-      return { ok: expectError !== undefined && fields.code === expectError, loggedIn: false, ...fields };
-    }
-  }
-
   private async connect(projectId: string): Promise<Result> {
     await vscode.commands.executeCommand('sbuild.connect');
     const root = localRoot();
@@ -1154,9 +1152,26 @@ class Harness {
     return startStepResult({ expectStop, opens, messages: this.messages, started });
   }
 
-  private async stopEditing(): Promise<Result> {
+  private async stopEditing(step: Extract<Step, { step: 'stopEditing' }>): Promise<Result> {
     const name = this.containerName();
-    await vscode.commands.executeCommand('sbuild.stopEditing');
+    const stop = () => vscode.commands.executeCommand('sbuild.stopEditing');
+    const bar = new BarWatch();
+    const from = performance.now();
+    const looking = setInterval(() => {
+      const now = bar.look(this.ctx.status.text ?? '');
+      if (now !== undefined) void this.log.write({ type: 'writeOut', ...now, atMs: msSince(from), index: this.current?.index });
+    }, 50);
+    const again = step.again === undefined ? undefined : setTimeout(() => void stop().then(undefined, () => undefined), step.again.afterMs);
+    try {
+      await stop();
+    } finally {
+      clearInterval(looking);
+      clearTimeout(again);
+    }
+    if (step.expectKept === true) {
+      const kept = name !== undefined && (await holdsFor(() => this.activeRecordHere() !== undefined, STATE_SETTLE));
+      return kept ? { ok: true } : { ok: false, error: 'Stopped' };
+    }
     if (this.window === 'container') {
       // endSession drops the active record right before switching the window back. Read until it stays gone.
       return (await this.recordStaysGone(name)) ? { ok: true } : { ok: false, error: 'NotStopped' };
@@ -1422,11 +1437,13 @@ class Harness {
     const ids = await this.cloneIds();
     if (ids === undefined) return { ok: false, error: 'NoClone' };
     const folder = hostDataDirs({ ...ids, localAppData: process.env.LOCALAPPDATA, home: homedir() })[dir];
+    // The end signals are folders, so `nonFiles` has them too.
+    const signals = (names: string[]) => (dir === 'outbox' ? { signal: names.filter(isEndSignalName).length } : {});
     let entries;
     try {
       entries = await readdir(folder, { withFileTypes: true });
     } catch (err) {
-      if (isMissing(err)) return { ok: true, dir, exists: false, ...countHostFiles([]), nonFiles: 0, otherProject: 0 };
+      if (isMissing(err)) return { ok: true, dir, exists: false, ...countHostFiles([]), nonFiles: 0, otherProject: 0, ...signals([]) };
       throw err;
     }
     const versions: Array<number | undefined> = [];
@@ -1441,14 +1458,14 @@ class Harness {
       if (header !== undefined && header.projectId !== ids.projectId) otherProject += 1;
       versions.push(header?.dekVersion);
     }
-    return { ok: true, dir, exists: true, ...countHostFiles(versions), nonFiles, otherProject };
+    return { ok: true, dir, exists: true, ...countHostFiles(versions), nonFiles, otherProject, ...signals(entries.map((e) => e.name)) };
   }
 
   /** Keys are fetched with this window's token, used for the path name only and zeroized right away. */
   private async repoVersion(rel: string): Promise<Result> {
     this.containerUri('.');
     const record = this.activeRecordHere();
-    const token = record === undefined ? undefined : await this.ctx.tokens.get(record.projectId, record.cloneId);
+    const token = record === undefined ? undefined : await this.ctx.tokens.get(record.projectId, record.cloneId, record.server);
     if (record === undefined || token === undefined) return { ok: false, error: 'NoSession' };
     const keys = await new ServerClient(record.server).currentKeys(token);
     const activeVersion = keys.dek.version;
@@ -1583,7 +1600,7 @@ class Harness {
     }
     if (values.includes('session')) {
       const record = this.activeRecordHere();
-      const token = record === undefined ? undefined : await this.ctx.tokens.get(record.projectId, record.cloneId);
+      const token = record === undefined ? undefined : await this.ctx.tokens.get(record.projectId, record.cloneId, record.server);
       if (record === undefined || token === undefined) {
         wipeNeedles(needles);
         return { error: 'NoSession' };
@@ -1696,8 +1713,9 @@ class Harness {
     }
   }
 
-  /** `testing.runAll` returns when the run ends; results stay in the editor (no stable API reads them). */
   /**
+   * `testing.runAll` returns when the run ends; results stay in the editor (no stable API reads them).
+   *
    * Opens the Testing view first: some test controllers (Go, rust-analyzer) resolve their tests only when it is shown.
    * `testResultFiles` counts the run records the editor added to this workspace's storage (`testResults/`, M3-B S6).
    * `testing.runAll` runs only the tests the editor has found, so the step passes only when a new record holds a test
@@ -1987,14 +2005,14 @@ class Harness {
 
   /**
    * M5-B3: `docker …` on the host, for what only the outside of the container sees (the Maven cache volume). The value
-   * goes to standard input only; output is discarded, a timeout ends the process. The result is ok and the exit code.
+   * goes to standard input only; output is discarded, a timeout ends the process.
    */
   private async hostCheck(step: Extract<Step, { step: 'hostCheck' }>): Promise<Result> {
     const input = step.stdin === undefined ? undefined : await this.stdinBytes(step.stdin);
-    if (step.stdin !== undefined && input === undefined) return { ok: false, error: 'NoValue' };
+    if (step.stdin !== undefined && input === undefined) return { ok: false, label: step.label, error: 'NoValue' };
     try {
       const exitCode = await exitCodeOf(step.argv, input, step.timeoutMs ?? HOST_CHECK_TIMEOUT_MS);
-      return { ok: exitCode === step.expectExit, exitCode };
+      return { ok: exitCode === step.expectExit, label: step.label, exitCode };
     } finally {
       input?.fill(0);
     }
@@ -2082,6 +2100,15 @@ class Harness {
     return { ok: bytes === expect, bytes: bytes ?? null };
   }
 
+  /** `grep` in the container: a thousand reads through the editor would take long enough to change what is measured. */
+  private async countText(step: Extract<Step, { step: 'countText' }>): Promise<Result> {
+    const name = this.containerName();
+    if (name === undefined) return { ok: false, error: 'NoContainer' };
+    const r = await captureOutput(['docker', 'exec', name, 'sh', '-c', COUNT_TEXT_SCRIPT, 'sh', step.text, `/workspace/${step.dir}`], 120_000);
+    const files = r.code === 0 && /^\s*[0-9]{1,7}\s*$/.test(r.stdout) ? Number(r.stdout) : undefined;
+    return { ok: files !== undefined && (step.expect === undefined || files === step.expect), files: files ?? null };
+  }
+
   private async probe(): Promise<Result> {
     const commands = await vscode.commands.getCommands(true);
     const sbuildCommands = Object.fromEntries(SBUILD_COMMANDS.map((c) => [c, commands.includes(c)]));
@@ -2123,35 +2150,8 @@ class Harness {
     return out;
   }
 
-  private async stateCheck(): Promise<Result> {
-    const keys = this.state.keys();
-    const counts = countStateFamilies(keys);
-    const noticeReasons = keys
-      .filter((k) => stateFamilyOf(k) === 'notice')
-      .map((k) => noticeReasonValue(this.state.get(k)))
-      .sort();
-    let tokenPresent: boolean | undefined;
-    try {
-      if (this.window === 'container') {
-        const record = this.activeRecordHere();
-        if (record !== undefined) tokenPresent = (await this.ctx.tokens.get(record.projectId, record.cloneId)) !== undefined;
-      } else {
-        const root = localRoot();
-        const config = root === undefined ? undefined : await readSbuildConfig(root);
-        if (config?.projectId !== undefined && config.cloneId !== undefined) {
-          tokenPresent = (await this.ctx.tokens.get(config.projectId, config.cloneId)) !== undefined;
-        }
-      }
-    } catch {
-      tokenPresent = undefined;
-    }
-    return { ok: true, window: this.window, counts, noticeReasons, tokenPresent };
-  }
-
   private async conditionMet(c: Condition): Promise<boolean> {
     switch (c.kind) {
-      case 'remoteName':
-        return this.window === c.equals;
       case 'stateCount':
         return countStateFamilies(this.state.keys())[c.family] === c.count;
       case 'command':
@@ -2189,7 +2189,10 @@ class Harness {
     if (accountName !== undefined && this.current !== undefined) {
       this.current.account = { name: accountName, value: await this.loadAccount(accountName) };
     }
-    await vscode.commands.executeCommand(id);
+    await vscode.commands.executeCommand(id).then(undefined, (err: unknown) => {
+      // The reload cancels the command that asked for it, and this host can still run to see that: a switch, not a failure.
+      if (id !== 'workbench.action.reloadWindow' || !reloadCanceled(err)) throw err;
+    });
     return { ok: !this.errorShown(), id };
   }
 
@@ -2745,7 +2748,7 @@ class Harness {
     const t0 = performance.now();
     const deadline = t0 + step.timeoutMs;
     let sides: vscode.Uri[] | undefined;
-    let index: number | undefined;
+    let fileIndex: number | undefined;
     try {
       // A pair an earlier step showed would be brought forward with no tab event (Grok review of PR #242).
       if (step.keepOpen !== true) await closeGitDocTabs();
@@ -2761,7 +2764,7 @@ class Harness {
           if (found === undefined) break;
           if (step.oldPath === undefined ? found.sides.some(isWanted) : isWanted(found.sides[1])) {
             sides = found.sides;
-            index = i;
+            fileIndex = i;
           } else if (found.opened !== undefined && !found.opened.isDirty) {
             await withTimeout(vscode.window.tabGroups.close(found.opened, true), 10_000).catch(() => false);
           }
@@ -2775,7 +2778,7 @@ class Harness {
     // take a preview tab's place, so keep it as the user would by editing or double-clicking (Grok review of PR #242).
     const pin = await keepTab(sides);
     // M10: without hashes the step only opens the tab (R9's first open loads the commit's list).
-    if (step.expectSha256 === undefined) return { ok: true, command, opened: true, schemes: sides.map(schemeLabel), index, pin, elapsedMs: msSince(t0) };
+    if (step.expectSha256 === undefined) return { ok: true, command, opened: true, schemes: sides.map(schemeLabel), fileIndex, pin, elapsedMs: msSince(t0) };
     const contents: string[] = [];
     for (let i = 0; i < sides.length; i++) contents.push(await this.gitDocContent(sides[i], step.expectSha256[i], deadline));
     const contentMatches = contents.map((c) => c === 'Matches');
@@ -2789,7 +2792,7 @@ class Harness {
       contentMatches,
       contentReasons: contents.map((c) => (c === 'Matches' ? 'ok' : c)),
       oldPathMatches,
-      index,
+      fileIndex,
       pin,
       elapsedMs: msSince(t0),
     };
@@ -3307,8 +3310,10 @@ class Harness {
   }
 }
 
-/** Installs the scripted prompter and starts the queue in the background. No-op without both env vars. */
-/** `endSession` ends this container window's session; it becomes `ctx.devEndSession`. */
+/**
+ * Installs the scripted prompter and starts the queue in the background. No-op without both env vars.
+ * `endSession` ends this container window's session; it becomes `ctx.devEndSession`.
+ */
 export async function installDevHarness(ctx: UiContext, endSession: (reason: EndSessionReason) => Promise<void>): Promise<void> {
   const script = process.env.SBUILD_DEV_SCRIPT;
   const logFile = process.env.SBUILD_DEV_LOG;
@@ -3323,20 +3328,11 @@ export async function installDevHarness(ctx: UiContext, endSession: (reason: End
   }
   const harness = new Harness(ctx, queue, log, join(dirname(logFile), 'm4-marker'));
   ctx.prompts = harness.prompter;
-  if (process.env.SBUILD_LAYER2 === '1') {
-    // Counts only. The extension-host measurement reads the same collector endSession sends to the container.
-    ctx.ext.subscriptions.push(
-      vscode.commands.registerCommand('sbuild.layer2.untitled', () => {
-        const drafts = untitledDrafts();
-        return {
-          count: drafts.length,
-          namesOk: drafts.every((d) => d.name === 'Untitled' || /^Untitled-\d{1,6}$/.test(d.name)),
-        };
-      }),
-    );
-  }
   ctx.onWorkspaceStarted = () => harness.markWorkspaceStarted();
   ctx.devEndSession = endSession;
+  const extVolume = process.env.SBUILD_DEV_EXT_VOLUME;
+  // A bad name throws at the start of the container: the user's volume must not be used instead.
+  if (extVolume !== undefined) ctx.devRunArgs = (args) => withExtVolume(args, extVolume);
   ctx.log('dev harness active');
   void harness.run().catch((err) => log.write({ type: 'harnessFailed', ...errorFields(err) }));
 }

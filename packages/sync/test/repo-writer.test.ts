@@ -364,7 +364,7 @@ test('rejected reports REPO_WRITE_REJECTED once and does not retry', async () =>
   expect(issues).toEqual([{ code: 'REPO_WRITE_REJECTED', repoRel: encryptPath(keys.nameKey, 'a.txt') }]);
 });
 
-test('no-session counts repoUnapplied and does not retry', async () => {
+test('no-session is not retried and not reported', async () => {
   const pair = await tmpPair();
   const keys = makeKeys();
   const { engine, writer, issues } = scriptedEngine(pair, keys);
@@ -376,7 +376,8 @@ test('no-session counts repoUnapplied and does not retry', async () => {
   await engine.idle();
 
   expect(writer.writes).toHaveLength(1);
-  expect(engine.stats()).toMatchObject({ repoWrites: 0, repoUnapplied: 1 });
+  expect(engine.stats().repoWrites).toBe(0);
+  expect(await listTree(pair.repo)).toEqual([]);
   expect(issues).toEqual([]);
 });
 
@@ -416,7 +417,7 @@ test('a rejected rekey write reports REPO_WRITE_REJECTED and counts failed', asy
 });
 
 test('a rekey write without a session counts failed without a report', async () => {
-  const { pair, keys } = await oldVersionRepo();
+  const { pair, keys, repoRel, oldNonce } = await oldVersionRepo();
   const { engine, writer, issues } = scriptedEngine(pair, keys);
   await engine.initialLoad();
   await engine.addKey(2, randomBytes(32));
@@ -424,7 +425,8 @@ test('a rekey write without a session counts failed without a report', async () 
   writer.next({ kind: 'no-session' });
 
   expect(await engine.rekeyRepo()).toMatchObject({ rewritten: 0, failed: 1 });
-  expect(engine.stats().repoUnapplied).toBe(1);
+  expect(engine.stats().repoWrites).toBe(0);
+  expect(nonceOf(await fsp.readFile(join(pair.repo, repoRel)))).toBe(oldNonce);
   expect(issues).toEqual([]);
 });
 
@@ -441,7 +443,7 @@ test("dispose calls the writer's abort and does not wait for a write in flight",
   await engine.dispose();
 
   expect(writer.aborts).toBe(1);
-  expect(engine.stats()).toMatchObject({ repoWrites: 0, repoUnapplied: 1 });
+  expect(engine.stats().repoWrites).toBe(0);
   expect(await listTree(pair.repo)).toEqual([]);
 });
 

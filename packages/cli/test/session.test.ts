@@ -1,7 +1,16 @@
 import { PassThrough, Writable } from 'node:stream';
 import { ServerClient, type EndReason, type MonitorClock } from '@sbuild/edit-client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { CLI_END_CLASSIFIER, CliSession, monitorSession, PromptCancelled, terminalPrompter, type Prompter } from '../src/session.js';
+import {
+  CLI_END_CLASSIFIER,
+  CliSession,
+  InputEnded,
+  monitorSession,
+  OtpFormatError,
+  PromptCancelled,
+  terminalPrompter,
+  type Prompter,
+} from '../src/session.js';
 import { SESSION_CHECK_MS, UNREACHABLE_MS } from '../src/timing.js';
 
 const T0 = Date.parse('2026-11-28T12:00:00.000Z');
@@ -52,6 +61,10 @@ class FakeServer {
   down = false;
   loseNextRefreshReply = false;
   logoutFails = false;
+  /** The server stops taking an access token this long before the time it told. */
+  accessEndsEarlyMs = 0;
+  /** Holds the reply of a refresh until the promise settles. */
+  refreshGate: Promise<void> = Promise.resolve();
   #n = 0;
   #access = new Map<string, number>();
   #current = '';
@@ -77,6 +90,7 @@ class FakeServer {
       if (token !== this.#current) return reply(401, { error: 'INVALID_TOKEN' });
       this.#used.add(token);
       const tokens = this.#issue();
+      await this.refreshGate;
       if (this.loseNextRefreshReply) {
         // The server rotated the token; only the reply is lost.
         this.loseNextRefreshReply = false;
@@ -100,7 +114,7 @@ class FakeServer {
   #issue() {
     const n = ++this.#n;
     const accessExpiresAt = this.clock.t + 15 * MINUTE;
-    this.#access.set(`a${n}`, accessExpiresAt);
+    this.#access.set(`a${n}`, accessExpiresAt - this.accessEndsEarlyMs);
     this.#current = `r${n}`;
     return {
       accessToken: `a${n}`,
@@ -144,6 +158,27 @@ describe('CliSession', () => {
     expect(session.accessToken).toBe('a1');
   });
 
+  test('white space in the OTP answer is left out, and the password goes as it was typed', async () => {
+    const bodies: unknown[] = [];
+    for (const otp of ['123 456', ' 123456\t', '123\u00a0456']) {
+      const server = new FakeServer(new FakeClock());
+      const client = new ServerClient('https://sbuild.example.test', { fetch: server.fetch, client: 'cli' });
+      await CliSession.login(client, answers('dev@test.local ', ' p w ', otp), () => T0);
+      bodies.push(server.bodies[0]);
+    }
+    for (const body of bodies) expect(body).toEqual({ email: 'dev@test.local', password: ' p w ', totp: '123456' });
+  });
+
+  test('an OTP that is not six digits is refused without a request', async () => {
+    for (const otp of ['12345', '1234567', '12345a', '\uff11\uff12\uff13\uff14\uff15\uff16', '']) {
+      const server = new FakeServer(new FakeClock());
+      const client = new ServerClient('https://sbuild.example.test', { fetch: server.fetch, client: 'cli' });
+      const login = CliSession.login(client, answers('dev@test.local', 'pw', otp), () => T0);
+      await expect(login, otp).rejects.toBeInstanceOf(OtpFormatError);
+      expect(server.calls, otp).toEqual([]);
+    }
+  });
+
   test('refreshes the access token before it expires', async () => {
     const { clock, server, session, ends } = await setup();
 
@@ -157,6 +192,36 @@ describe('CliSession', () => {
     expect(session.accessToken).toBe('a2');
     expect(server.calls.slice(-2)).toEqual(['POST /auth/refresh', 'GET /me']);
     expect(ends).toEqual([]);
+  });
+
+  test('an access token the server refuses before its time is refreshed once, and the session goes on', async () => {
+    const { clock, server, session, ends } = await setup((s) => (s.accessEndsEarlyMs = 14 * MINUTE));
+
+    await clock.advance(MINUTE);
+
+    expect(server.calls.slice(-3)).toEqual(['GET /me', 'POST /auth/refresh', 'GET /me']);
+    expect(server.refreshes).toBe(1);
+    expect(session.accessToken).toBe('a2');
+    expect(ends).toEqual([]);
+  });
+
+  test('a logout while a refresh runs wins: the new tokens are not kept and nothing more is asked', async () => {
+    const { clock, server, session } = await setup();
+    stopMonitor?.();
+    clock.t += 14 * MINUTE + 30_000;
+    let answer!: () => void;
+    server.refreshGate = new Promise((r) => (answer = r));
+    const check = session.check();
+    check.catch(() => undefined);
+    await settle();
+    expect(server.calls.at(-1)).toBe('POST /auth/refresh');
+
+    await session.logout();
+    answer();
+
+    await expect(check).rejects.toMatchObject({ code: 'INVALID_TOKEN' });
+    expect(() => session.accessToken).toThrow();
+    expect(server.calls).toEqual(['POST /auth/login', 'POST /auth/refresh', 'POST /auth/logout']);
   });
 
   test('ends as revoked when me returns INVALID_TOKEN and refresh fails', async () => {
@@ -287,6 +352,33 @@ describe('terminalPrompter', () => {
     expect(shown).toBe('Password: \n');
   });
 
+  test('Backspace takes back one character of a TTY secret, and Ctrl+C ends it with the terminal put back', async () => {
+    const ask = () => {
+      const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode: vi.fn() });
+      input.setRawMode.mockImplementation((mode: boolean) => {
+        input.isRaw = mode;
+        return input;
+      });
+      const output = new PassThrough();
+      let shown = '';
+      output.on('data', (d: Buffer) => (shown += d.toString()));
+      const prompter = terminalPrompter(input as unknown as NodeJS.ReadStream, output as unknown as NodeJS.WriteStream);
+      return { input, answer: prompter.secret('Password: '), shown: () => shown };
+    };
+    const typed = ask();
+    // DEL and BS, a character of four bytes, and one more Backspace than there are characters.
+    typed.input.write('x\u007f\u007fpw\u{1f511}\u007f1\b2\r');
+    expect(await typed.answer).toBe('pw2');
+    expect(typed.input.setRawMode.mock.calls).toEqual([[true], [false]]);
+
+    const cancelled = ask();
+    cancelled.input.write('pw\u0003more\r');
+    await expect(cancelled.answer).rejects.toBeInstanceOf(PromptCancelled);
+    expect(cancelled.input.setRawMode.mock.calls).toEqual([[true], [false]]);
+    expect(cancelled.input.isPaused()).toBe(true);
+    for (const t of [typed, cancelled]) expect(t.shown()).toBe('Password: \n');
+  });
+
   test('a piped line that never ends is given up, not collected', async () => {
     const pipe = new PassThrough();
     const prompter = terminalPrompter(pipe as unknown as NodeJS.ReadStream, new PassThrough() as unknown as NodeJS.WriteStream);
@@ -304,7 +396,7 @@ describe('terminalPrompter', () => {
     expect(await piped.line('A: ')).toBe('one');
     piped.close();
     expect(pipe.destroyed).toBe(true);
-    await expect(piped.line('B: ')).rejects.toThrow('input ended');
+    await expect(piped.line('B: ')).rejects.toBeInstanceOf(InputEnded);
 
     const tty = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode: () => undefined });
     tty.resume();
@@ -328,7 +420,7 @@ describe('terminalPrompter', () => {
     expect(shown).toContain('Email: ');
     expect(shown).toContain('Password: ');
     expect(shown).not.toContain('pass word');
-    await expect(prompter.line('More: ')).rejects.toThrow();
+    await expect(prompter.line('More: ')).rejects.toBeInstanceOf(InputEnded);
   });
 
   test('aborting a TTY question or secret puts the terminal back and an already-aborted one never takes it', async () => {
@@ -389,12 +481,16 @@ describe('terminalPrompter', () => {
     const outcome = await Promise.race([
       question.then(
         () => 'answered',
-        (err: Error) => err.message,
+        (err: Error) => err,
       ),
       new Promise((r) => setTimeout(() => r('still waiting'), 500)),
     ]);
-    expect(outcome).toBe('input ended');
+    expect(outcome).toBeInstanceOf(InputEnded);
     expect(input.setRawMode.mock.calls).toEqual([[true], [false]]);
+
+    const secret = prompter.secret('Password: ');
+    input.write('\u0004');
+    await expect(secret).rejects.toBeInstanceOf(InputEnded);
   });
 
   test('an abort fired by the prompt write itself (a closed pipe) still puts the terminal back and sends no login', async () => {

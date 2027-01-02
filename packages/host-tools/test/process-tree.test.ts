@@ -1,8 +1,9 @@
+import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { runQuiet, treeKill } from '../src/docker.js';
+import { endTreeNow, runQuiet, treeKill } from '../src/process-tree.js';
 
 const alive = (pid: number): boolean => {
   try {
@@ -21,14 +22,20 @@ async function until(cond: () => boolean, ms: number): Promise<void> {
   }
 }
 
-/** A command that starts a child of its own, as `docker build` starts the buildx plugin, and writes the child's PID. */
+/**
+ * A command that starts a child of its own, as `docker build` starts the buildx plugin, and writes the child's PID.
+ * Detached on Windows, where Node otherwise ends its children when it ends, which docker does not.
+ */
 const parentArgs = (pidFile: string): string[] => [
   '-e',
   `const { spawn } = require('node:child_process');
-const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: process.platform === 'win32' });
 require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));
 setInterval(() => {}, 1000);`,
 ];
+
+// The waits inside these tests add up to more than Vitest's 5 s, so a busy PC failed them there.
+const TEST_MS = 30_000;
 
 describe('treeKill', () => {
   it('ends the whole tree with the system taskkill on Windows', () => {
@@ -70,7 +77,7 @@ describe('runQuiet', () => {
     ac.abort();
     expect(await code).toBe(-1);
     await until(() => !alive(grandchild as number), 10_000);
-  });
+  }, TEST_MS);
 
   it('ends what the command started at the time limit', async () => {
     const pidFile = join(dir, 'grandchild.pid');
@@ -78,7 +85,20 @@ describe('runQuiet', () => {
     expect(code).toBe(-1);
     grandchild = Number(readFileSync(pidFile, 'utf8'));
     await until(() => !alive(grandchild as number), 10_000);
-  });
+  }, TEST_MS);
+
+  it('endTreeNow ends the tree without waiting for anything after it', async () => {
+    const pidFile = join(dir, 'grandchild.pid');
+    const child = spawn(process.execPath, parentArgs(pidFile), { stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32' });
+    await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8') !== '', 15_000);
+    grandchild = Number(readFileSync(pidFile, 'utf8'));
+    const gone = new Promise((r) => child.once('exit', r));
+    endTreeNow(child);
+    await gone;
+    await until(() => !alive(grandchild as number), 1_000);
+    // Once more for a child that has ended: nothing to end, and no error.
+    endTreeNow(child);
+  }, TEST_MS);
 
   it('starts nothing for a signal that has already aborted', async () => {
     const pidFile = join(dir, 'grandchild.pid');

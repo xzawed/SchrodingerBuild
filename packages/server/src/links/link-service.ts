@@ -2,9 +2,10 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { zeroize } from '@sbuild/crypto';
 import type pg from 'pg';
 import type { AuditService } from '../audit/audit-service.js';
+import type { RequestMeta } from '../auth/auth-service.js';
 import type { Config } from '../config.js';
 import { withTx } from '../db/pool.js';
-import type { KeyService } from '../keys/key-service.js';
+import type { KeyService, SealedSecret } from '../keys/key-service.js';
 import type { AuditActor } from '../projects/project-service.js';
 
 export type LinkPurpose = 'invite' | 'totp_reset' | 'password_reset' | 'unlock';
@@ -19,10 +20,6 @@ export interface ActiveLink {
   userId: string;
   email: string;
   purpose: LinkPurpose;
-  attempts: number;
-  expiresAt: Date;
-  hasPendingTotp: boolean;
-  emailCodeSentAt: Date | null;
 }
 
 // Audit labels for link.verify. `password`/`totp`/`email_code` are second factors (current password,
@@ -49,7 +46,8 @@ const TOKEN_BYTES = 32;
 
 const ACTIVE = 'used_at IS NULL AND invalidated_at IS NULL AND expires_at > now()';
 // A used or invalidated link keeps no pending secret, step token or mail code. An expired one keeps
-// them until the next link of the same purpose supersedes it.
+// them until the next link of the same purpose supersedes it, or until the clean-up deletes the row
+// 30 days after it expired.
 const SECRET_COLUMNS = [
   'pending_totp_secret_enc',
   'step_token_hash',
@@ -81,10 +79,6 @@ interface ActiveRow {
   user_id: string;
   email: string;
   purpose: LinkPurpose;
-  attempts: number;
-  expires_at: Date;
-  has_pending_totp: boolean;
-  email_code_sent_at: Date | null;
 }
 
 // Lock order: the users row before any account_links row, and account_links rows in id order.
@@ -136,31 +130,21 @@ export class LinkService {
 
   async findActive(token: string): Promise<ActiveLink | undefined> {
     const { rows } = await this.#pool.query<ActiveRow>(
-      `SELECT l.id, l.user_id, u.email, l.purpose, l.attempts, l.expires_at,
-              l.pending_totp_secret_enc IS NOT NULL AS has_pending_totp, l.email_code_sent_at
+      `SELECT l.id, l.user_id, u.email, l.purpose
          FROM account_links l JOIN users u ON u.id = l.user_id
         WHERE l.token_hash = $1 AND u.disabled_at IS NULL
           AND l.used_at IS NULL AND l.invalidated_at IS NULL AND l.expires_at > now()`,
       [hashToken(token)],
     );
     const r = rows[0];
-    if (!r) return undefined;
-    return {
-      id: r.id,
-      userId: r.user_id,
-      email: r.email,
-      purpose: r.purpose,
-      attempts: r.attempts,
-      expiresAt: r.expires_at,
-      hasPendingTotp: r.has_pending_totp,
-      emailCodeSentAt: r.email_code_sent_at,
-    };
+    return r && { id: r.id, userId: r.user_id, email: r.email, purpose: r.purpose };
   }
 
   async recordFailure(
     linkId: string,
     step: LinkStep,
     client?: pg.PoolClient,
+    meta: RequestMeta = {},
   ): Promise<{ invalidated: boolean; remaining: number }> {
     assertStep(step);
     const run = async (c: pg.PoolClient): Promise<{ invalidated: boolean; remaining: number }> => {
@@ -183,7 +167,13 @@ export class LinkService {
         ).rows[0];
       if (!row) throw new LinkNotActiveError(`no link ${linkId}`);
       await this.#audit.record(
-        { userId: row.user_id, action: 'link.verify', result: 'denied', detail: { purpose: row.purpose, step } },
+        {
+          ...meta,
+          userId: row.user_id,
+          action: 'link.verify',
+          result: 'denied',
+          detail: { purpose: row.purpose, step },
+        },
         c,
       );
       const attempts = rows[0]?.attempts;
@@ -192,6 +182,7 @@ export class LinkService {
       if (invalidated) {
         await this.#audit.record(
           {
+            ...meta,
             userId: row.user_id,
             action: 'link.invalidate',
             result: 'ok',
@@ -205,7 +196,7 @@ export class LinkService {
     return client ? run(client) : withTx(this.#pool, run);
   }
 
-  async beginStep(c: pg.PoolClient, linkId: string, step: LinkStep): Promise<string> {
+  async beginStep(c: pg.PoolClient, linkId: string, step: LinkStep, meta: RequestMeta = {}): Promise<string> {
     assertStep(step);
     const stepToken = newToken();
     const { rows } = await c.query<{ user_id: string; purpose: LinkPurpose }>(
@@ -218,7 +209,7 @@ export class LinkService {
     const row = rows[0];
     if (!row) throw new LinkNotActiveError(`link ${linkId} is not active`);
     await this.#audit.record(
-      { userId: row.user_id, action: 'link.verify', result: 'ok', detail: { purpose: row.purpose, step } },
+      { ...meta, userId: row.user_id, action: 'link.verify', result: 'ok', detail: { purpose: row.purpose, step } },
       c,
     );
     return stepToken;
@@ -300,7 +291,7 @@ export class LinkService {
     }
   }
 
-  async consume(c: pg.PoolClient, linkId: string): Promise<boolean> {
+  async consume(c: pg.PoolClient, linkId: string, meta: RequestMeta = {}): Promise<boolean> {
     const { rows } = await c.query<{ user_id: string; purpose: LinkPurpose }>(
       `UPDATE account_links SET used_at = now(), ${CLEAR_SECRETS}
         WHERE id = $1 AND ${ACTIVE}
@@ -310,7 +301,7 @@ export class LinkService {
     const row = rows[0];
     if (!row) return false;
     await this.#audit.record(
-      { userId: row.user_id, action: 'link.use', result: 'ok', detail: { purpose: row.purpose } },
+      { ...meta, userId: row.user_id, action: 'link.use', result: 'ok', detail: { purpose: row.purpose } },
       c,
     );
     return true;
@@ -347,17 +338,17 @@ export class LinkService {
     return rows.length;
   }
 
-  // Run at startup: otherwise a dropped ROOT_KEY_PREVIOUS only surfaces as a failed re-enrolment.
-  async verifySealedSecrets(): Promise<void> {
-    const { rows } = await this.#pool.query<{ pending_totp_secret_enc: Buffer }>(
-      'SELECT pending_totp_secret_enc FROM account_links WHERE pending_totp_secret_enc IS NOT NULL',
+  /** For the check of the root keys at start. */
+  async sealedSecrets(): Promise<SealedSecret[]> {
+    const { rows } = await this.#pool.query<{ id: string; pending_totp_secret_enc: Buffer }>(
+      'SELECT id, pending_totp_secret_enc FROM account_links WHERE pending_totp_secret_enc IS NOT NULL',
     );
-    this.#keys.assertSealedRootKeysKnown(rows.map((r) => r.pending_totp_secret_enc));
+    return rows.map((r) => ({ context: pendingTotpContext(r.id), sealed: r.pending_totp_secret_enc }));
   }
 
   // The row locks make a concurrent setPendingTotp either finish before the read or wait for
   // this transaction, so a resealed old value never overwrites a newer pending secret.
-  async resealSecrets(): Promise<number> {
+  async resealSecrets(actor: AuditActor = {}): Promise<number> {
     return withTx(this.#pool, async (c) => {
       const { rows } = await c.query<{ id: string; pending_totp_secret_enc: Buffer }>(
         `SELECT id, pending_totp_secret_enc FROM account_links
@@ -370,6 +361,10 @@ export class LinkService {
         await c.query('UPDATE account_links SET pending_totp_secret_enc = $2 WHERE id = $1', [row.id, sealed]);
         resealed++;
       }
+      await this.#audit.record(
+        { ...actor, action: 'root_key.rewrap', result: 'ok', detail: { resealedPending: resealed } },
+        c,
+      );
       return resealed;
     });
   }

@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { commitRepo, eventIds, ShortCommitError, unexpectedDiff } from './m3a.mjs';
+import { commitRepo, ensurePrivateTestbed, eventIds, ShortCommitError, TestbedNotPrivateError, unexpectedDiff } from './m3a.mjs';
 
 /** A fresh folder with one file at `segments`, for commitRepo. Removed again if writing the file fails. */
 function repoWith(segments) {
@@ -47,6 +47,34 @@ test('commitRepo refuses a commit that holds fewer files than were written', asy
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
+});
+
+/** A stand-in for `gh`: `repo view` answers `view` (or fails when it is undefined). */
+function fakeGh(view) {
+  const calls = [];
+  const gh = async (...args) => {
+    calls.push(args);
+    if (args[1] === 'view' && view === undefined) throw new Error('not found');
+    return args[1] === 'view' ? view : '';
+  };
+  return { gh, calls };
+}
+
+test('the testbed is used only when GitHub says it is private', async () => {
+  const f = fakeGh('{"isPrivate":true}\n');
+  await ensurePrivateTestbed('owner/bed', f.gh);
+  assert.deepEqual(f.calls, [['repo', 'view', 'owner/bed', '--json', 'isPrivate']]);
+  for (const answer of ['{"isPrivate":false}', '{}', '{"isPrivate":"true"}', 'null', '']) {
+    const g = fakeGh(answer);
+    await assert.rejects(ensurePrivateTestbed('owner/bed', g.gh), (err) => err instanceof TestbedNotPrivateError, answer);
+    assert.equal(g.calls.length, 1, answer);
+  }
+});
+
+test('a testbed that is not there is created private', async () => {
+  const f = fakeGh(undefined);
+  await ensurePrivateTestbed('owner/bed', f.gh);
+  assert.deepEqual(f.calls[1].slice(0, 4), ['repo', 'create', 'owner/bed', '--private']);
 });
 
 // What `docker inspect` gave for the cpp app container (M5-B2 measurement): the bundle volume, the guard

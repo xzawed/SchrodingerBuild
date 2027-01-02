@@ -113,6 +113,25 @@ describe('decryptTree', () => {
     for (const name of ['foreign', 'plain', 'NOT-A-NAME', 'no-key', 'ok']) expect((err as Error).message).not.toContain(name);
   });
 
+  test('a changed byte of a file, in its header, its content or its tag, fails as DECRYPT_FAILED and the file is not written', async () => {
+    const keys = newKeys();
+    const content = 'the content of the file';
+    for (const [part, at] of Object.entries({ header: 0, content: -17, tag: -1 })) {
+      const { cipher, plain } = await roots();
+      await writeCipherTree(cipher, keys, { 'ok.txt': 'fine', 'src/changed.txt': content });
+      const path = cipherPath(cipher, keys, 'src/changed.txt');
+      const bytes = await readFile(path);
+      bytes[at < 0 ? bytes.length + at : at]! ^= 1;
+      await writeFile(path, bytes);
+
+      await expect(
+        decryptTree({ cipherRoot: cipher, plainRoot: plain, projectId: PROJECT, nameKey: keys.nameKey, getKey: keyLookup(keys) }),
+        part,
+      ).rejects.toMatchObject({ code: 'DECRYPT_FAILED', failed: 1 });
+      expect(await listFiles(plain).catch(() => []), part).not.toContain('src/changed.txt');
+    }
+  });
+
   test('a file that vanishes during the walk fails the build as SOURCE_CHANGED', async () => {
     const { cipher, plain } = await roots();
     const keys = newKeys();

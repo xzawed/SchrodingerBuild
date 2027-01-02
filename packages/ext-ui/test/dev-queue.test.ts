@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_DEV_IMAGES } from '@sbuild/ext-protocol';
+import { redactRecord } from '../src/dev-log.js';
 import {
   BUILTIN_DEFAULTS,
   DEV_COMMAND_IDS,
@@ -61,7 +62,6 @@ import {
   isCopyOf,
   isSafeRelPath,
   lookupAnswer,
-  noticeReasonValue,
   parseAccount,
   parseJsonText,
   parseQueue,
@@ -82,10 +82,11 @@ import {
   excludedBy,
   expectedStopOpens,
   startStepResult,
+  keepsWindow,
   switchesWindow,
 } from '../src/dev-queue.js';
 import { BUTTONS, MESSAGE_IDS, PICK_FOLDER_IDS, isButtonPrompt } from '../src/prompt-ids.js';
-import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from '../src/state-keys.js';
+import { activeKey, detectNoticeKey, installAttemptsKey, noticeCountsKey, noticeKey } from '../src/state-keys.js';
 
 const PROJECT = '0123abcd-0000-4000-8000-000000000001';
 
@@ -100,10 +101,8 @@ const STEP6 = {
     { step: 'probe', window: 'container' },
     { step: 'writeFile', window: 'container', path: 'hello/main.go', content: 'package main\n\nfunc main() {}\n' },
     { step: 'wait', ms: 5000 },
-    { step: 'stateCheck', window: 'container' },
     { step: 'stopEditing', window: 'container' },
     { step: 'probe', window: 'local' },
-    { step: 'stateCheck', window: 'local' },
   ],
 };
 
@@ -128,10 +127,8 @@ describe('parseQueue', () => {
       'probe',
       'writeFile',
       'wait',
-      'stateCheck',
       'stopEditing',
       'probe',
-      'stateCheck',
     ]);
     expect(q.steps[1]).toEqual({ step: 'startEditing', account: 'dev1', devImage: 'go', window: 'local' });
     expect(q.steps[2]).toEqual({
@@ -147,8 +144,6 @@ describe('parseQueue', () => {
     const q = parseQueue({
       runId: 'all',
       steps: [
-        { step: 'login', account: 'dev2', expectError: 'INVALID_CREDENTIALS', continueOnFail: true },
-        { step: 'closeWindow', switchTimeoutMs: 5000 },
         { step: 'mark', label: 'before-save' },
         { step: 'renameFile', from: 'a.txt', to: 'b/c.txt' },
         { step: 'deleteFile', path: 'b', recursive: true },
@@ -160,7 +155,6 @@ describe('parseQueue', () => {
         { step: 'cleanup' },
         { step: 'secretScan', values: ['canary'], targets: [{ kind: 'git', label: 'bare', path: 'C:\\e2e\\bare.git' }] },
         { step: 'waitFor', condition: { kind: 'stateCount', family: 'active', count: 0 }, timeoutMs: 1000 },
-        { step: 'waitFor', condition: { kind: 'remoteName', equals: 'local' }, timeoutMs: 1000 },
         { step: 'waitFor', condition: { kind: 'command', id: 'sbuild.ws.ping' }, timeoutMs: 1000 },
         { step: 'waitFor', condition: { kind: 'fileSha256', path: 'a/b.go', sha256: 'ab'.repeat(32) }, timeoutMs: 1000 },
         { step: 'conflictCopies', path: 'a/b.go' },
@@ -168,7 +162,7 @@ describe('parseQueue', () => {
         { step: 'docState', path: 'a/b.go' },
       ],
     });
-    expect(q.steps).toHaveLength(19);
+    expect(q.steps).toHaveLength(16);
     expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'waitFor', condition: { kind: 'fileSha256', path: 'a', sha256: 'AB' }, timeoutMs: 1 }] }))).toBe(
       'steps.0.condition.sha256',
     );
@@ -519,6 +513,13 @@ describe('prompt answers', () => {
       if (isButtonPrompt(id)) expect(isChoice(id, choice)).toBe(true);
     }
     for (const id of Object.keys(BUTTONS)) expect((MESSAGE_IDS as readonly string[]).includes(id)).toBe(true);
+    // A run without a person goes on writing, but does not stand still until the session expires.
+    expect(BUILTIN_DEFAULTS).toMatchObject({ endWriting: 'dismiss', endWritingStuck: 'now' });
+    for (const id of ['endWriting', 'endWritingStuck'] as const) expect(Object.keys(BUTTONS[id]).sort()).toEqual(['keep', 'now']);
+    // A measurement logs in to the server its queue names, without a person at the first login of a profile.
+    expect(BUILTIN_DEFAULTS.serverConfirm).toBe('proceed');
+    // A measurement never turns workspace trust on or confirms a plaintext file without being told to.
+    for (const id of ['workspaceTrustOff', 'cloneFolderTrusted', 'cloneEditorConfig'] as const) expect(BUILTIN_DEFAULTS[id]).toBe('dismiss');
   });
 });
 
@@ -547,18 +548,13 @@ describe('globalState summaries', () => {
       activeKey('sbuild-0123456789ab'),
       noticeKey('D:\\src\\secret-project'),
       noticeKey('D:\\src\\other'),
+      noticeCountsKey('D:\\src\\other'),
       detectNoticeKey('D:\\src\\secret-project'),
       installAttemptsKey('sbuild-0123456789ab'),
       'sbuild.dev/progress',
       'unrelated',
     ];
-    expect(countStateFamilies(keys)).toEqual({ active: 1, notice: 2, detected: 1, installAttempts: 1, dev: 1 });
-  });
-
-  it('notice values are end reasons or other', () => {
-    expect(noticeReasonValue('expired')).toBe('expired');
-    expect(noticeReasonValue('D:\\path')).toBe('other');
-    expect(noticeReasonValue(undefined)).toBe('other');
+    expect(countStateFamilies(keys)).toEqual({ active: 1, notice: 2, noticeCounts: 1, detected: 1, installAttempts: 1, dev: 1 });
   });
 });
 
@@ -599,7 +595,7 @@ describe('isCopyOf', () => {
   });
 });
 
-const ENC = 'a'.repeat(27);
+const ENC = 'a'.repeat(28);
 
 describe('M2-B3 harness steps', () => {
   const at = (fn: () => unknown) => {
@@ -673,8 +669,9 @@ describe('M2-B3 harness steps', () => {
     ]);
     expect(first).toEqual(second);
     expect(first.files).toBe(2);
-    expect(first.digest).toMatch(/^[0-9a-f]{64}$/);
-    expect(treeDigest([])).toEqual({ files: 0, digest: treeDigest([]).digest });
+    // SHA-256 of the two lines, and of nothing.
+    expect(first.digest).toBe('e28377afd10043e16364ca1e899e2047a5706332274af523b6873d177eabad90');
+    expect(treeDigest([])).toEqual({ files: 0, digest: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' });
     expect(excludedBy('build/a', ['build'])).toBe(true);
     expect(excludedBy('build', ['build'])).toBe(true);
     expect(excludedBy('builder', ['build'])).toBe(false);
@@ -685,7 +682,7 @@ describe('M2-B3 harness steps', () => {
     expect(pathHasPlainSegment('plain.txt')).toBe(true);
     expect(pathHasPlainSegment(`${ENC}/${ENC}`)).toBe(false);
     expect(pathHasPlainSegment(`${ENC}/Plain`)).toBe(true);
-    expect(pathHasPlainSegment('a'.repeat(26))).toBe(true);
+    expect(pathHasPlainSegment('a'.repeat(27))).toBe(true);
     expect(
       summarizeRepoVersions([
         { plain: false, version: 2, otherProject: false },
@@ -1039,6 +1036,7 @@ describe('M3-B queue templates', () => {
 
   it('there are templates', () => {
     expect(files.length).toBeGreaterThanOrEqual(6);
+    for (const name of ['e1', 'e2', 'e3', 'e4', 'e4-large']) expect(files).toContain(`queue-se-${name}.json`);
   });
   for (const f of files) {
     it(`${f} parses`, () => {
@@ -1046,6 +1044,26 @@ describe('M3-B queue templates', () => {
       expect(q.steps.length).toBeGreaterThan(0);
     });
   }
+});
+
+// Session end Task 12 runs E1 and E4 with the build before Task 2 as well, whose harness knows none of Task 11's steps.
+describe('session end queues', () => {
+  const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b');
+  const steps = (name: string) => (JSON.parse(readFileSync(join(dir, `queue-se-${name}.json`), 'utf8')) as { steps: Record<string, unknown>[] }).steps;
+  for (const name of ['e1', 'e4', 'e4-large']) {
+    it(`${name} uses only what an older build's harness reads`, () => {
+      for (const s of steps(name)) {
+        expect(s.step).not.toBe('countText');
+        expect(Object.keys(s)).not.toContain('again');
+        expect(Object.keys(s)).not.toContain('expectKept');
+      }
+    });
+  }
+  it('e3 waits for its end in whichever window is there', () => {
+    const wait = steps('e3').find((s) => (s.condition as { kind?: string } | undefined)?.kind === 'messageShown');
+    expect(wait).toMatchObject({ condition: { id: 'endNotice.revoked' } });
+    expect(wait).not.toHaveProperty('window');
+  });
 });
 
 // Phase-1 verdict (W9.2): condition 4 (a) is go-to-definition and error display in both editors for every language.
@@ -1104,12 +1122,29 @@ describe('B3 crash dump check', () => {
   });
 });
 
+// A label the log's filter takes for a token is logged as [redacted], and the run no longer says which check failed.
+describe('queue labels in the dev log', () => {
+  const e2e = join(__dirname, '..', '..', '..', 'scripts', 'e2e');
+  for (const dir of ['m3b', 'm4', 'm9', 'm10', 'm11', 'm13']) {
+    it(`${dir}: every step and scan label is logged as itself`, () => {
+      const files = readdirSync(join(e2e, dir)).filter((f) => /^queue-.*\.json$/.test(f));
+      expect(files.length).toBeGreaterThan(0);
+      for (const f of files) {
+        const { steps } = JSON.parse(readFileSync(join(e2e, dir, f), 'utf8')) as { steps: { label?: string; targets?: { label: string }[] }[] };
+        for (const label of steps.flatMap((s) => [s.label, ...(s.targets ?? []).map((t) => t.label)]).filter((l) => l !== undefined)) {
+          expect(redactRecord({ label }), `${f} ${label}`).toEqual({ label });
+        }
+      }
+    });
+  }
+});
+
 // Agent host forwarding plan, Task 2: B6 also fails on VS Code's agent host paths (exit 4). `ls a b && exit` only
 // trips when every path exists, so each path is tested on its own in a glob loop.
 describe('B6 host forwarding checks', () => {
   const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b');
   for (const lang of ['go', 'python', 'rust', 'node', 'cpp', 'java', 'csharp']) {
-    for (const label of ['b6-no-host-forwarding-first-session', 'b6-no-host-forwarding']) {
+    for (const label of ['b6-no-host-forwarding-first', 'b6-no-host-forwarding']) {
       it(`${lang}: ${label} checks the agent host paths and each path on its own`, () => {
         const queue = JSON.parse(readFileSync(join(dir, `queue-${lang}.json`), 'utf8')) as { steps: { label?: string; argv?: string[] }[] };
         const step = queue.steps.find((s) => s.label === label);
@@ -1323,7 +1358,7 @@ describe('M5-B2 cpp queue', () => {
   });
 
   it('the first session waits for lldb-dap, builds and debugs main.cpp right after the B6 checks', () => {
-    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first-session');
+    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first');
     expect(b6).toBeGreaterThan(0);
     expect(firstStop).toBe(b6 + 4);
     const mainLine = secondDebugs()[0]?.line;
@@ -1522,7 +1557,7 @@ describe('M5-B3 java queue', () => {
   });
 
   it('the first session waits for the three extensions and debugs App.java right after the B6 checks', () => {
-    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first-session');
+    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first');
     expect(b6).toBeGreaterThan(0);
     expect(firstStop).toBe(b6 + 3);
     expect(debugLine()).toBeGreaterThan(0);
@@ -1746,7 +1781,7 @@ describe('M5-B4 csharp queue', () => {
 
   it('the csharp queue checks the language server, the first session and no download', () => {
     // First session: the bundle, a debug of Program.cs, then no download (OmniSharp would come with the first C# file).
-    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first-session');
+    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first');
     expect(b6).toBeGreaterThan(0);
     expect(firstStop).toBe(b6 + 4);
     expect(steps.slice(b6 + 1, b6 + 4)).toEqual([
@@ -2506,7 +2541,7 @@ describe('M8 lldb-dap measurement (Task 4)', () => {
     for (const d of debugs) expect(d.debugType).toBe('lldb-dap');
 
     const firstStop = steps.findIndex((s) => s.step === 'stopEditing');
-    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first-session');
+    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first');
     expect(b6).toBeGreaterThan(0);
     expect(firstStop).toBe(b6 + 5);
     expect(steps.slice(b6 + 1, firstStop)).toEqual([
@@ -2899,8 +2934,8 @@ describe('M10 harness steps (Task 6)', () => {
 // M9 Task 10: the measurement queues (scripts/e2e/m9/queue-*.json), one per window in Task 11's H1–H12 order.
 /**
  * Each step that reads the container comes after a session start, and a git or history read after a gitSummary of the
- * same session. The UI answers history commands no-session until it has handed the container its first git state
- * (GitLoop.withGit), and a gitSummary matches only after that (`available`). M10 Cursor run 2026-12-16: a history step
+ * same session. The UI answers history commands not-ready until it has handed the container its first git state
+ * (HistoryLoop), and a gitSummary matches only after that (`available`). M10 Cursor run 2026-12-16: a history step
  * right after a reopen lost that race and showed no view.
  */
 function expectReadsAfterFirstState(queues: { f: string; q: Queue }[]): void {
@@ -3670,8 +3705,84 @@ describe('M13 expected stops', () => {
     expect(switchesWindow(one({ step: 'stopEditing' }), 'container', {})).toBe(true);
     expect(switchesWindow(one({ step: 'stopEditing' }), 'local', {})).toBe(false);
     expect(switchesWindow(one({ step: 'endNow', reason: 'revoked' }), 'container', {})).toBe(true);
-    expect(switchesWindow(one({ step: 'closeWindow' }), 'local', {})).toBe(true);
     expect(switchesWindow(one({ step: 'mark', label: 'x' }), 'local', {})).toBe(false);
+  });
+
+  describe('stopEditing that is answered, asked again or given up (session end Task 11)', () => {
+    const queue = (step: Record<string, unknown>) => parseQueue({ runId: 'se-x', steps: [{ step: 'stopEditing', ...step }] }).steps[0]!;
+    const bad = (step: Record<string, unknown>) => {
+      try {
+        queue(step);
+      } catch (err) {
+        return (err as QueueError).message;
+      }
+      return undefined;
+    };
+
+    it('expectKept: the session goes on in this window, so nothing switches', () => {
+      const kept = queue({ expectKept: true, answers: { endWriting: 'keep' } });
+      expect(kept).toEqual({ step: 'stopEditing', expectKept: true, answers: { endWriting: 'keep' } });
+      expect(switchesWindow(kept, 'container', {})).toBe(false);
+      expect(switchesWindow(queue({}), 'container', {})).toBe(true);
+      expect(bad({ expectKept: false })).toContain('steps.0.expectKept');
+    });
+
+    it('expectKept with switchTimeoutMs is an error', () => {
+      expect(bad({ expectKept: true, switchTimeoutMs: 60_000 })).toContain('steps.0.switchTimeoutMs');
+    });
+
+    it('expectKept with continueOnFail is an error: a session that ended leaves no window for the steps after it', () => {
+      expect(bad({ expectKept: true, continueOnFail: true })).toContain('steps.0.continueOnFail');
+      expect(queue({ continueOnFail: true })).toMatchObject({ continueOnFail: true });
+    });
+
+    it('a stop of a container window that should keep it is noted, so that the next window can tell that it did not', () => {
+      expect(keepsWindow(queue({ expectKept: true }), 'container')).toBe(true);
+      expect(keepsWindow(queue({ expectKept: true }), 'local')).toBe(false);
+      expect(keepsWindow(queue({}), 'container')).toBe(false);
+    });
+
+    it('again: the command once more in the middle of the step, and its choice', () => {
+      const now = queue({ again: { afterMs: 5_000, choice: 'now' }, switchTimeoutMs: 60_000 });
+      expect(now).toEqual({ step: 'stopEditing', again: { afterMs: 5_000, choice: 'now' }, switchTimeoutMs: 60_000 });
+      expect(stepAnswers(now)).toEqual({ endWritingChoice: 'now' });
+      expect(stepAnswers(queue({}))).toEqual({});
+      expect(bad({ again: { afterMs: 5_000 } })).toContain('steps.0.again.choice');
+      expect(bad({ again: { afterMs: 5_000, choice: 'dismiss' } })).toContain('steps.0.again.choice');
+      expect(bad({ again: { choice: 'now' } })).toContain('steps.0.again.afterMs');
+      expect(bad({ again: { afterMs: 5_000, choice: 'now', more: 1 } })).toContain('steps.0.again');
+    });
+
+    it('a choice that does not fit what the step expects is an error: it would only fail at the timeout', () => {
+      expect(queue({ expectKept: true, again: { afterMs: 0, choice: 'keep' } })).toMatchObject({ expectKept: true });
+      expect(bad({ again: { afterMs: 0, choice: 'keep' } })).toContain('steps.0.again.choice');
+      expect(bad({ expectKept: true, again: { afterMs: 0, choice: 'now' } })).toContain('steps.0.again.choice');
+    });
+
+    it('an answer to the pick is one of the two button ids', () => {
+      expect(queue({ answers: { endWritingChoice: 'now' } })).toMatchObject({ answers: { endWritingChoice: 'now' } });
+      expect(bad({ answers: { endWritingChoice: '지금 끝내기' } })).toContain('steps.0.answers.endWritingChoice');
+    });
+  });
+
+  it('countText: how many files below a folder hold a text', () => {
+    const one = (step: Record<string, unknown>) => parseQueue({ runId: 'se-x', steps: [{ step: 'countText', ...step }] }).steps[0];
+    expect(one({ dir: 'se', text: 'e2 round 1' })).toEqual({ step: 'countText', dir: 'se', text: 'e2 round 1' });
+    expect(one({ dir: 'se', text: 'x', expect: 1000 })).toEqual({ step: 'countText', dir: 'se', text: 'x', expect: 1000 });
+    for (const wrong of [{ dir: '../se', text: 'x' }, { dir: 'se', text: '' }, { dir: 'se', text: 'a\nb' }, { dir: 'se', text: 'x', expect: -1 }, { dir: 'se' }]) {
+      expect(() => one(wrong), JSON.stringify(wrong)).toThrow(QueueError);
+    }
+  });
+
+  it('a queue can reload the container window and goes on in the new one', () => {
+    const reload = parseQueue({ runId: 'reload-x', steps: [{ step: 'command', window: 'container', id: 'workbench.action.reloadWindow' }] }).steps[0]!;
+    expect(reload).toMatchObject({ step: 'command', id: 'workbench.action.reloadWindow' });
+    expect(switchesWindow(reload, 'container', {})).toBe(true);
+    // Only there: in any other window the queue would not resume after it but run it again.
+    for (const window of ['local', undefined]) {
+      expect(() => parseQueue({ runId: 'reload-x', steps: [{ step: 'command', window, id: 'workbench.action.reloadWindow' }] })).toThrow('steps.0.window');
+    }
+    expect(() => parseQueue({ runId: 'reload-x', steps: [{ step: 'command', window: 'container', id: 'workbench.action.quit' }] })).toThrow();
   });
 
   it('the start without the target is a command a queue can run', () => {

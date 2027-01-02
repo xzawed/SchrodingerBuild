@@ -31,7 +31,7 @@ export const UI_GIT = {
   commit: 'sbuild.ui.git.commit', // (CommitArgs) => CommitResult (M11)
 } as const;
 
-/** Oldest git the host can use: `merge-file --diff3`/`zdiff3` and `status --porcelain=v2` behavior measured against it. */
+/** Oldest git the host can use: the guard of the host git calls (`guardArgs` in ext-ui) passes the global `--attr-source`, new in 2.41. */
 export const MIN_GIT_VERSION = [2, 41, 0] as const;
 
 export type GitOperation = 'none' | 'merge' | 'rebase' | 'cherry-pick' | 'revert';
@@ -105,9 +105,10 @@ export interface MarkResolvedArgs {
 }
 export const MAX_MARK_RESOLVED = 100;
 
+/** `still-running` here and in the M11 results: host git was not done within the host's limit and goes on; what it did is not known yet. */
 export type MarkResolvedResult =
   | { ok: true; resolved: number; failed: number; refused: number }
-  | { ok: false; reason: 'no-session' | 'bad-args' | 'busy' | 'failed' };
+  | { ok: false; reason: 'no-session' | 'bad-args' | 'busy' | 'still-running' | 'failed' };
 
 /** M11 stage and unstage: groups of one path, or the two paths of a rename pair, staged or refused together. */
 export interface PathGroupsArgs {
@@ -116,7 +117,7 @@ export interface PathGroupsArgs {
 /** All paths of one call, the list cap: "stage all" is one atomic `git add`. */
 export const MAX_WRITE_PATHS = 10_000;
 
-export type WriteRefusal = 'no-session' | 'bad-args' | 'busy' | 'operation' | 'failed';
+export type WriteRefusal = 'no-session' | 'bad-args' | 'busy' | 'operation' | 'still-running' | 'failed';
 /** Counts are paths. */
 export type StageResult = { ok: true; staged: number; failed: number; refused: number } | { ok: false; reason: WriteRefusal };
 export type UnstageResult = { ok: true; unstaged: number; failed: number; refused: number } | { ok: false; reason: WriteRefusal };
@@ -141,6 +142,7 @@ export type CommitRefusal =
   | 'changed'
   | 'no-identity'
   | 'signing'
+  | 'still-running'
   | 'failed';
 export type CommitResult = { ok: true; commit: string; detached: boolean } | { ok: false; reason: CommitRefusal };
 
@@ -159,10 +161,13 @@ const MAX_PATH_CHARS = 4096;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const DRIVE_PREFIX = /^[A-Za-z]:/;
 
-/** `.git` and its case-insensitive host aliases (`.GIT`, `.git.`, `.git `, 8.3 `GIT~1`); the set `dotGitAliases` in ext-ui covers. */
+/**
+ * `.git` and what a host may read as it: the names of `DOT_GIT_ALIAS_CANDIDATES` in ext-ui (its case variants and the
+ * 8.3 names `git~1` to `git~9` in every case), each also with the trailing dots and spaces that Windows drops.
+ */
 function isDotGitAlias(part: string): boolean {
   const name = part.replace(/[ .]+$/, '').toLowerCase();
-  return name === '.git' || name === 'git~1';
+  return name === '.git' || /^git~[1-9]$/.test(name);
 }
 
 export function isObjectId(value: unknown): value is string {
@@ -353,9 +358,15 @@ export function parseReadObjectsArgs(raw: unknown): ReadObjectsArgs | undefined 
   return ids === undefined ? undefined : { ids };
 }
 
-export function parseMarkResolvedArgs(raw: unknown): MarkResolvedArgs | undefined {
-  const paths = parseList(raw, 'paths', MAX_MARK_RESOLVED, isRepoPath);
-  return paths === undefined ? undefined : { paths };
+/**
+ * `paths` are the encrypted ones (`isEncryptedRepoPath`: the host passes them to git), each once. Any other string is
+ * not passed on but counted in `refused`, so that one of them does not fail the call for the rest.
+ */
+export function parseMarkResolvedArgs(raw: unknown): (MarkResolvedArgs & { refused: number }) | undefined {
+  const list = parseList(raw, 'paths', MAX_MARK_RESOLVED, (value): value is string => typeof value === 'string');
+  if (list === undefined) return undefined;
+  const paths = list.filter(isEncryptedRepoPath);
+  return { paths, refused: list.length - paths.length };
 }
 
 /** The staged rows of a state's entries: changed entries with a staged side, in list order. */

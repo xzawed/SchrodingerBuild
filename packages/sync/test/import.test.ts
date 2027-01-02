@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { join } from 'node:path';
@@ -28,7 +29,7 @@ import {
 
 afterEach(cleanupAll);
 
-const MUTATING = new Set(['writeFile', 'rename', 'unlink', 'mkdir', 'rmdir']);
+const MUTATING = new Set(['writeFile', 'rename', 'link', 'unlink', 'mkdir', 'rmdir']);
 
 async function setup(files: Record<string, string>) {
   const pair = await tmpPair();
@@ -292,6 +293,57 @@ test('a file that grew past the byte limit since the first pass is skipped', asy
   expect(await listTree(pair.ws)).toEqual(['a.txt']);
 });
 
+/** Imports `a.txt` and `sub/b.txt`, with `change` made to the source after the first pass and before the first file is read. */
+async function importChanged(change: (source: string, outside: string) => Promise<unknown>) {
+  const { pair, source } = await setup({ 'a.txt': 'aaaaa', 'sub/b.txt': 'bbbbb' });
+  const outside = await tmpDir();
+  await putPlain(outside, 'b.txt', 'outside\n');
+  let changed = false;
+  const open = (async (...args: unknown[]) => {
+    if (!changed) {
+      changed = true;
+      await change(source, outside);
+    }
+    return (nodeFs.open as (...a: unknown[]) => Promise<unknown>)(...args);
+  }) as SyncFs['open'];
+  const result = await importTree({ sourceRoot: source, workspaceRoot: pair.ws, repoRoot: pair.repo, fs: { ...nodeFs, open } });
+  return { result, tree: await listTree(pair.ws) };
+}
+
+const LEFT_OUT = { result: { files: 1, bytes: 5, ignored: 0, skipped: 1 }, tree: ['a.txt'] };
+
+test.each([
+  ['is gone', (source: string) => fsp.rm(join(source, 'sub'), { recursive: true })],
+  [
+    'became a folder',
+    async (source: string) => {
+      await fsp.unlink(join(source, 'sub', 'b.txt'));
+      await fsp.mkdir(join(source, 'sub', 'b.txt'));
+    },
+  ],
+  [
+    'is below a folder that became a link',
+    async (source: string, outside: string) => {
+      await fsp.rm(join(source, 'sub'), { recursive: true });
+      // A junction needs no privilege on Windows; elsewhere the type is ignored.
+      await fsp.symlink(outside, join(source, 'sub'), 'junction');
+    },
+  ],
+])('a file that %s since the first pass is skipped', async (_what, change) => {
+  expect(await importChanged(change)).toEqual(LEFT_OUT);
+});
+
+test.skipIf(process.platform === 'win32').each([
+  ['a link', (path: string, outside: string) => fsp.symlink(join(outside, 'b.txt'), path)],
+  ['a pipe nobody writes to', async (path: string) => void execFileSync('mkfifo', [path])],
+])('a file that became %s since the first pass is skipped, neither followed nor waited for', async (_what, make) => {
+  const swapped = await importChanged(async (source, outside) => {
+    await fsp.unlink(join(source, 'sub', 'b.txt'));
+    await make(join(source, 'sub', 'b.txt'), outside);
+  });
+  expect(swapped).toEqual(LEFT_OUT);
+});
+
 test.skipIf(process.platform === 'win32')('a symlinked .gitignore is not applied, as in IgnoreRules.reload', async () => {
   const { pair, source } = await setup({ 'a.log': 'log\n', 'b.go': 'go\n' });
   const outside = await tmpDir();
@@ -315,4 +367,22 @@ test.skipIf(process.platform === 'win32')('symlinked files and folders are skipp
 
   expect(result).toEqual({ files: 1, bytes: 2, ignored: 0, skipped: 2 });
   expect(await listTree(pair.ws)).toEqual(['a.go']);
+});
+
+test('an import cut by a flush leaves the copied files, and the flush writes them', async () => {
+  const { pair, source } = await setup({ 'a.txt': 'a', 'b.txt': 'b', 'c.txt': 'c' });
+  const keys = makeKeys();
+  const ffs = faultyFs([{ method: 'open', match: (p) => p === join(source, 'b.txt'), times: 1, hold: true }]);
+  const { engine } = startEngine(pair, keys, { fs: ffs.fs });
+  await engine.initialLoad();
+  const outcome = engine.importFrom(source).catch((err: unknown) => err);
+  await ffs.held;
+
+  const flush = engine.flushWorkspace({ timeoutMs: 20_000 });
+  ffs.release();
+
+  expect(await outcome).toBeInstanceOf(LongJobInterruptedError);
+  expect(await flush).toEqual({ files: [], deleted: [], complete: true });
+  expect(await listTree(pair.ws)).toEqual(['a.txt']);
+  expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('a');
 });

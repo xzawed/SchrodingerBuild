@@ -13,16 +13,25 @@ export interface JobIds {
   /** 12 lowercase hex. */
   job: string;
   projectId: string;
+  /** Unix seconds: when the job started, or, for `tmpfsVolumeCreateArgs`, when the volume is made. */
   createdAtSec: number;
 }
 
-/** The guard binary: a host file bound read-only, or a volume that holds it. */
-export type GuardMount = { kind: 'bind'; source: string } | { kind: 'volume'; source: string };
+/** The guard binary: a host file, bound read-only. */
+export interface GuardMount {
+  source: string;
+}
 
 export const DEFAULT_PORT_BIND = '127.0.0.1';
 // @sbuild/targets (rules.ts) owns GUARD_DIR, so isMountPath keeps every other mount off the guard's target.
 export const GUARD_PATH = `${GUARD_DIR}/sbuild-guard`;
 const WORK_SRC = `${HELPER_PATHS.work}/src`;
+/** Where the docker client reads the app's env file: the descriptor `DockerPort.spawn` gives it. */
+const ENV_FILE_PATH = '/dev/fd/3';
+/** docker's env file reader (Go's bufio.Scanner) refuses a longer line, its line break counted. */
+const MAX_ENV_FILE_LINE = 64 * 1024;
+/** Every build and app container gets a tmpfs at these. */
+const DEFAULT_TMPFS = ['/tmp', '/root'];
 
 const JOB = /^[0-9a-f]{12}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -36,15 +45,16 @@ const DOCKER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 export const SECCOMP_FILE = 'seccomp.json';
 
 // The flags every container gets: removed on exit, read-only root, no privilege gain, no log files
-// (a compile error quotes source lines), no capabilities, and no core dumps. WSL pipes a crashing process's memory
-// to %TEMP%\wsl-crashes on the host and the kernel ignores a core limit of 0 for a pipe; a limit of exactly 1 makes
-// it drop the dump (M5-B2 e2e). Without CAP_SYS_RESOURCE nothing in the container can raise it again, and the seccomp
-// profile keeps anything from lowering it to 0 (seccomp plan Task 3). Docker refuses to start a container whose
-// profile file it cannot open, so a missing profile never means an unfiltered container.
+// (a compile error quotes source lines), no health check of the image's (Docker keeps what it prints in the
+// container's state, whatever the log driver is), no capabilities, and no core dumps. WSL pipes a crashing
+// process's memory to %TEMP%\wsl-crashes on the host and the kernel ignores a core limit of 0 for a pipe; a limit
+// of exactly 1 makes it drop the dump (M5-B2 e2e). Without CAP_SYS_RESOURCE nothing in the container can raise it
+// again, and the seccomp profile keeps anything from lowering it to 0 (seccomp plan Task 3). Docker refuses to start
+// a container whose profile file it cannot open, so a missing profile never means an unfiltered container.
 function common(seccompProfile: string): string[] {
   return [
     '--rm', '-i', '--read-only', '--security-opt', 'no-new-privileges', '--security-opt', `seccomp=${seccompProfile}`,
-    '--log-driver', 'none', '--cap-drop', 'ALL', '--ulimit', 'core=1',
+    '--log-driver', 'none', '--no-healthcheck', '--cap-drop', 'ALL', '--ulimit', 'core=1',
   ];
 }
 
@@ -106,12 +116,8 @@ function tmpfs(paths: string[]): string[] {
 }
 
 function guardMount(guard: GuardMount): string[] {
-  if (guard.kind === 'bind') {
-    checkHostPath(guard.source, 'guard');
-    return ['--mount', mountSpec([['type', 'bind'], ['source', guard.source], ['target', GUARD_PATH], ['readonly']])];
-  }
-  checkName(guard.source, 'guard');
-  return ['--mount', mountSpec([['type', 'volume'], ['source', guard.source], ['target', GUARD_DIR], ['readonly']])];
+  checkHostPath(guard.source, 'guard');
+  return ['--mount', mountSpec([['type', 'bind'], ['source', guard.source], ['target', GUARD_PATH], ['readonly']])];
 }
 
 /** The guard is the entrypoint under --init; the command runs as its child after `--`. */
@@ -209,6 +215,19 @@ export function helperRunArgs(p: {
   ];
 }
 
+/**
+ * The paths a build or test container has mounts of its own at, for `ensureEnvImage`: a volume its image declares
+ * at any other path would be a disk volume. The guard's folder is not among them: only the binary in it is bound.
+ */
+export function buildMountPaths(p: { caches: readonly { path: string }[]; writable: readonly string[] }): string[] {
+  return [HELPER_PATHS.work, ...DEFAULT_TMPFS, ...p.writable, ...p.caches.map((c) => c.path)];
+}
+
+/** The same for an app container. */
+export function appMountPaths(p: { writable: readonly string[]; dataVolumes: readonly { target: string }[] }): string[] {
+  return [HELPER_PATHS.app, ...DEFAULT_TMPFS, ...p.writable, ...p.dataVolumes.map((v) => v.target)];
+}
+
 export function buildRunArgs(p: {
   ids: JobIds;
   image: string;
@@ -253,7 +272,7 @@ export function buildRunArgs(p: {
     ...labels(p.ids, 'build'),
     '--mount',
     mountSpec([['type', 'volume'], ['source', p.volume], ['target', HELPER_PATHS.work]]),
-    ...tmpfs(['/tmp', '/root', ...p.writable]),
+    ...tmpfs([...DEFAULT_TMPFS, ...p.writable]),
     ...caches,
     ...guardMount(p.guard),
     '--workdir',
@@ -262,12 +281,43 @@ export function buildRunArgs(p: {
   ];
 }
 
+const isEnv = (env: Record<string, string>) => Object.entries(env).every(([k, v]) => isEnvKey(k) && isEnvValue(v));
+
+/**
+ * Whether docker reads `line` back unchanged (docker/cli pkg/kvfile): it cuts at every \n, drops a \r before
+ * it, and takes the rest as it is, with no quotes or escapes. It also trims white space before a key, skips a
+ * line that starts with # and refuses a key with a space in it, but isEnvKey lets no such key come this far.
+ */
+function fitsEnvFile(line: string): boolean {
+  return !line.includes('\n') && !line.endsWith('\r') && Buffer.byteLength(line, 'utf8') < MAX_ENV_FILE_LINE;
+}
+
+/**
+ * How each variable of the app reaches docker. Of one key, -e wins over --env-file, and that over the
+ * bundle's run.env. On Linux and macOS any account of the machine can read the arguments of the docker
+ * client for as long as the app runs, so the values of the bundle and of --env-file go to `envFile`, the text
+ * of a docker env file. `env` is what `--env` carries: the values of -e, which are on sbuild's own command
+ * line too, and any that docker could not read back from a file. On Windows that is every value.
+ */
+export function appEnv(
+  p: { bundle: Record<string, string>; files: Record<string, string>; flags: Record<string, string> },
+  platform: NodeJS.Platform,
+): { env: Record<string, string>; envFile?: string } {
+  if (![p.bundle, p.files, p.flags].every(isEnv)) throw invalid('env');
+  const given = Object.entries({ ...p.bundle, ...p.files, ...p.flags });
+  const inFile = given.filter(([key, value]) => platform !== 'win32' && !Object.hasOwn(p.flags, key) && fitsEnvFile(`${key}=${value}`));
+  const env = Object.fromEntries(given.filter((entry) => !inFile.includes(entry)));
+  return inFile.length === 0 ? { env } : { env, envFile: inFile.map(([key, value]) => `${key}=${value}\n`).join('') };
+}
+
 export function appRunArgs(p: {
   ids: JobIds;
   image: string;
   volume: string;
   ports: { host: number; container: number; bind: string }[];
   env: Record<string, string>;
+  /** Whether the docker client also gets an env file (`appEnv`). */
+  envFile?: boolean;
   writable: string[];
   networks: string[];
   dataVolumes: { source: string; target: string }[];
@@ -283,8 +333,7 @@ export function appRunArgs(p: {
   for (const port of p.ports) {
     if (!isPort(port.host) || !isPort(port.container) || isIP(port.bind) === 0) throw invalid('port');
   }
-  const env = Object.entries(p.env);
-  if (!env.every(([k, v]) => isEnvKey(k) && isEnvValue(v))) throw invalid('env');
+  if (!isEnv(p.env)) throw invalid('env');
   for (const network of p.networks) {
     checkName(network, 'network');
     // host would share the machine's network and bypass the 127.0.0.1 ports; none has no network at all.
@@ -302,10 +351,11 @@ export function appRunArgs(p: {
     ...labels(p.ids, 'run'),
     '--mount',
     mountSpec([['type', 'volume'], ['source', p.volume], ['target', HELPER_PATHS.app], ['readonly']]),
-    ...tmpfs(['/tmp', '/root', ...p.writable]),
+    ...tmpfs([...DEFAULT_TMPFS, ...p.writable]),
     ...p.dataVolumes.flatMap((v) => ['--mount', mountSpec([['type', 'volume'], ['source', v.source], ['target', v.target]])]),
     ...p.ports.flatMap((x) => ['--publish', `${isIP(x.bind) === 6 ? `[${x.bind}]` : x.bind}:${x.host}:${x.container}`]),
-    ...env.flatMap(([k, v]) => ['--env', `${k}=${v}`]),
+    ...(p.envFile === true ? ['--env-file', ENV_FILE_PATH] : []),
+    ...Object.entries(p.env).flatMap(([k, v]) => ['--env', `${k}=${v}`]),
     ...guardMount(p.guard),
     '--workdir',
     HELPER_PATHS.app,

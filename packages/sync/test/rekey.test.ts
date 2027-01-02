@@ -26,7 +26,7 @@ import {
 
 afterEach(cleanupAll);
 
-const MUTATING = new Set(['writeFile', 'rename', 'unlink', 'mkdir', 'rmdir']);
+const MUTATING = new Set(['writeFile', 'rename', 'link', 'unlink', 'mkdir', 'rmdir']);
 
 function result(overrides: Partial<RepoRekeyResult>): RepoRekeyResult {
   return {
@@ -473,11 +473,9 @@ test('a file deleted between the listing and the read counts as changed, without
   const target = join(pair.repo, await putCipher(pair.repo, keys, 'gone.txt', 'gone\n'));
   await putCipher(pair.repo, keys, 'ok.txt', 'ok\n');
   let armed = false;
+  let reads = 0;
   const readFile = (async (...args: unknown[]) => {
-    if (armed && args[0] === target) {
-      armed = false;
-      await fsp.unlink(target);
-    }
+    if (armed && args[0] === target && reads++ === 0) await fsp.unlink(target);
     return (nodeFs.readFile as (...a: unknown[]) => Promise<unknown>)(...args);
   }) as SyncFs['readFile'];
   const { engine, issues } = startEngine(pair, keys, { fs: { ...nodeFs, readFile } });
@@ -485,9 +483,8 @@ test('a file deleted between the listing and the read counts as changed, without
   await rotate(engine);
   armed = true;
 
-  const started = Date.now();
   expect(await engine.rekeyRepo()).toEqual(result({ rewritten: 1, changed: 1 }));
-  expect(Date.now() - started).toBeLessThan(1000);
+  expect(reads).toBe(1);
   expect(existsSync(target)).toBe(false);
   expect(issues).toEqual([]);
 });
@@ -600,3 +597,35 @@ test.each(['readdir', 'readFile'] as const)(
     expect(engine.stats().repoWrites).toBe(0);
   },
 );
+
+// ---- A flush cuts a long job short (session-end design 5.2) ---------------------------------
+
+test('a running rekey ends at the next file, a queued one never starts, and one asked for after the cut runs', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  for (let i = 0; i < 10; i++) await putCipher(pair.repo, keys, `f${i}.txt`, `${i}\n`);
+  const gated = gatedFs();
+  const { engine, issues } = startEngine(pair, keys, { fs: gated.fs });
+  await engine.initialLoad();
+  await rotate(engine);
+  await putPlain(pair.ws, 'f9.txt', 'edited\n');
+  const gate = gated.arm('readFile', (p) => p.startsWith(pair.repo));
+  const caught = (err: unknown) => err;
+  const running = engine.rekeyRepo().catch(caught);
+  const queued = engine.rekeyRepo().catch(caught);
+  await gate.held;
+
+  const flush = engine.flushWorkspace({ timeoutMs: 20_000 });
+  const asked = engine.rekeyRepo();
+  gate.release();
+
+  expect(await running).toBeInstanceOf(LongJobInterruptedError);
+  expect(await queued).toBeInstanceOf(LongJobInterruptedError);
+  expect(await flush).toEqual({ files: [], deleted: [], complete: true });
+  const { rewritten, current } = await asked;
+  // The cut left most of the files for it: at most the one in hand, and the flush's, had the new version already.
+  expect(rewritten).toBeGreaterThanOrEqual(8);
+  expect(rewritten + current).toBe(10);
+  expect(await decryptAt(pair.repo, keys, 'f9.txt')).toEqual({ text: 'edited\n', version: 2 });
+  expect(issues).toEqual([]);
+});

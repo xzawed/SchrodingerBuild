@@ -9,6 +9,7 @@ export default defineConfig({
       { find: /^@sbuild\/crypto$/, replacement: fileURLToPath(new URL('../crypto/src/index.ts', import.meta.url)) },
       { find: /^@sbuild\/edit-client$/, replacement: fileURLToPath(new URL('../edit-client/src/index.ts', import.meta.url)) },
       { find: /^@sbuild\/ext-protocol$/, replacement: fileURLToPath(new URL('../ext-protocol/src/index.ts', import.meta.url)) },
+      { find: /^@sbuild\/host-tools$/, replacement: fileURLToPath(new URL('../host-tools/src/index.ts', import.meta.url)) },
       { find: /^@sbuild\/sync$/, replacement: fileURLToPath(new URL('../sync/src/index.ts', import.meta.url)) },
       { find: /^@sbuild\/targets$/, replacement: fileURLToPath(new URL('../targets/src/index.ts', import.meta.url)) },
       { find: /^@sbuild\/targets\/glob$/, replacement: fileURLToPath(new URL('../targets/src/glob.ts', import.meta.url)) },
@@ -17,5 +18,7 @@ export default defineConfig({
   },
   test: {
     include: ['test/**/*.test.ts'],
+    // Several files run real git and start processes, slower on Windows.
+    testTimeout: 30_000,
   },
 });

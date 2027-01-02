@@ -226,7 +226,7 @@ test('refs carry a kind that matches the ref name', () => {
 });
 
 test('failures carry a known reason, and unavailable carries why', () => {
-  for (const reason of ['no-session', 'bad-args', 'unknown-commit', 'busy', 'failed']) {
+  for (const reason of ['no-session', 'not-ready', 'bad-args', 'unknown-commit', 'busy', 'failed']) {
     for (const parse of [parseRefsResult, parseLogResult, parseChangesResult, parseCompareResult]) {
       expect(parse({ ok: false, reason, extra: 1 })).toEqual({ ok: false, reason });
     }

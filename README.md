@@ -101,14 +101,15 @@ sequenceDiagram
     UI->>WS: Ping
   end
   Dev->>UI: End editing
-  UI->>WS: Save, write drafts, WS.stop zeroes the keys
+  UI->>WS: Write what is left (the session stays open)
+  UI->>WS: Save, WS.stop (last sync, drafts, keys zeroed)
   UI->>UI: Remove the container and check the clone
   UI->>UI: Reopen the clone only if the check is clean
 ```
 
-The login token is used only to issue the edit session and is then discarded. A session also ends on expiry, revocation, a lost connection to the server, or a vanished container. Unsaved editors are kept as encrypted drafts and come back at the next start, except when the container vanished or sync stopped. A forced quit or a power loss leaves no draft; the 1-second autosave is what remains. If the editor crashes, the watchdog inside the container ends the container about 290 seconds later. The exact rules and timings are in [docs/extension.md](docs/extension.md#세션이-끝나는-경우와-안내-문구).
+The login token is used only to issue the edit session and is then discarded. A session also ends on expiry, revocation, a lost connection to the server, or a vanished container. Unsaved editors, and saved files that did not reach the clone in time, are kept as encrypted drafts and come back at the next start, except when the container vanished or the workspace extension no longer answers. Do not count on a draft after a forced quit, and a power loss leaves none; the 1-second autosave is what remains. If the editor crashes, the watchdog inside the container ends the container about 290 seconds later. The exact rules and timings are in [docs/extension.md](docs/extension.md#세션이-끝나는-경우와-안내-문구).
 
-Commit and push from the local window or a host terminal as usual. Git stores file contents and names as ciphertext; commit messages stay as you write them.
+Commit from the container window's Source Control view, or from the local window or a host terminal. Push from the local window or a host terminal. A commit made in the container window is carried out by the host's Git. It runs no repository hooks, and it is refused while commit signing is on, so make commits that need hooks or a signature on the host. Git stores file contents and names as ciphertext; commit messages stay as you write them.
 
 ### Sealed build and run
 
@@ -145,7 +146,7 @@ sequenceDiagram
   CLI->>CLI: When the app stops, delete the volume and log out
 ```
 
-A run token returns **artifact keys only**. An artifact key opens sealed `.sbx` files and nothing else, so permission to run software is not permission to read its source. Targets live in `schrodinger.yml`; [examples/](examples/README.md) has one project with Rust, Go, Python, Node.js, C/C++, Java and C# targets.
+A run token returns **artifact keys only**. An artifact key opens and seals `.sbx` files and nothing else, so permission to run software is not permission to read its source. Because it can also seal, let only the people who build write to the place `.sbx` files are kept ([deploy-run.md](docs/operations/deploy-run.md), in Korean). Targets live in `schrodinger.yml`; [examples/](examples/README.md) has one project with Rust, Go, Python, Node.js, C/C++, Java and C# targets.
 
 ### Keys
 
@@ -208,11 +209,12 @@ Each file name is encrypted segment by segment with the project name key (AES-25
 
 | 🛡️ Protects against | ⚠️ Does not protect against |
 |---|---|
-| A leaked repository, backup or clone in the hands of someone without a key | Someone with administrator rights on the developer PC reading editor or container memory, or the Docker VM's swap |
+| A leaked repository, backup or clone in the hands of someone without a key | Anyone who can run programs as the developer, use Docker, or act as administrator on the developer PC while code is decrypted there. The Docker VM's swap |
 | Modified, swapped or moved encrypted files (authenticated encryption bound to the path) | An authorized developer copying plaintext off the screen |
-| A former member's old keys against code saved after they lost access | Keys a member took while they had access: the history those keys cover, until an admin destroys those key versions |
+| A former member's old keys against code saved after they lost access | Keys a member took while they had access: they still open the history they cover, even after an admin destroys those key versions on the server. Names are the exception: the name key does not rotate, so a former member who still gets new commits can read the names of new or renamed files and folders, not their contents ([offboarding.md](docs/operations/offboarding.md)) |
 | A leaked run credential opening source code (run tokens get artifact keys only) | Reverse engineering of build output. For interpreted languages such as Python, the sealed artifact contains the source it ships |
-| A lost laptop: decrypting needs the key server and a valid edit session, which an admin can revoke | Build commands, dependencies and dev-container code: they see plaintext. Use trusted images and dependencies |
+| A lost laptop: decrypting needs the key server and a valid edit session, which an admin can revoke | Build commands, dependencies and dev-container code: they see plaintext, and dev-container code can change the editor server and extensions that later sessions on that PC load ([SECURITY.md](SECURITY.md#known-limitations)). Use trusted images and dependencies |
+| | A return to an older version of a file, a deleted file, or a file sealed with an old key that someone kept: none of these is detected. Control who can write to the repository ([SECURITY.md](SECURITY.md#known-limitations)) |
 | | Cursor AI chat and indexing, and the editor's own records such as file names and search history (accepted, listed in [plaintext-locations.md](docs/operations/plaintext-locations.md)) |
 | | Plaintext committed before adoption. Start protected projects in a fresh repository |
 | | The metadata in the table above: name lengths, folder shape, sizes, the clear header, Git metadata |
@@ -265,7 +267,7 @@ flowchart LR
 |---|---|
 | Edit a protected repository in Cursor or VS Code | [Editor extension guide](docs/extension.md) |
 | Build and run sealed artifacts | [CLI guide](docs/cli.md) and [examples/](examples/README.md) |
-| Run the key server for your team | [Self-hosted deployment](#self-hosted-deployment), [`.env.example`](.env.example), [operator guides](docs/operations/) |
+| Run the key server for your team | [Self-hosted deployment](#self-hosted-deployment), [server guide: deployment, backup, restore](docs/operations/deploy-server.md), [`.env.example`](.env.example), [operator guides](docs/operations/) |
 | Work on SchrodingerBuild itself | [Build and test](#build-and-test), [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) |
 
 ### Requirements
@@ -274,10 +276,10 @@ flowchart LR
 |---|---|---|
 | Node.js | 22.12 or later | Everything |
 | pnpm | 10.32.1 (`corepack enable` picks the pinned version) | Building from source |
-| Docker | Docker Desktop on Windows and macOS | Dev containers, builds, server tests |
+| Docker | Windows: Docker Desktop with the WSL2 backend. Linux: Docker Engine (rootful), measured for the `sbuild` CLI but not for editing. macOS and arm64: not measured | Dev containers, builds, server tests |
 | Editor | Cursor (measured on 3.27–3.31) or VS Code 1.144 or later; the extensions install on VS Code 1.128 or later and refuse to start editing below 1.144 | Editing |
 | Container extension | Cursor: `anysphere.remote-containers`; VS Code: `ms-vscode-remote.remote-containers` | Editing |
-| Go | 1.24 or later | Only to build the CLI's guard binary |
+| Go | 1.27 or later | Only to build the CLI's guard binary |
 
 ### Install the editor extension and the CLI
 
@@ -293,13 +295,22 @@ pnpm --filter @sbuild/cli run pack:cli
 npm install -g packages/cli/dist/sbuild-cli-<version>.tgz
 ```
 
-Publishing a GitHub release uploads the same two files, `sbuild-ui.vsix` and `sbuild-cli-<version>.tgz`, to it. Once a release exists, you can download them and run the two install commands on the downloaded files instead.
+Publishing a GitHub release uploads the same two files, `sbuild-ui.vsix` and `sbuild-cli-<version>.tgz`, to it. You can download them from the [Releases page](https://github.com/xzawed/SchrodingerBuild/releases) (v0.2.14 and later) and run the two install commands on the downloaded files instead.
+
+To check a download, use the [GitHub CLI](https://cli.github.com/) (2.68 or later, signed in). `<tag>` is the tag of the release:
+
+```sh
+gh attestation verify sbuild-ui.vsix --repo xzawed/SchrodingerBuild --signer-workflow xzawed/SchrodingerBuild/.github/workflows/release-vsix.yml --source-ref refs/tags/<tag>
+gh attestation verify sbuild-cli-<version>.tgz --repo xzawed/SchrodingerBuild --signer-workflow xzawed/SchrodingerBuild/.github/workflows/release-cli.yml --source-ref refs/tags/<tag>
+```
+
+When it succeeds, this repository's release workflow built exactly this file from the commit of that tag. It does not show that the source or its dependencies are free of defects, or that nobody has put a harmful change into the repository itself. Releases up to v0.2.11 have no such attestation, so the command fails for them.
 
 Then, in a clone of a protected repository:
 
-1. Run **`SchrodingerBuild: 편집 시작`** (start editing) from the command palette. The first time, it asks for the server URL. For a new, empty repository, run **`SchrodingerBuild: 보호된 프로젝트에 연결`** (connect to a protected project) first to record the server URL and project ID.
+1. Run **`SchrodingerBuild: 편집 시작`** (start editing) from the command palette. The first time, it asks for the server URL. For a new, empty repository, run **`SchrodingerBuild: 보호된 프로젝트에 연결`** (connect to a protected project) first to record the server URL and project ID. Cursor ships with workspace trust turned off, so tasks and settings stored in a folder can take effect when you open it, without a question. The extension offers to turn trust on; you do not need to trust a protected clone to edit it, but in an untrusted clone the local window's Source Control is off ([editor extension guide](docs/extension.md), in Korean).
 2. Sign in with your password and one-time code. The window reopens inside the dev container.
-3. Edit, run, test and debug as usual. Commit and push from the local window or a host terminal.
+3. Edit, run, test and debug as usual. Commit from the container window or on the host, and push from a host terminal; in a clone you trust, the local window's Source Control can push too.
 4. Build with `sbuild build <target>` and run the result with `sbuild run <file>.sbx`. Run a target's tests with `sbuild test <target>`; the reports it picks land in `<UTC>-<8 hex>.reports` in the output folder ([docs/cli.md](docs/cli.md)).
 5. To keep a sealed file running on a server without anyone signing in, an admin creates a deploy credential for the project and the server runs `sbuild run` under systemd ([docs/operations/deploy-run.md](docs/operations/deploy-run.md), in Korean). Unattended runs are supported on Linux only.
 
@@ -336,10 +347,10 @@ The server does not read `.env` by itself; pass it with Node's `--env-file`.
 4. In another terminal, create the first administrator:
 
    ```sh
-   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email=admin@example.com --password="<at least 12 characters>"
+   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email=admin@example.com
    ```
 
-   Join each value to its option with `=`. A password that starts with `-` is accepted only in this form.
+   It asks for the password (at least 12 characters) twice and does not show it. In a script, pipe the password in and add `--password-stdin`; it is never taken as an argument. It then prints an `otpauth://` address once: add it to an authenticator app.
 
 5. Check the server: `curl http://localhost:8080/healthz` returns `{"ok":true}`.
 
@@ -355,12 +366,16 @@ flowchart LR
   Srv --> PG[("PostgreSQL 17<br/>volume pgdata")]
 ```
 
-`docker-compose.yml` runs PostgreSQL and the server, publishes the server on the loopback interface only, and supplies the root key as a Docker secret. Put a TLS reverse proxy in front and turn on the HTTPS-only settings in `.env.example`.
+`docker-compose.yml` runs PostgreSQL and the server, publishes the server on the loopback interface only, and supplies the root key as a Docker secret. Put a TLS reverse proxy in front and turn on the HTTPS-only settings in `.env.example`. The server has no restart policy at first, so that a wrong setting does not make it start over and over. Once it has started properly, turn on the `restart: unless-stopped` line in `docker-compose.yml` and run `docker compose up -d` again, because a running container keeps its old policy; otherwise it stays down after a crash or a reboot.
 
 > [!WARNING]
-> Back up the root key and the database, **separately** and securely. The database holds the keys only in wrapped form, and only the root key unwraps them: losing either one without a backup makes the encrypted code unrecoverable.
+> Back up the root key and the database, **separately** and securely. The database holds the keys only in wrapped form, and only the root key unwraps them: losing either one without a backup makes the encrypted code unrecoverable. Every key rotation makes a new key, so one backup at the start is not enough: back up daily, and right after you create a project or rotate its keys.
 
-Operator procedures (account recovery, offboarding, running sealed files on a server, offline mirror) are in [docs/operations/](docs/operations/).
+Keep two administrators. One can restore the other through the admin API; with only one, getting back in after a lost password or OTP device takes a command in the server's shell ([account-recovery.md](docs/operations/account-recovery.md)).
+
+The steps from the first start to the reverse proxy, backup, restore, upgrades and going back a version are in [docs/operations/deploy-server.md](docs/operations/deploy-server.md) (in Korean). A restore also brings back access that was revoked after the backup; that guide says how to revoke it again.
+
+The other operator procedures (account recovery, offboarding, running sealed files on a server, refreshing the server's images, offline mirror) are in [docs/operations/](docs/operations/).
 
 ## Repository layout
 
@@ -377,6 +392,8 @@ flowchart TB
   ec --> ui
   proto --> targets["@sbuild/targets"]
   targets --> ui
+  tools["@sbuild/host-tools"] --> ui
+  tools --> cli
   targets --> cli["@sbuild/cli<br/>with Go guard"]
   ec --> cli
   ws -. "packaged inside the VSIX" .-> ui
@@ -394,6 +411,7 @@ packages/
   ext-ui/         sbuild-ui              host extension: login, container, window
   ext-workspace/  sbuild-workspace       container extension: sync; packaged inside sbuild-ui
   targets/        @sbuild/targets        schrodinger.yml targets: parser, rules, globs, env image tags (CLI, sbuild-ui)
+  host-tools/     @sbuild/host-tools     finds git and docker on the user's PC, turns git filters off, ends a docker client with what it started (CLI, sbuild-ui)
   cli/            @sbuild/cli            sbuild: sealed build and run; guard/ holds the Go guard
 images/                                  dev images (Go, Python, Rust, Node.js, C/C++, Java, C#) and the watchdog
 examples/                                one project with Rust, Go, Python, Node.js, C/C++, Java, C# build targets
@@ -414,7 +432,7 @@ spikes/                                  discarded prototypes, not built or test
 | How do I build and run with `sbuild`? | [docs/cli.md](docs/cli.md), [examples/README.md](examples/README.md) |
 | What does the server expose? Which error codes and limits apply? | [docs/server.md](docs/server.md) |
 | What exactly is the file format, and how are names encrypted? | [docs/crypto.md](docs/crypto.md) |
-| How do I operate the server? Where may plaintext remain on a PC? | [docs/operations/](docs/operations/), [plaintext-locations.md](docs/operations/plaintext-locations.md) |
+| How do I operate the server? Where may plaintext remain on a PC? | [deploy-server.md](docs/operations/deploy-server.md), [docs/operations/](docs/operations/), [plaintext-locations.md](docs/operations/plaintext-locations.md) |
 | Why is it designed this way? | [Overall design](docs/superpowers/specs/2026-10-26-schrodinger-build-design.md), [editor design (M2)](docs/superpowers/specs/2026-10-28-m2-editor-core-design.md), [sealed build and run (M3-A)](docs/superpowers/specs/2026-11-27-m3a-sealed-build-run-design.md), [dev loop (M3-B)](docs/superpowers/specs/2026-11-28-m3b-dev-loop-design.md), [Git diff and merge (M4)](docs/superpowers/specs/2026-11-29-m4-git-diff-merge-design.md), [Git history (M9)](docs/superpowers/specs/2026-12-16-m9-history-compare-design.md) |
 | How was it verified? | End-to-end measurement reports in [docs/superpowers/reports/](docs/superpowers/reports/) |
 | Which settings exist? | [`.env.example`](.env.example) |

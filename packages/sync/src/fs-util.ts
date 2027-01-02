@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import * as fsp from 'node:fs/promises';
 import { basename, dirname, join, relative, sep } from 'node:path';
-import { HEADER_LENGTH, TAG_LENGTH, parseHeader } from '@sbuild/crypto';
+import { DecryptionError, HEADER_LENGTH, TAG_LENGTH, parseHeader } from '@sbuild/crypto';
 
 type FsPromises = typeof fsp;
 
@@ -10,6 +10,7 @@ export interface SyncFs {
   readFile: FsPromises['readFile'];
   writeFile: FsPromises['writeFile'];
   rename: FsPromises['rename'];
+  link: FsPromises['link'];
   unlink: FsPromises['unlink'];
   mkdir: FsPromises['mkdir'];
   rmdir: FsPromises['rmdir'];
@@ -22,6 +23,7 @@ export const nodeFs: SyncFs = {
   readFile: fsp.readFile,
   writeFile: fsp.writeFile,
   rename: fsp.rename,
+  link: fsp.link,
   unlink: fsp.unlink,
   mkdir: fsp.mkdir,
   rmdir: fsp.rmdir,
@@ -59,13 +61,54 @@ export function isRetryable(err: unknown): boolean {
   return RETRYABLE_CODES.has(errorCode(err) ?? '');
 }
 
-export async function atomicWrite(fs: SyncFs, absPath: string, data: Buffer): Promise<void> {
+/** What is asked of a path once the data for it is in the temporary file, right before it takes the final name. */
+export interface Placing {
+  /** False: the data is not wanted there any more. */
+  ready?: () => Promise<boolean>;
+  /** Only where nothing is. Unlike a look before a rename, this leaves no moment in which a new file is replaced. */
+  fresh?: true;
+}
+
+/**
+ * `flush`: the data reaches the disk before the rename, so a power loss does not leave an empty or partly written
+ * file under the final name. For the records on the host's disk (drafts, vault); the workspace is a tmpfs. It is
+ * `writeFile`'s own option because the engine's guard covers `writeFile` and not `open`.
+ *
+ * False when `placing` kept the data from the final name, where nothing was touched. Without it the answer is always true.
+ */
+export async function atomicWrite(
+  fs: SyncFs,
+  absPath: string,
+  data: Buffer,
+  opts: { flush?: boolean } & Placing = {},
+): Promise<boolean> {
   const tmp = join(dirname(absPath), `${TEMP_PREFIX}${randomBytes(8).toString('hex')}`);
   try {
-    await fs.writeFile(tmp, data, { flag: 'wx' });
+    await fs.writeFile(tmp, data, { flag: 'wx', flush: opts.flush ?? false });
+    if (opts.ready !== undefined && !(await opts.ready())) {
+      await fs.unlink(tmp).catch(() => undefined);
+      return false;
+    }
+    if (opts.fresh === true) {
+      const placed = await linkFresh(fs, tmp, absPath);
+      await fs.unlink(tmp).catch(() => undefined);
+      return placed;
+    }
     await fs.rename(tmp, absPath);
+    return true;
   } catch (err) {
     await fs.unlink(tmp).catch(() => undefined);
+    throw err;
+  }
+}
+
+/** Gives a file a second name. False when something has that name already; a rename would replace it. */
+async function linkFresh(fs: SyncFs, from: string, to: string): Promise<boolean> {
+  try {
+    await fs.link(from, to);
+    return true;
+  } catch (err) {
+    if (errorCode(err) === 'EEXIST') return false;
     throw err;
   }
 }
@@ -126,6 +169,18 @@ export function headNonce(head: Buffer): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+export type UnreadableCode = 'NOT_ENCRYPTED' | 'UNSUPPORTED_VERSION';
+
+/** Why a file's header does not read: only the format version is unknown, or it is not ciphertext at all. */
+export function unreadableCode(head: Buffer): UnreadableCode {
+  try {
+    parseHeader(head);
+  } catch (err) {
+    if (err instanceof DecryptionError && err.code === 'UNSUPPORTED_VERSION') return 'UNSUPPORTED_VERSION';
+  }
+  return 'NOT_ENCRYPTED';
 }
 
 /** Deletes leftover temp files outside any `.git` folder. Returns how many were removed. */

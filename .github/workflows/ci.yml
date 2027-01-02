@@ -5,6 +5,10 @@ on:
     branches: [master]
   pull_request:
 
+# A pull request from a fork runs its own code here, so the token can only read.
+permissions:
+  contents: read
+
 # A PR commit used to start both a branch push and a pull_request run.
 # Cancel only the older run of the same PR. Master pushes group by SHA, so
 # each of them runs to completion. pull_request has no base-branch filter.
@@ -31,16 +35,16 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - run: corepack enable
       - run: corepack pnpm install --frozen-lockfile
       # sbuild-guard (M3-A): Go only here, so the root build stays Go-free.
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: packages/cli/guard/go.mod
           cache: false
@@ -56,12 +60,10 @@ jobs:
       - run: node scripts/check-ws-version.mjs
       - run: node scripts/check-dev-hooks.mjs
       - run: node scripts/check-vsix-resources.mjs
-      - run: node --test scripts/lib/ws-bump.test.mjs scripts/lib/seccomp.test.mjs scripts/release-workflows.test.mjs scripts/check-cli-pack.test.mjs scripts/check-vsix-resources.test.mjs
-      - run: node --test packages/ext-ui/scripts/pinned.test.mjs
-      - run: node --test scripts/lib/languages.test.mjs images/image-checks.test.mjs
-      - run: node --test scripts/e2e/m3a.test.mjs scripts/e2e/m12.test.mjs scripts/e2e/m13.test.mjs scripts/e2e/m14.test.mjs scripts/e2e/m3b.test.mjs scripts/e2e/m3b-render.test.mjs scripts/e2e/m3b-log.test.mjs scripts/e2e/m3b/python-language-servers.test.mjs scripts/e2e/m3b/rust-analyzer-source.test.mjs scripts/e2e/m3b/csharp-source.test.mjs
+      # Every *.test.mjs file of the repository; pnpm test runs the packages' Vitest suites only.
+      - run: node scripts/run-node-tests.mjs
       - if: github.event_name == 'pull_request'
-        run: node scripts/check-ws-bump.mjs origin/${{ github.base_ref }}
+        run: node scripts/check-ws-bump.mjs "origin/$GITHUB_BASE_REF"
       - if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         run: node scripts/check-ws-bump.mjs HEAD^1
 
@@ -69,7 +71,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: docker build -f docker/server.Dockerfile -t sbuild-server:check .
 
   # sbuild build and run against the runner's real Docker (M3-A Task 9).
@@ -77,13 +79,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - run: corepack enable
       - run: corepack pnpm install --frozen-lockfile
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: packages/cli/guard/go.mod
           cache: false
@@ -99,8 +101,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - run: node scripts/test-linux.mjs
+
+  # The packages' tests on Windows: junctions, UNC paths, how programs are found and ended. Not the server's: they need
+  # PostgreSQL, which the test job has. Not a required check.
+  windows-suite:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: corepack pnpm install --frozen-lockfile
+      - run: corepack pnpm typecheck
+      # One package at a time: parallel Vitest runs can collide on the shared node_modules/.vitest-cache on Windows.
+      # Verbose, so that the log names each skipped test and why it was skipped.
+      - run: corepack pnpm --workspace-concurrency=1 --no-bail --filter "./packages/*" --filter "!@sbuild/server" test --reporter=verbose
+      # The scripts too: the measuring harness starts PowerShell helpers, whose tests run only here.
+      - run: node scripts/run-node-tests.mjs

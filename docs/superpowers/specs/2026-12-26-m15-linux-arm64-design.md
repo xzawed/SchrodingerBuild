@@ -1,7 +1,7 @@
 # M15 linux-arm64 설계: 언어 서버와 에뮬레이션 실측
 
 - 작성: 2026-12-26
-- 상태: **승인됨(2026-12-26).** 요청자가 승인했고 D1은 "넣지 않음", D2는 "러너도 한 번"으로 정했다(10장). 계획은 `docs/superpowers/plans/`에 따로 쓴다. Grok의 읽기 전용 검토(MUST 1, SHOULD 3, NIT 1과 구현자 질문 5)를 반영했다.
+- 상태: **승인됨(2026-12-26).** 요청자가 승인했고 D1은 "넣지 않음", D2는 "러너도 한 번"으로 정했다(10장). **[2026-12-27 덧붙임]** 요청자가 이 마일스톤을 2027년 1월로 미뤘다. 아직 시작하지 않았다. 계획은 `docs/superpowers/plans/`에 따로 쓴다. Grok의 읽기 전용 검토(MUST 1, SHOULD 3, NIT 1과 구현자 질문 5)를 반영했다.
 - 상위 문서: 로드맵(`2026-12-11-phase1-completion-roadmap-design.md`) 7장 W10 순서 9. M3-B 설계(`2026-11-28-m3b-dev-loop-design.md`) 5.2와 11장, M5 언어 설계(`2026-12-12-m5-languages-design.md`) 7장, seccomp 계획(`docs/superpowers/plans/2026-12-14-core-limit-seccomp.md`). 이 범위 안에서 이 문서와 다르면 이 문서가 우선한다.
 - 범위: arm64 Linux 컨테이너를 돌리는 Docker(Apple Silicon의 Docker Desktop, arm64 Linux 서버)에서의 편집기 컨테이너와 CLI. 호스트가 arm64인 Windows와 32비트 ARM은 다루지 않는다.
 
@@ -154,6 +154,7 @@ PR 7개쯤이다: 계획, 스파이크, 볼륨(5.1), 묶음(5.2), 가상 머신 
 
 - **D1 C# 포크의 arm64판을 넣을까. [요청자 결정 2026-12-26] 넣지 않는다.** VS Code에서 C#을 쓰는 arm64 사용자에게만 필요하다. Cursor는 마켓에서 받는다.
   - **넣지 않는다(권장):** 설치 파일은 99 MB에서 약 116 MB가 된다(rust-analyzer만). arm64의 VS Code C#은 지금처럼 알림이 뜨고 언어 서버 없이 편집된다. 로드맵이 정한 것도 rust-analyzer뿐이고, 지금 arm64 사용자가 없다. 생기면 `pinned-resources.json`에 항목 하나를 더하면 된다.
+  - **[2026-12-27 덧붙임]** 위와 아래의 크기는 그때의 값이다. C# 확장을 설치 파일에서 뺀 뒤(`2026-12-26-csharp-vsix-download-design.md`) `sbuild-ui.vsix`는 약 17 MB이고, rust-analyzer arm64를 더하면 약 34 MB다. C# arm64를 더해도 받는 항목이라 설치 파일은 커지지 않는다. 결정(넣지 않음)은 그대로다.
   - 넣는다: 약 194 MB가 된다. 모든 사용자가 내려받는다. .NET이 명령 에뮬레이션에서 뜨지 않으면(S1) 재지 못한 채 내게 된다.
 - **D2 GitHub의 arm64 러너를 더 쓸까. [요청자 결정 2026-12-26] E5–E9를 러너에서도 한 번 돌린다.** 가상 머신 방식은 정해 주신 대로 쓴다. 러너는 그 위에 더하는 것이다.
   - **E5–E9를 러너에서도 한 번 돌린다(권장):** 실제 arm64 기계라 L1이 줄고, 가상 머신의 느림 때문에 재지 못한 항목을 채운다. M14처럼 손으로만 돌리고 저장소에 포함된 [실행 시간](https://github.blog/changelog/2026-01-29-arm64-standard-runners-are-now-available-in-private-repositories)을 쓴다.

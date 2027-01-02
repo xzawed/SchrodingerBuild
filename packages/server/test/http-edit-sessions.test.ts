@@ -59,8 +59,8 @@ describe('HTTP edit sessions', () => {
   const heartbeat = (f: Fixture, token: string) =>
     f.t.app.inject({ method: 'POST', url: '/edit-sessions/current/heartbeat', headers: bearer(token) });
 
-  const admin = (f: Fixture, method: 'POST' | 'DELETE', url: string) =>
-    f.t.app.inject({ method, url, headers: bearer(f.adminToken) });
+  const admin = (f: Fixture, method: 'POST' | 'DELETE', url: string, payload?: object) =>
+    f.t.app.inject({ method, url, headers: bearer(f.adminToken), ...(payload && { payload }) });
 
   test('member issues an edit session with keys and no-store', async () => {
     const f = await setup();
@@ -158,6 +158,29 @@ describe('HTTP edit sessions', () => {
       { result: 'denied', detail: { reason: 'not_member' } },
       { result: 'denied', detail: { reason: 'not_member' } },
     ]);
+  });
+
+  test('issue is limited per IP by TOKEN_RATE_LIMIT_PER_MIN, and the 429 is not audited', async () => {
+    const f = await setup({ config: { tokenRateLimitPerMin: 3 } });
+    const send = (remoteAddress?: string) =>
+      f.t.app.inject({
+        method: 'POST',
+        url: `/projects/${f.projectId}/edit-sessions`,
+        remoteAddress,
+        headers: bearer(f.memberToken),
+        payload: { cloneId: randomUUID() },
+      });
+
+    for (let i = 0; i < 3; i++) expect((await send()).statusCode).toBe(201);
+    const limited = await send();
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json()).toEqual({ error: 'RATE_LIMITED' });
+    expect((await send('203.0.113.9')).statusCode).toBe(201);
+
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT result, count(*)::int AS n FROM audit_log WHERE action = 'edit_session.issue' GROUP BY result`,
+    );
+    expect(rows).toEqual([{ result: 'ok', n: 4 }]);
   });
 
   test('issue rejects a malformed body or project id', async () => {
@@ -296,8 +319,195 @@ describe('HTTP edit sessions', () => {
     });
   }
 
+  // The version the given call to validate reports is rotated out and destroyed right after it.
+  function destroyAfterCheck(f: Fixture, call: number) {
+    const sessions = f.t.deps.editSessionService;
+    const original = sessions.validate.bind(sessions);
+    let calls = 0;
+    return vi.spyOn(sessions, 'validate').mockImplementation(async (token) => {
+      const status = await original(token);
+      if (++calls === call) {
+        const keys = `/admin/projects/${f.projectId}/keys`;
+        expect((await admin(f, 'POST', `${keys}/rotate`)).statusCode).toBe(200);
+        expect((await admin(f, 'POST', `${keys}/${status.activeVersion}/destroy`, { force: true })).statusCode).toBe(204);
+      }
+      return status;
+    });
+  }
+
+  const deniedRows = async (f: Fixture) =>
+    (await f.t.deps.pool.query(`SELECT action, user_id, project_id, detail FROM audit_log WHERE result = 'denied' ORDER BY id`))
+      .rows;
+
   const keyB64 = async (f: Fixture, version: number) =>
     (await f.t.deps.keyService.getProjectKey(f.projectId, version)).key.toString('base64');
+
+  // Every key buffer the routes read from here on, to look at once the answer is out.
+  function collectKeys(f: Fixture): Buffer[] {
+    const keys = f.t.deps.keyService;
+    const read: Buffer[] = [];
+    const active = keys.getActiveProjectKey.bind(keys);
+    const byVersion = keys.getProjectKey.bind(keys);
+    const name = keys.getNameKey.bind(keys);
+    const seen = <T>(value: T, key: Buffer): T => {
+      expect(key.every((b) => b === 0)).toBe(false);
+      read.push(key);
+      return value;
+    };
+    vi.spyOn(keys, 'getActiveProjectKey').mockImplementation(async (id) => {
+      const key = await active(id);
+      return seen(key, key.key);
+    });
+    vi.spyOn(keys, 'getProjectKey').mockImplementation(async (id, version) => {
+      const key = await byVersion(id, version);
+      return seen(key, key.key);
+    });
+    vi.spyOn(keys, 'getNameKey').mockImplementation(async (id) => {
+      const key = await name(id);
+      return seen(key, key);
+    });
+    return read;
+  }
+
+  const allZero = (keys: Buffer[]): boolean[] => keys.map((key) => key.every((b) => b === 0));
+
+  // Runs `change` once, after the next key read and before the route goes on with it.
+  function afterNextRead(f: Fixture, method: 'getActiveProjectKey' | 'getProjectKey', change: () => Promise<void>): void {
+    const keys = f.t.deps.keyService;
+    if (method === 'getActiveProjectKey') {
+      const read = keys.getActiveProjectKey.bind(keys);
+      vi.spyOn(keys, method).mockImplementationOnce(async (id) => {
+        const key = await read(id);
+        await change();
+        return key;
+      });
+    } else {
+      const read = keys.getProjectKey.bind(keys);
+      vi.spyOn(keys, method).mockImplementationOnce(async (id, version) => {
+        const key = await read(id, version);
+        await change();
+        return key;
+      });
+    }
+  }
+
+  const losesAccess = [
+    {
+      change: 'a member removal',
+      reason: 'not_member',
+      apply: async (f: Fixture) => {
+        const res = await admin(f, 'DELETE', `/admin/projects/${f.projectId}/members/${f.member.id}`);
+        expect(res.statusCode).toBe(200);
+      },
+    },
+    {
+      change: 'a disable',
+      reason: 'user_disabled',
+      apply: async (f: Fixture) => {
+        expect((await admin(f, 'POST', `/admin/users/${f.member.id}/disable`)).statusCode).toBe(200);
+      },
+    },
+  ];
+
+  test.each(losesAccess)('$change during the key read of an issue: no key and no session', async ({ reason, apply }) => {
+    const f = await setup();
+    const read = collectKeys(f);
+    afterNextRead(f, 'getActiveProjectKey', () => apply(f));
+
+    const res = await issueRaw(f, f.memberToken);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({ error: 'FORBIDDEN' });
+    // The data key and the name key.
+    expect(allZero(read)).toEqual([true, true]);
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT action, result, detail FROM audit_log WHERE action IN ('edit_session.issue', 'key.fetch') ORDER BY id`,
+    );
+    expect(rows).toEqual([{ action: 'edit_session.issue', result: 'denied', detail: { reason } }]);
+    const { rows: live } = await f.t.deps.pool.query(
+      'SELECT count(*)::int AS n FROM edit_sessions WHERE revoked_at IS NULL',
+    );
+    expect(live[0].n).toBe(0);
+  });
+
+  test.each(
+    losesAccess.flatMap((loss) => [
+      { ...loss, url: '/edit-sessions/current/keys', route: '/edit-sessions/current/keys', reads: 2 },
+      { ...loss, url: '/edit-sessions/current/keys/1', route: '/edit-sessions/current/keys/:version', reads: 1 },
+    ]),
+  )('$change during the key read of GET $route: no key', async ({ reason, apply, url, route, reads }) => {
+    const f = await setup();
+    const s = await issue(f);
+    const read = collectKeys(f);
+    afterNextRead(f, url.endsWith('/1') ? 'getProjectKey' : 'getActiveProjectKey', () => apply(f));
+
+    const res = await f.t.app.inject({ method: 'GET', url, headers: bearer(s.token) });
+
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: `EDIT_SESSION_${reason.toUpperCase()}` });
+    expect(allZero(read)).toEqual(Array(reads).fill(true));
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT action, result, detail FROM audit_log
+        WHERE action = 'edit_session.auth' OR (action = 'key.fetch' AND id > (
+          SELECT max(id) FROM audit_log WHERE action = 'edit_session.issue')) ORDER BY id`,
+    );
+    // The first key.fetch belongs to the issue above.
+    expect(rows).toEqual([
+      { action: 'key.fetch', result: 'ok', detail: { version: 1, nameKey: true, via: 'edit_session' } },
+      { action: 'edit_session.auth', result: 'denied', detail: { reason, route } },
+    ]);
+  });
+
+  // A removal or a disable ends the sessions itself. Here only the route can end the one it has just made.
+  test('an issue that fails during the key read leaves no session', async () => {
+    const f = await setup();
+    const read = collectKeys(f);
+    f.t.deps.keyService.getNameKey = async () => {
+      throw new Error('boom');
+    };
+
+    const res = await issueRaw(f, f.memberToken);
+
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({ error: 'INTERNAL' });
+    expect(allZero(read)).toEqual([true]);
+    const { rows } = await f.t.deps.pool.query('SELECT revoked_at IS NOT NULL AS ended FROM edit_sessions');
+    expect(rows).toEqual([{ ended: true }]);
+  });
+
+  test('issue zeroes the keys it read once they are in the answer, a replaced one too', async () => {
+    const f = await setup();
+    const read = collectKeys(f);
+    const first = await issue(f);
+    expect(allZero(read)).toEqual([true, true]);
+
+    rotateAfterFirstRead(f);
+    const second = await issue(f);
+    expect(second.dek.version).toBe(2);
+    // The replaced version 1, the name key, version 2.
+    expect(allZero(read.slice(2))).toEqual([true, true, true]);
+    expect([first.dek.key, second.dek.key]).toEqual([await keyB64(f, 1), await keyB64(f, 2)]);
+  });
+
+  test('GET keys zeroes the keys it read once they are in the answer, a replaced one too', async () => {
+    const f = await setup();
+    const s = await issue(f);
+    const read = collectKeys(f);
+    const get = (url: string) => f.t.app.inject({ method: 'GET', url, headers: bearer(s.token) });
+
+    const current = await get('/edit-sessions/current/keys');
+    expect(current.json()).toEqual({ dek: s.dek, nameKey: s.nameKey });
+    expect(allZero(read)).toEqual([true, true]);
+
+    rotateAfterFirstRead(f);
+    const rotated = await get('/edit-sessions/current/keys');
+    expect(rotated.json().dek.version).toBe(2);
+    expect(allZero(read.slice(2))).toEqual([true, true, true]);
+
+    const one = await get('/edit-sessions/current/keys/1');
+    expect(one.json()).toEqual({ version: 1, key: s.dek.key, status: 'readonly' });
+    expect(allZero(read.slice(5))).toEqual([true]);
+  });
 
   test('issue returns the DEK rotated in while it was being issued', async () => {
     const f = await setup();
@@ -336,19 +546,54 @@ describe('HTTP edit sessions', () => {
     expect(res.json().dek).toEqual({ version: 2, key: await keyB64(f, 2) });
   });
 
+  test('issue records the refusal when the DEK is destroyed while it is being issued', async () => {
+    const f = await setup();
+    rotateAfterFirstRead(f);
+    destroyAfterCheck(f, 1);
+    const res = await issueRaw(f, f.memberToken);
+    expect(res.statusCode).toBe(410);
+    expect(res.json()).toEqual({ error: 'KEY_DESTROYED' });
+    expect(await deniedRows(f)).toEqual([
+      { action: 'edit_session.issue', user_id: f.member.id, project_id: f.projectId, detail: { reason: 'key_destroyed' } },
+    ]);
+  });
+
+  test('GET keys records the refusal when the DEK is destroyed while it is being read', async () => {
+    const f = await setup();
+    const s = await issue(f);
+    rotateAfterFirstRead(f);
+    // Call 1 is the requireEditSession preHandler; call 2 is the check after the key read.
+    destroyAfterCheck(f, 2);
+    const res = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys', headers: bearer(s.token) });
+    expect(res.statusCode).toBe(410);
+    expect(res.json()).toEqual({ error: 'KEY_DESTROYED' });
+    expect(await deniedRows(f)).toEqual([
+      {
+        action: 'key.fetch',
+        user_id: f.member.id,
+        project_id: f.projectId,
+        detail: { version: 2, reason: 'destroyed', via: 'edit_session' },
+      },
+    ]);
+  });
+
   test('GET keys by version gives 404 for unknown and 410 for destroyed versions', async () => {
     const f = await setup();
     const s = await issue(f);
     expect((await admin(f, 'POST', `/admin/projects/${f.projectId}/keys/rotate`)).statusCode).toBe(200);
-    expect((await admin(f, 'POST', `/admin/projects/${f.projectId}/keys/1/destroy`)).statusCode).toBe(204);
+    const destroy = await admin(f, 'POST', `/admin/projects/${f.projectId}/keys/1/destroy`, { force: true });
+    expect(destroy.statusCode).toBe(204);
     const destroyed = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/1', headers: bearer(s.token) });
     expect(destroyed.statusCode).toBe(410);
     expect(destroyed.json()).toEqual({ error: 'KEY_DESTROYED' });
     const missing = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/99', headers: bearer(s.token) });
     expect(missing.statusCode).toBe(404);
     expect(missing.json()).toEqual({ error: 'NOT_FOUND' });
-    const bad = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/0', headers: bearer(s.token) });
-    expect(bad.statusCode).toBe(400);
+    for (const version of ['0', '-1', '1.5', 'abc', '99999999999', '2147483648']) {
+      const bad = await f.t.app.inject({ method: 'GET', url: `/edit-sessions/current/keys/${version}`, headers: bearer(s.token) });
+      expect(bad.statusCode, version).toBe(400);
+      expect(bad.json().error).toBe('BAD_REQUEST');
+    }
     const { rows } = await f.t.deps.pool.query(
       `SELECT result, detail FROM audit_log WHERE action = 'key.fetch' AND result = 'denied' ORDER BY id`,
     );

@@ -40,7 +40,7 @@ pnpm test
 - To test one package: `pnpm --filter @sbuild/crypto test` or `pnpm --filter @sbuild/server test`.
 - To run the server locally, see [Getting started](README.md#getting-started) in the README.
 - Optional: Go, to build the guard (`packages/cli/guard`) when you package the CLI. The guard's tests run on Linux only: CI runs them, and locally you run `go test ./...` in a `golang` container. End-to-end measurements also need Cursor and VS Code; see "준비" in [`scripts/e2e/README.md`](scripts/e2e/README.md).
-- AI agents read `AGENTS.md`. Claude Code also reads `CLAUDE.md`, which holds its review and merge workflow, so the same workflow applies on any machine.
+- AI agents read `AGENTS.md`. Claude Code also reads `CLAUDE.md`, which is the maintainer's own review and merge routine (its tools and approvals). Contributors do not need to follow it. This page has what a pull request needs; the full rules for commit titles are in `AGENTS.md`.
 
 ## Workflow
 
@@ -98,7 +98,7 @@ Commit and pull request titles follow [Conventional Commits](https://www.convent
 ### TypeScript
 
 - Use `strict` mode and ESM (`"type": "module"`), with `NodeNext` module resolution. Add the `.js` extension to relative imports.
-- Validate every external input at the boundary with zod: environment variables, HTTP bodies, path parameters, query strings, and command-line arguments. Use `z.strictObject` when unknown fields must be rejected.
+- Validate every external input at the boundary. In the server (`packages/server`) use zod for environment variables, HTTP bodies, path parameters, query strings, and command-line arguments, and `z.strictObject` when unknown fields must be rejected. zod is a dependency of the server only. The other packages use hand-written parsers: follow the one that is already there (the CLI's `packages/cli/src/args.ts`, the `targets` parser in `@sbuild/targets`, the command checks in `@sbuild/ext-protocol`), and refuse malformed input instead of guessing.
 - Services receive their dependencies through constructor injection.
 - HTTP errors use `HttpError` and a `{"error":"CODE"}` response body.
 - Write code, identifiers, and comments in English. Add a comment only to explain a constraint the code cannot show on its own.
@@ -124,7 +124,7 @@ Changes that touch cryptography, keys, tokens, authentication, or audit logging 
 - Zero key buffers after use. Responses that contain keys must send `cache-control: no-store`.
 - Never put passwords, one-time-code secrets, tokens, keys, or email addresses in logs, audit details, or error responses.
 - Do not log raw error objects; a database error references the connection settings. A server startup failure logs the error name and message; a 5xx during a request logs the error name, code, and stack (AGENTS.md has the code references). The editor extensions log only the error name and the calling function names, because messages and paths can contain plaintext file names.
-- Record denied requests in the audit log and test those paths.
+- Record denied requests in the audit log and test those paths. The refusals that leave no row on purpose are listed in [docs/server.md](docs/server.md), section "관리자 API" (admin API). Leaving out another one is a design decision: add it to that list with the reason.
 - The encrypted file format and the path normalization rules are fixed: changing them would make existing files unreadable. Add a new format version instead, and keep the existing golden-vector tests passing.
 - Never commit `.env`, `secrets/`, real keys or tokens, or temporary scripts. Use test values in tests.
 

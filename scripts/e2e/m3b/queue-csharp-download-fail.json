@@ -1,0 +1,76 @@
+{
+  "runId": "csharp-download-fail-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "messageShown",
+        "id": "csharpDownloadFailed"
+      },
+      "timeoutMs": 700000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "others-installed",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:wait-extensions.sh}}",
+        "sh",
+        "nifty.nifty-dotnet",
+        "ms-dotnettools.vscode-dotnet-runtime"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1000000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "csharp-not-installed",
+      "argv": [
+        "sh",
+        "-c",
+        "for d in /root/.vscode-server/extensions/muhammad-sammy.csharp-*; do [ -d \"$d\" ] && exit 1; done; exit 0"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "after-failure.txt",
+      "content": "still editable\n"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 10000
+    },
+    {
+      "step": "repoVersion",
+      "window": "container",
+      "path": "after-failure.txt"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    }
+  ]
+}

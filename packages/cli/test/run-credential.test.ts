@@ -6,8 +6,9 @@ import { signalInterrupts } from '../src/job.js';
 import { expiryWarner } from '../src/run-access.js';
 import { runCommand, type RunParams } from '../src/run-command.js';
 import type { Prompter } from '../src/session.js';
-import { countingPrompter, harness, makeBundle, SERVER, type Harness } from './command-fixtures.js';
+import { countingPrompter, errAtFirstQuestion, everyKey, everyText, harness, makeBundle, SERVER, type Harness } from './command-fixtures.js';
 import { newKeys, OTHER_PROJECT, PROJECT, until, useTempDirs, win32 } from './helper-fixtures.js';
+import { findSecrets } from './secret-search.js';
 
 const tempDir = useTempDirs();
 const SECRET = `sbdc_${'aB3_-'.repeat(8)}xyz`;
@@ -44,6 +45,7 @@ async function setup(): Promise<Run> {
         server: SERVER,
         publish: [],
         env: {},
+        fileEnv: {},
         networks: [],
         dataVolumes: [],
         args: [],
@@ -84,6 +86,16 @@ describe('sbuild run with a deploy credential', () => {
     expect(h.server.calls).toEqual([STATUS, REDEEM, STATUS, STATUS]);
   });
 
+  test('the address of the server is on stderr before the credential is asked for', async () => {
+    const { h, start } = await setup();
+    const seen = errAtFirstQuestion(h);
+    appExits(h, 0);
+
+    expect(await start({ server: 'https://SBUILD.example.test/' })).toBe(0);
+
+    expect(seen()).toBe(`서버: ${SERVER}\n`);
+  });
+
   test('a credential file is read the same way, and refused on Windows', async () => {
     const { h, start } = await setup();
     const { prompter, asked } = countingPrompter();
@@ -97,24 +109,30 @@ describe('sbuild run with a deploy credential', () => {
     expect(asked()).toBe(0);
     expect(code).toBe(win32 ? 2 : 0);
     expect(h.server.calls).toEqual(win32 ? [] : [STATUS, REDEEM]);
+    expect(h.err()).toMatch(/^서버: https:\/\/sbuild\.example\.test\n/);
   });
 
   test('the secret is in no docker argument, no helper frame, no output line', async () => {
     const { h, start } = await setup();
-    const dockerArgs: string[] = [];
-    const run = h.docker.run.bind(h.docker);
-    h.docker.run = (args, input) => {
-      dockerArgs.push(...args, String(input ?? ''));
-      return run(args, input);
-    };
     const result = start();
     await released(h);
     h.server.credential!.state = 'revoked';
     await h.clock.advance(30_000);
     expect(await result).toBe(3);
-    const seen = [...dockerArgs, ...[...h.docker.spawnArgs.values()].flat(), helperText(h), h.out(), h.err()].join('\n');
-    expect(seen).not.toContain(SECRET);
-    expect(seen).not.toContain(SECRET.slice('sbdc_'.length));
+    expect(findSecrets([Buffer.from(SECRET), Buffer.from(SECRET.slice('sbdc_'.length))], everyText(h))).toEqual([]);
+    expect(findSecrets(everyKey(h.server.keys), everyText(h))).toEqual(['helper stdin: bytes']);
+  });
+
+  test('a redeem that answers for another project starts nothing, and its keys are zeroed', async () => {
+    const { h, start } = await setup();
+    h.server.credential!.redeemedProjectId = OTHER_PROJECT;
+
+    expect(await start()).toBe(1);
+
+    expect(h.server.calls).toEqual([STATUS, REDEEM]);
+    expect(h.server.handedOut).toHaveLength(2);
+    expect(h.server.handedOut.every((k) => k.every((b) => b === 0))).toBe(true);
+    expect(h.docker.calls.filter((c) => c.startsWith('spawn') || c.startsWith('volume create'))).toEqual([]);
   });
 
   test('the artifact key buffers are zeroed after the frame is written', async () => {
@@ -295,6 +313,14 @@ describe('sbuild run with a deploy credential', () => {
     expect(h.docker.calls).not.toContain('stop sbuild-app');
     await h.clock.advance(1_000);
     expect(await result).toBe(3);
+  });
+
+  test('a bundle of a rotated key version is told and still exits as the app does', async () => {
+    const { h, start } = await setup();
+    h.server.activeVersion = 1;
+    appExits(h, 0);
+    expect(await start()).toBe(0);
+    expect(h.err()).toContain('이 봉인 파일의 키 판은 교체된 옛 판입니다.');
   });
 
   test("the app's own code is written to stderr when it is mapped to 1", async () => {
