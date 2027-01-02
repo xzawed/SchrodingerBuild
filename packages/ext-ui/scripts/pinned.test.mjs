@@ -17,13 +17,24 @@ test('verifyPinned accepts the pinned size and hash only', () => {
 // 0.4.3115+ need ^1.144. Size and hash are the same on Open VSX and on the GitHub release 2026-11-09.
 test('pinned-resources.json pins the last stable rust-analyzer VSIX Cursor can install', () => {
   const pins = JSON.parse(readFileSync(new URL('../pinned-resources.json', import.meta.url), 'utf8'));
+  const url = (target) => `https://open-vsx.org/api/rust-lang/rust-analyzer/${target}/0.3.3113/file/rust-lang.rust-analyzer-0.3.3113@${target}.vsix`;
   const ra = pins['rust-analyzer-linux-x64.vsix'];
   assert.match(ra.version, /^0\.3\.\d+$/, 'rust-analyzer releases stable builds as 0.3.x; 0.4.x are nightlies');
   assert.equal(ra.version, '0.3.3113');
   assert.equal(ra.size, 16947595);
   assert.equal(ra.sha256, 'c61de3efb461118516d4c523713baffca1fbdf8255e43fbb1a6c3dd709dab895');
-  assert.match(ra.url, /^https:\/\//);
+  assert.equal(ra.url, url('linux-x64'));
   assert.equal(ra.bundled, true);
+  // M15 design 5.2: the same version for arm64 containers. Size and hash from the file of 2027-01-02, equal to Open
+  // VSX's .sha256.
+  assert.deepEqual(pins['rust-analyzer-linux-arm64.vsix'], {
+    version: ra.version,
+    size: 16600920,
+    sha256: '63865e97ff8a4f62f3de51fbdbce7224608bee1fa09816df25967a717904ba06',
+    url: url('linux-arm64'),
+    bundled: true,
+    env: 'SBUILD_RUST_ANALYZER_ARM64_VSIX',
+  });
 });
 
 // M5 language design 7: the C# fork for VS Code, which its marketplace does not carry. Size from the download's
@@ -55,5 +66,12 @@ test('the bundled resources, and only they, are allowed into the VSIX by .vscode
     // An environment variable names a local copy for packaging; nothing else reads it.
     if (!pin.bundled) assert.equal(pin.env, undefined, name);
   }
-  assert.deepEqual(ignore.filter((line) => line.endsWith('.vsix')).sort(), ['!resources/rust-analyzer-linux-x64.vsix', '!resources/sbuild-workspace.vsix']);
+  assert.deepEqual(ignore.filter((line) => line.endsWith('.vsix')).sort(), [
+    '!resources/rust-analyzer-linux-arm64.vsix',
+    '!resources/rust-analyzer-linux-x64.vsix',
+    '!resources/sbuild-workspace.vsix',
+  ]);
+  // One variable cannot name the local copy of two files.
+  const env = Object.values(pins).flatMap((pin) => pin.env ?? []);
+  assert.equal(new Set(env).size, env.length);
 });

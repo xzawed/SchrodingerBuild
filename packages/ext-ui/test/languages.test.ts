@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { BUILTIN_DEV_IMAGES } from '@sbuild/ext-protocol';
 import { describe, expect, test } from 'vitest';
+import pins from '../pinned-resources.json';
 import { devCacheTarget } from '../src/container.js';
 import {
   COMMON_MACHINE_SETTINGS,
@@ -140,10 +141,16 @@ test('Rust bundles carry lldb-dap and never CodeLLDB', () => {
   const lldbDap = { id: 'llvm-vs-code-extensions.lldb-dap', from: 'gallery' };
   expect(LANGUAGES.rust.bundle('code', 'amd64')).toEqual({ items: [{ id: 'rust-lang.rust-analyzer', from: 'gallery' }, lldbDap], skipped: [] });
   expect(LANGUAGES.rust.bundle('cursor', 'amd64')).toEqual({
-    items: [{ id: 'rust-lang.rust-analyzer', from: 'vsix', resource: RUST_ANALYZER_VSIX }, lldbDap],
+    items: [{ id: 'rust-lang.rust-analyzer', from: 'vsix', resource: 'rust-analyzer-linux-x64.vsix' }, lldbDap],
     skipped: [],
   });
-  for (const arch of ['arm64', undefined]) {
+  expect(LANGUAGES.rust.bundle('cursor', 'arm64')).toEqual({
+    items: [{ id: 'rust-lang.rust-analyzer', from: 'vsix', resource: 'rust-analyzer-linux-arm64.vsix' }, lldbDap],
+    skipped: [],
+  });
+  expect(LANGUAGES.rust.bundle('code', 'arm64')).toEqual(LANGUAGES.rust.bundle('code', 'amd64'));
+  // `toString`: a name every object has is no pinned architecture either.
+  for (const arch of ['riscv64', 'toString', undefined]) {
     expect(LANGUAGES.rust.bundle('cursor', arch)).toEqual({ items: [lldbDap], skipped: ['rust-lang.rust-analyzer'] });
   }
   for (const editor of ['cursor', 'code'] as const) {
@@ -164,6 +171,31 @@ test('Rust settings pick lldb-dap for rust-analyzer and own no lldb-dap key', ()
 test('the C/C++ adapter path is LLDB_DAP_PATH', () => {
   expect(LANGUAGES.cpp.settings['lldb-dap.executable-path']).toBe(LLDB_DAP_PATH);
   expect(LLDB_DAP_PATH).toBe('/usr/local/bin/lldb-dap');
+});
+
+// M15 design 5.2: what a bundle names must be a pinned file, and the two rust-analyzers move together.
+test('every VSIX a bundle names is pinned, and both rust-analyzer pins are one version', () => {
+  const named = new Set<string>();
+  for (const entry of Object.values(LANGUAGES)) {
+    for (const editor of ['cursor', 'code'] as const) {
+      for (const arch of ['amd64', 'arm64', 'riscv64', undefined]) {
+        for (const item of entry.bundle(editor, arch).items) if (item.from === 'vsix') named.add(item.resource);
+      }
+    }
+  }
+  expect([...named].sort()).toEqual(Object.keys(pins).sort());
+  expect(RUST_ANALYZER_VSIX).toEqual({ amd64: 'rust-analyzer-linux-x64.vsix', arm64: 'rust-analyzer-linux-arm64.vsix' });
+  expect(pins['rust-analyzer-linux-arm64.vsix'].version).toBe(pins['rust-analyzer-linux-x64.vsix'].version);
+});
+
+// Requester decision D1: no C# fork for arm64, so nothing may be downloaded for it either.
+test('VS Code gets no C# extension on arm64, and no bundle there names a file to download', () => {
+  expect(LANGUAGES.csharp.bundle('code', 'arm64')).toEqual({ items: [{ id: 'nifty.nifty-dotnet', from: 'gallery' }], skipped: ['muhammad-sammy.csharp'] });
+  for (const entry of Object.values(LANGUAGES)) {
+    for (const editor of ['cursor', 'code'] as const) {
+      for (const item of entry.bundle(editor, 'arm64').items) if (item.from === 'vsix') expect(pins[item.resource as keyof typeof pins].bundled, item.resource).toBe(true);
+    }
+  }
 });
 
 test('the C# skip notice names the C# extension, not rust-analyzer', () => {

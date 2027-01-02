@@ -6,4 +6,5 @@
 !resources/sbuild-workspace.vsix
 !resources/seccomp.json
 !resources/rust-analyzer-linux-x64.vsix
+!resources/rust-analyzer-linux-arm64.vsix
 !resources/images/**

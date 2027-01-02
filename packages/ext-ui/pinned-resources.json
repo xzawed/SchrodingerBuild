@@ -7,6 +7,14 @@
     "bundled": true,
     "env": "SBUILD_RUST_ANALYZER_VSIX"
   },
+  "rust-analyzer-linux-arm64.vsix": {
+    "version": "0.3.3113",
+    "size": 16600920,
+    "sha256": "63865e97ff8a4f62f3de51fbdbce7224608bee1fa09816df25967a717904ba06",
+    "url": "https://open-vsx.org/api/rust-lang/rust-analyzer/linux-arm64/0.3.3113/file/rust-lang.rust-analyzer-0.3.3113@linux-arm64.vsix",
+    "bundled": true,
+    "env": "SBUILD_RUST_ANALYZER_ARM64_VSIX"
+  },
   "csharp-linux-x64.vsix": {
     "version": "11.10.5-ga83ff0cc93",
     "size": 82044996,
