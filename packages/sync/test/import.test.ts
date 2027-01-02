@@ -29,7 +29,7 @@ import {
 
 afterEach(cleanupAll);
 
-const MUTATING = new Set(['writeFile', 'rename', 'unlink', 'mkdir', 'rmdir']);
+const MUTATING = new Set(['writeFile', 'rename', 'link', 'unlink', 'mkdir', 'rmdir']);
 
 async function setup(files: Record<string, string>) {
   const pair = await tmpPair();

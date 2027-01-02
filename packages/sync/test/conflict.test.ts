@@ -10,6 +10,7 @@ import {
   ScriptedWriter,
   cleanupAll,
   decryptAt,
+  faultyFs,
   hookedFs,
   listTree,
   makeKeys,
@@ -20,7 +21,7 @@ import {
   tmpPair,
 } from './helpers.js';
 import type { SyncEngineOptions } from '../src/engine.js';
-import { TEMP_PREFIX, nodeFs, readCipherNonce, sha256hex } from '../src/fs-util.js';
+import { TEMP_PREFIX, nodeFs, readCipherNonce, sha256hex, type SyncFs } from '../src/fs-util.js';
 import type { KeyRing } from '../src/keyring.js';
 
 afterEach(cleanupAll);
@@ -222,13 +223,35 @@ test('a file made while a new repo file is being written to its path is kept as 
   await expectNoTemps(pair);
 });
 
-test('the conflict copy holds the last save, also one that lands after the copy was written', async () => {
+/** nodeFs that runs `save` in the last moment before something takes the place of `target`. */
+function savingLast(target: () => string, save: () => Promise<void>): SyncFs {
+  const late = <K extends 'rename' | 'link'>(method: K): SyncFs[K] =>
+    (async (from: string, to: string) => {
+      if (to === target()) await save();
+      return nodeFs[method](from, to);
+    }) as SyncFs[K];
+  return { ...nodeFs, rename: late('rename'), link: late('link') };
+}
+
+/** What the conflict copies of `plainRel` hold, in the order of their numbers: the same in the workspace and the repo. */
+async function copiesOf(pair: Pair, keys: KeyRing, plainRel: string): Promise<string[]> {
+  const names = (await listTree(pair.ws)).filter((name) => name.startsWith(copyOf(plainRel)));
+  const numberOf = (name: string) => Number(name.slice(copyOf(plainRel).length + 1) || 1);
+  const texts: string[] = [];
+  for (const name of names.sort((a, b) => numberOf(a) - numberOf(b))) {
+    texts.push(await readText(join(pair.ws, name)));
+    expect((await decryptAt(pair.repo, keys, name)).text).toBe(texts.at(-1));
+  }
+  return texts;
+}
+
+test('a save that lands while the pulled content is prepared is in the conflict copy', async () => {
   for (const enqueue of ['repo', 'workspace'] as const) {
     const hooks = hookedFs();
     const { pair, keys, repoRel, engine, issues } = await syncedFile('x.txt', 'base\n', { fs: hooks.fs });
     await fsp.writeFile(join(pair.ws, 'x.txt'), 'mine, first\n');
     await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
-    hooks.after('rename', (p) => p === join(pair.ws, copyOf('x.txt')), () => fsp.writeFile(join(pair.ws, 'x.txt'), 'mine\n'));
+    hooks.after('writeFile', tempIn(pair.ws), () => fsp.writeFile(join(pair.ws, 'x.txt'), 'mine\n'));
 
     if (enqueue === 'repo') engine.enqueueRepo(repoRel);
     else engine.enqueueWorkspace('x.txt');
@@ -240,6 +263,202 @@ test('the conflict copy holds the last save, also one that lands after the copy 
     expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x.txt' }]);
     await expectNoTemps(pair);
   }
+});
+
+test('a save that lands after the conflict copy is there gets a copy of its own, also in the last moment', async () => {
+  // 'base' is what was synced last: saved now, it is a change all the same.
+  for (const [enqueue, text] of [['repo', 'mine, last\n'], ['workspace', 'mine, last\n'], ['repo', 'base\n'], ['workspace', 'base\n']] as const) {
+    let target = '';
+    let saves = 0;
+    const fs = savingLast(() => target, async () => {
+      if (saves++ === 0) await fsp.writeFile(target, text);
+    });
+    const { pair, keys, repoRel, engine, issues } = await syncedFile('x.txt', 'base\n', { fs });
+    await fsp.writeFile(join(pair.ws, 'x.txt'), 'mine, first\n');
+    await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
+    target = join(pair.ws, 'x.txt');
+
+    if (enqueue === 'repo') engine.enqueueRepo(repoRel);
+    else engine.enqueueWorkspace('x.txt');
+    await engine.idle();
+
+    expect(await readText(target)).toBe('theirs\n');
+    expect((await decryptAt(pair.repo, keys, 'x.txt')).text).toBe('theirs\n');
+    expect(await copiesOf(pair, keys, 'x.txt')).toEqual(['mine, first\n', text]);
+    expect(issues).toEqual([
+      { code: 'CONFLICT', plainRel: 'x.txt' },
+      { code: 'CONFLICT', plainRel: 'x.txt' },
+    ]);
+    await expectNoTemps(pair);
+  }
+});
+
+test('the text the conflict was found with is kept too when it is saved again after another save went to the copy', async () => {
+  let target = '';
+  const fs: SyncFs = {
+    ...nodeFs,
+    writeFile: (async (path: string, ...rest: [Buffer, object]) => {
+      await nodeFs.writeFile(path, ...rest);
+      if (target !== '' && !saved.second && tempIn(pair.ws)(path)) {
+        saved.second = true;
+        await fsp.writeFile(target, 'mine, second\n');
+      }
+    }) as SyncFs['writeFile'],
+    rename: (async (from: string, to: string) => {
+      await nodeFs.rename(from, to);
+      if (from === target && !saved.first) {
+        saved.first = true;
+        await fsp.writeFile(target, 'mine, first\n');
+      }
+    }) as SyncFs['rename'],
+  };
+  const saved = { first: false, second: false };
+  const { pair, keys, repoRel, engine } = await syncedFile('x.txt', 'base\n', { fs });
+  await fsp.writeFile(join(pair.ws, 'x.txt'), 'mine, first\n');
+  await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
+  target = join(pair.ws, 'x.txt');
+
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+
+  expect(saved).toEqual({ first: true, second: true });
+  expect(await readText(target)).toBe('theirs\n');
+  expect(await copiesOf(pair, keys, 'x.txt')).toEqual(['mine, second\n', 'mine, first\n']);
+  await expectNoTemps(pair);
+});
+
+test('a file that is saved again at every conflict does not keep the other files waiting', async () => {
+  let target = '';
+  let saves = 0;
+  let savesBeforeOther: number | undefined;
+  const other = { ws: '' };
+  const last = savingLast(() => target, async () => {
+    if (saves < 20) await fsp.writeFile(target, `save ${++saves}\n`);
+  });
+  const fs: SyncFs = {
+    ...last,
+    rename: (async (from: string, to: string) => {
+      if (to === other.ws) savesBeforeOther ??= saves;
+      return last.rename(from, to);
+    }) as SyncFs['rename'],
+  };
+  const { pair, keys, repoRel, engine } = await syncedFile('x.txt', 'base\n', { fs });
+  await fsp.writeFile(join(pair.ws, 'x.txt'), 'save 0\n');
+  await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
+  const otherRel = await putCipher(pair.repo, keys, 'other.txt', 'pulled\n');
+  target = join(pair.ws, 'x.txt');
+  other.ws = join(pair.ws, 'other.txt');
+
+  engine.enqueueRepo(repoRel);
+  engine.enqueueRepo(otherRel);
+  await engine.idle();
+
+  expect(savesBeforeOther).toBe(1);
+  expect(await readText(other.ws)).toBe('pulled\n');
+  expect(await readText(target)).toBe('theirs\n');
+  expect(await copiesOf(pair, keys, 'x.txt')).toEqual(Array.from({ length: 21 }, (_, i) => `save ${i}\n`));
+  await expectNoTemps(pair);
+});
+
+test('a conflict is told once, and both sides are kept, when the pulled content takes its place at the second try', async () => {
+  for (const enqueue of ['repo', 'workspace'] as const) {
+    const faulty = faultyFs([{ method: 'link', match: () => true, times: 1 }]);
+    const { pair, keys, repoRel, engine, issues } = await syncedFile('x.txt', 'base\n', { fs: faulty.fs });
+    await fsp.writeFile(join(pair.ws, 'x.txt'), 'mine\n');
+    await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
+
+    if (enqueue === 'repo') engine.enqueueRepo(repoRel);
+    else engine.enqueueWorkspace('x.txt');
+    await engine.idle();
+
+    expect(faulty.calls.filter((c) => c.method === 'link')).toHaveLength(1);
+    await expectBothKept(pair, keys, 'x.txt');
+    expect(await listTree(pair.ws)).toEqual(['x.txt', copyOf('x.txt')]);
+    expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x.txt' }]);
+    await expectNoTemps(pair);
+  }
+});
+
+test('a save is kept too when the pulled content failed to take its place before, also one of the text synced last', async () => {
+  for (const enqueue of ['repo', 'workspace'] as const) {
+    let target = '';
+    let tries = 0;
+    const fs: SyncFs = {
+      ...nodeFs,
+      link: (async (from: string, to: string) => {
+        if (to !== target || tries++ > 0) return nodeFs.link(from, to);
+        await fsp.writeFile(target, 'base\n');
+        throw Object.assign(new Error('EIO: injected'), { code: 'EIO' });
+      }) as SyncFs['link'],
+    };
+    const { pair, keys, repoRel, engine } = await syncedFile('x.txt', 'base\n', { fs });
+    await fsp.writeFile(join(pair.ws, 'x.txt'), 'mine\n');
+    await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
+    target = join(pair.ws, 'x.txt');
+
+    if (enqueue === 'repo') engine.enqueueRepo(repoRel);
+    else engine.enqueueWorkspace('x.txt');
+    await engine.idle();
+
+    expect(await readText(target)).toBe('theirs\n');
+    expect(await copiesOf(pair, keys, 'x.txt')).toEqual(['mine\n', 'base\n']);
+    await expectNoTemps(pair);
+  }
+});
+
+test('a conflict that fails again and again before the file is moved is given up, and both sides stay as they are', async () => {
+  for (const enqueue of ['repo', 'workspace'] as const) {
+    // More faults than one job has tries.
+    const faulty = faultyFs([{ method: 'rename', match: (path) => path.includes('.sbuild-conflict-'), times: 20 }]);
+    const { pair, keys, repoRel, engine, issues } = await syncedFile('x.txt', 'base\n', { fs: faulty.fs, retryDelaysMs: [0, 0, 0] });
+    await fsp.writeFile(join(pair.ws, 'x.txt'), 'mine\n');
+    await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
+
+    if (enqueue === 'repo') engine.enqueueRepo(repoRel);
+    else engine.enqueueWorkspace('x.txt');
+    await engine.idle();
+
+    expect(issues).toEqual([enqueue === 'repo' ? { code: 'IO_ERROR', repoRel } : { code: 'IO_ERROR', plainRel: 'x.txt' }]);
+    expect(await listTree(pair.ws)).toEqual(['x.txt']);
+    expect(await readText(join(pair.ws, 'x.txt'))).toBe('mine\n');
+    expect((await decryptAt(pair.repo, keys, 'x.txt')).text).toBe('theirs\n');
+  }
+});
+
+test('a conflicted file that is deleted before the pulled content takes its place leaves its text in the copy', async () => {
+  const hooks = hookedFs();
+  const { pair, keys, repoRel, engine, issues } = await syncedFile('x.txt', 'base\n', { fs: hooks.fs });
+  await fsp.writeFile(join(pair.ws, 'x.txt'), 'mine\n');
+  await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
+  hooks.after('writeFile', tempIn(pair.ws), () => fsp.rm(join(pair.ws, 'x.txt')));
+
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+
+  expect(hooks.fired()).toBe(true);
+  await expectBothKept(pair, keys, 'x.txt');
+  expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x.txt' }]);
+  await expectNoTemps(pair);
+});
+
+test('a file made in the last moment where a folder was moved away as a conflict copy is kept too', async () => {
+  let target = '';
+  let saves = 0;
+  const fs = savingLast(() => target, async () => {
+    if (saves++ === 0) await fsp.writeFile(target, 'mine\n');
+  });
+  const { pair, keys, engine } = await syncedFile('other.txt', 'base\n', { fs });
+  await putPlain(pair.ws, 'x/a.txt', 'in the folder\n');
+  const repoRel = await putCipher(pair.repo, keys, 'x', 'theirs\n');
+  target = join(pair.ws, 'x');
+
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+
+  expect(await readText(target)).toBe('theirs\n');
+  expect(await readText(join(pair.ws, copyOf('x'), 'a.txt'))).toBe('in the folder\n');
+  expect(await readText(join(pair.ws, `${copyOf('x')}-2`))).toBe('mine\n');
+  await expectNoTemps(pair);
 });
 
 test('a file made where a folder was just moved away as a conflict copy is kept too', async () => {

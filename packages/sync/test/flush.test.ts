@@ -271,6 +271,38 @@ test('a file the host changed becomes a conflict copy and the copy is in the clo
   expect(issues.map((issue) => issue.code)).toEqual(['CONFLICT']);
 });
 
+test('a save in the last moment of a conflict the flush found itself is not called written, and the last flush writes it', async () => {
+  for (const last of [false, true]) {
+    let target = '';
+    let saves = 0;
+    const fs: SyncFs = {
+      ...nodeFs,
+      link: (async (from: string, to: string) => {
+        // No event tells the engine of this save.
+        if (to === target && saves++ === 0) await fsp.writeFile(target, 'mine, last\n');
+        return nodeFs.link(from, to);
+      }) as SyncFs['link'],
+    };
+    const { pair, keys, engine } = await synced({ 'a.txt': 'base\n' }, { fs });
+    await putPlain(pair.ws, 'a.txt', 'mine, first\n');
+    await putCipher(pair.repo, keys, 'a.txt', 'theirs\n');
+    target = join(pair.ws, 'a.txt');
+
+    if (last) {
+      expect(await engine.flushWorkspace({ timeoutMs: 9_000, last: true })).toEqual(DONE);
+    } else {
+      // A path is sent once in a flush. The turn that judges the save comes next.
+      expect(names(await engine.flushWorkspace(LONG))).toEqual({ files: ['a.txt'], deleted: [], complete: true });
+      await engine.idle();
+    }
+
+    const copies = (await listTree(pair.ws)).filter((rel) => rel !== 'a.txt');
+    expect(copies).toHaveLength(2);
+    expect(Object.values(await inClone(pair, keys, ['a.txt', ...copies]))).toEqual(['theirs\n', 'mine, first\n', 'mine, last\n']);
+    expect(await readText(target)).toBe('theirs\n');
+  }
+});
+
 test('conflicts of every kind, found by the flush itself', async () => {
   const { pair, keys, engine, issues } = await synced({ 'both.txt': 'base\n', '.gitignore': '*.tmp\n' });
   await putPlain(pair.ws, 'both.txt', 'mine\n');
