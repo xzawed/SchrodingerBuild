@@ -75,6 +75,9 @@ export function resultLine(id, state, why) {
   return `${id}: ${state} ${why.replace(/\s+/g, ' ').trim()}`;
 }
 
+/** 1: something failed. 3: nothing failed, but not everything was measured. */
+export const exitCodeOf = (states) => (states.includes('FAIL') ? 1 : states.includes('SKIP') ? 3 : 0);
+
 export const isArm64Linux = (platform, arch) => platform === 'linux' && arch === 'arm64';
 
 /** The count images/test-images.mjs ends with. */
@@ -156,6 +159,8 @@ export async function debugAnswer(child, { launch, source, line, timeoutMs }) {
     if (first.event !== 'stopped') return { stopped: false };
     if (first.body.reason !== 'breakpoint') throw new Error(`stopped: ${first.body.reason}`);
     const { stackFrames } = await ask('stackTrace', { threadId: first.body.threadId, startFrame: 0, levels: 1 })();
+    // The adapter may move a breakpoint; `answer` could hold its value there too.
+    if (stackFrames[0].line !== line) throw new Error(`stopped on line ${stackFrames[0].line}, not ${line}`);
     const { scopes } = await ask('scopes', { frameId: stackFrames[0].id })();
     for (const scope of scopes.filter((s) => !s.expensive)) {
       const { variables } = await ask('variables', { variablesReference: scope.variablesReference })();
@@ -296,7 +301,7 @@ async function main(argv) {
   const profile = join(tmpdir(), `sbuild-m15-seccomp-${process.pid}.json`);
   writeFileSync(profile, sbuildSeccompJson());
   const lines = [];
-  let failed = false;
+  const states = [];
   try {
     for (const id of cases) {
       const [group, lang] = id.split('-');
@@ -317,14 +322,14 @@ async function main(argv) {
       }
       const line = resultLine(id, result[0], `${result[1]} (${Math.round((Date.now() - t0) / 1000)}s)`);
       lines.push(line);
-      failed ||= result[0] === 'FAIL';
+      states.push(result[0]);
       console.log(line);
     }
   } finally {
     rmSync(profile, { force: true });
   }
   console.log(`\nm15: ${machine()}\n${lines.join('\n')}`);
-  return failed ? 1 : 0;
+  return exitCodeOf(states);
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

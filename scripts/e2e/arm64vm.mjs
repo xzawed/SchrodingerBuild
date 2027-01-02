@@ -114,9 +114,17 @@ async function must(what, result) {
   return r;
 }
 
-/** The label of a container, volume or image, so that only this project's are removed. */
-const ours = (kind, name) => docker([kind, 'inspect', '--format', kind === 'volume' ? '{{index .Labels "project"}}' : '{{index .Config.Labels "project"}}', name]).out === 'SchrodingerBuild';
 const exists = (kind, name) => docker([kind, 'inspect', name]).code === 0;
+
+/** Whether a container, volume or image of that name is there without this project's label: neither replaced nor removed. */
+export function foreign(run, kind, name) {
+  const r = run([kind, 'inspect', '--format', kind === 'volume' ? '{{index .Labels "project"}}' : '{{index .Config.Labels "project"}}', name]);
+  return r.code === 0 && r.out !== 'SchrodingerBuild';
+}
+
+function mustBeOurs(kind, name) {
+  if (foreign(docker, kind, name)) throw new Error(`the ${kind} ${name} has not this project's label: not touched`);
+}
 
 // ---- E1 -------------------------------------------------------------------------------------------
 
@@ -128,6 +136,7 @@ async function testImage(lang, profile) {
   const built = Math.round((Date.now() - t0) / 1000);
   const arch = docker(['image', 'inspect', '--format', '{{.Architecture}}', image(lang)]).out;
   const flags = JSON.parse(await readFile(join(ROOT, 'packages', 'ext-ui', 'src', 'run-flags.json'), 'utf8'));
+  mustBeOurs('container', name);
   docker(['rm', '-f', name]);
   await must(`the container of ${lang}`, dockerAsync(['run', '-d', ...PLATFORM, ...flags, '--security-opt', `seccomp=${profile}`, '--name', name, '--label', PROJECT, '--user', '0:0', '--entrypoint', '/usr/bin/tini', image(lang), '--', 'sleep', '3600']));
   try {
@@ -168,6 +177,7 @@ const quoted = (arg) => `'${arg.replaceAll("'", `'\\''`)}'`;
 
 async function up() {
   for (const kind of ['container', 'volume']) if (exists(kind, NAME)) throw new Error(`there is a ${kind} ${NAME} already: run down first`);
+  mustBeOurs('image', NAME);
   for (const lang of MACHINE_LANGS) if (docker(['image', 'inspect', '--format', '{{.Architecture}}', image(lang)]).out !== 'arm64') throw new Error(`no arm64 image of ${lang}: run images first`);
   const files = join(WORK, 'files');
   const input = join(WORK, 'in');
@@ -211,7 +221,7 @@ async function run(cases) {
 async function down() {
   for (const [kind, remove] of [['container', ['rm', '-f']], ['volume', ['volume', 'rm']], ['image', ['image', 'rm']]]) {
     if (!exists(kind, NAME)) continue;
-    if (!ours(kind, NAME)) throw new Error(`the ${kind} ${NAME} has not this project's label: not removed`);
+    mustBeOurs(kind, NAME);
     await must(`removing the ${kind}`, dockerAsync([...remove, NAME]));
     say(`removed the ${kind} ${NAME}`);
   }
@@ -220,7 +230,18 @@ async function down() {
   return 0;
 }
 
-const COMMANDS = { images: (args) => images(languagesOf(args, LANGS)), up, run, down };
+/** `up`, and a word about the machine when it fails after the start: it stays, to look into, with its memory. */
+async function upOrTell() {
+  const before = exists('container', NAME);
+  try {
+    return await up();
+  } catch (err) {
+    if (!before && exists('container', NAME)) err.message += `\nthe container ${NAME} is still there; down removes it`;
+    throw err;
+  }
+}
+
+const COMMANDS = { images: (args) => images(languagesOf(args, LANGS)), up: upOrTell, run, down };
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [command, ...args] = process.argv.slice(2);

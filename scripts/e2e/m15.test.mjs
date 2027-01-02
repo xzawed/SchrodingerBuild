@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { LANGS } from '../lib/languages.mjs';
-import { CASES, PROGRAMS, casesOf, debugAnswer, guardVerdict, isArm64Linux, resultLine, summaryOf } from './m15.mjs';
+import { CASES, PROGRAMS, casesOf, debugAnswer, exitCodeOf, guardVerdict, isArm64Linux, resultLine, summaryOf } from './m15.mjs';
 
 const HARNESS = join(dirname(fileURLToPath(import.meta.url)), 'm15.mjs');
 
@@ -29,6 +29,12 @@ test('a result is one line: the case, the state, the reason', () => {
   assert.equal(resultLine('E5-go', 'PASS', '14 PASS, 0 FAIL'), 'E5-go: PASS 14 PASS, 0 FAIL');
   assert.equal(resultLine('E6', 'FAIL', 'two\nlines  here'), 'E6: FAIL two lines here');
   assert.throws(() => resultLine('E6', 'OK', ''), TypeError);
+});
+
+test('a run succeeds only when every case passed: one that was not measured is no success', () => {
+  assert.equal(exitCodeOf(['PASS', 'PASS']), 0);
+  assert.equal(exitCodeOf(['PASS', 'SKIP']), 3);
+  assert.equal(exitCodeOf(['SKIP', 'FAIL', 'PASS']), 1);
 });
 
 test('only arm64 Linux is measured', () => {
@@ -82,7 +88,7 @@ const on = {
     event('output', { output: '\\u00e9'.repeat(3000) });
     if (line === 3) event('stopped', { reason: how.reason ?? 'breakpoint', threadId: 9 }); else { event('exited', { exitCode: 0 }); event('terminated'); }
   },
-  stackTrace: (r) => answer(r, { stackFrames: [{ id: 5, name: 'main', line: 3 }] }),
+  stackTrace: (r) => answer(r, { stackFrames: [{ id: 5, name: 'main', line: how.at ?? 3 }] }),
   scopes: (r) => answer(r, { scopes: [{ name: 'Locals', variablesReference: 1 }, { name: 'Registers', variablesReference: 2, expensive: true }] }),
   variables: (r) => answer(r, { variables: r.arguments.variablesReference === 1 ? [{ name: 'other', value: '1' }, { name: 'answer', value: how.value ?? '42' }] : [] }),
   disconnect: (r) => { answer(r); process.exit(0); },
@@ -110,6 +116,10 @@ test('the session stops at the breakpoint and reads answer, whenever the adapter
   assert.deepEqual(await session({ early: true }), { stopped: true, answer: '42' });
   // lldb-dap answers the launch only after configurationDone.
   assert.deepEqual(await session({ late: true }), { stopped: true, answer: '42' });
+});
+
+test('a stop on another line than the one asked for is no answer', async () => {
+  await assert.rejects(session({ at: 4 }), /stopped on line 4, not 3/);
 });
 
 test('a wrong line does not stop, which is how the control tells a working breakpoint from a stop of any kind', async () => {
